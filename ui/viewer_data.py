@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -19,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_PATH = ROOT / "docs" / "samples" / "status.sample.json"
 BUNDLE_PATH = ROOT / "out" / "replay" / "bundle.json"
 SCORE_PATH = ROOT / "out" / "score.json"
+# 뷰어가 읽어도 되는 폴더. 이 밖의 경로는 --file 로 줘도 열지 않는다 (경로 조작 방지, SonarQube S8707)
+ALLOWED_DIRS: tuple[Path, ...] = (ROOT / "out", ROOT / "docs" / "samples")
 
 # 화면 순서 · 색 (표시 전용)
 PHASES: tuple[str, ...] = Phase.__args__  # type: ignore[attr-defined]  # 07 4절 순서
@@ -50,17 +53,34 @@ class Source:
         return self.kind == "sample"
 
 
+def safe_input_path(path: str | Path, allowed: tuple[Path, ...] = ALLOWED_DIRS) -> Path:
+    """사용자가 준 경로를 실제 경로로 풀고, 허용 폴더 안의 .json 일 때만 돌려준다. 아니면 ValueError."""
+    real = os.path.realpath(path)
+    if not real.lower().endswith(".json"):
+        raise ValueError(f"JSON 파일만 열 수 있습니다: {path}")
+    for base in allowed:
+        base_real = os.path.realpath(base)
+        try:
+            inside = os.path.commonpath([base_real, real]) == base_real
+        except ValueError:  # Windows: 드라이브가 다르면 commonpath 가 실패한다
+            inside = False
+        if inside:
+            return Path(real)
+    names = ", ".join(str(b.relative_to(ROOT)) if b.is_relative_to(ROOT) else str(b) for b in allowed)
+    raise ValueError(f"허용된 폴더({names}) 밖의 파일은 열지 않습니다: {path}")
+
+
 def _read(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def load(path: Path | None = None) -> Source:
-    """path 를 주면 그 파일, 없으면 out/replay/bundle.json, 그것도 없으면 샘플.
+def load(path: str | Path | None = None, allowed: tuple[Path, ...] = ALLOWED_DIRS) -> Source:
+    """path 를 주면 그 파일(허용 폴더 안만), 없으면 out/replay/bundle.json, 그것도 없으면 샘플.
 
     bundle.json(날짜 여러 개)과 status.json(하루) 둘 다 받는다. 형식은 계약 모델로 검증한다.
     """
-    if path is None:
-        path = BUNDLE_PATH if BUNDLE_PATH.exists() else SAMPLE_PATH
+    path = safe_input_path(path if path is not None else (BUNDLE_PATH if BUNDLE_PATH.exists() else SAMPLE_PATH),
+                           allowed)
     data = _read(path)
     if "manifest" in data:
         bundle = Bundle.model_validate(data)
