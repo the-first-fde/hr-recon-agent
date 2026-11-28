@@ -34,10 +34,12 @@
 
 ## E2 증거 규칙 (박정현 · 11-30)
 
-- [ ] **E2-01** 자동 38개 항목 `evidence` 작성 — `rule_status: draft` 이상
-- [ ] **E2-02** 일부 7개 항목 `evidence` (보이는 부분만) + `ask_if_missing`
-- [ ] **E2-03** 사람 확인 11개 확인 문구 템플릿 `prompts/ask_templates.md`
-- [ ] **E2-04** 규칙 스키마 검증 테스트 `tests/test_rules.py` — 56개 ID · due · owner가 양식과 같음
+- [x] **E2-01** 자동 38개 항목 `evidence` 작성 — `rule_status: draft` 이상
+- [x] **E2-02** 일부 7개 항목 `evidence` (보이는 부분만) + `ask_if_missing`
+- [x] **E2-03** 사람 확인 11개 확인 문구 템플릿 `prompts/ask_templates.md`
+- [x] **E2-04** 규칙 스키마 검증 테스트 `tests/test_rules.py` — 56개 ID · due · owner가 양식과 같음
+- [x] **E2-05** 규칙 점검 도구 `scripts/check_rules.py` + `tests/test_check_rules.py` — 자동 38개 완료일 = 정답, 다른 건 ON-15(관측 불가)뿐
+- [ ] **E2-06** ON-11 tier 결정 — 05에 총무가 요청 DB에 노트북 준비를 기록한 줄(08-24)이 있음. partial 로 올리면 사람 확인 11 → 10
 
 ## E3 판정 엔진 (이종은 · 12-01)
 

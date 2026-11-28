@@ -43,7 +43,7 @@ KINDS: dict[str, frozenset[str]] = {
     "calendar": frozenset({"event_created", "event_ended", "declined"}),
     "notion": frozenset({"db_field_set", "db_row_created", "page_created", "page_checkbox",
                          "page_block_filled", "page_edited", "form_submission"}),
-    "form": frozenset({"response"}),
+    "form": frozenset({"response", "status_note"}),  # status_note: 05의 「마감 · n명 회신」 같은 상황 기록
     "drive": frozenset({"file_created", "sheet_row_added"}),
 }
 

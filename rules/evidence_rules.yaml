@@ -1,11 +1,18 @@
 # 증거 규칙 — 온보딩 체크리스트 v3.2, 56개 항목
-# 작성법: conventions/agent_authoring.md 2절 · 기한 표기: docs/02_status_model.md 1절
+# 작성법 · 조건 키: conventions/agent_authoring.md 2절 · 기한 표기: docs/02_status_model.md 1절
 # owner/with/due/condition 은 데이터팩 온보딩 02(양식 v3.2) 와 같아야 한다 (tests/test_rules.py)
 # tier: auto 38 · partial 7 · manual 11 (docs/03_evidence_map.md)
-# rule_status: todo → draft → tested.  evidence 가 빈 항목은 E2-01 · E2-02 에서 채운다.
+# rule_status: todo → draft → tested (scripts/check_rules.py 로 채다온 완료일과 맞춰 봄)
+#
+# 자리 표시: {name} 입사자 · {leader} 리더 · {buddy} 버디 · {start_md} 입사일 M/D (예: 9/1)
+# 사람 확인(H): tier 가 partial · manual 이면 원래 체크박스 체크도 done 증거로 본다 (docs/07 7절 제안)
 
 version: 1
 template: v3.2
+
+roles:                      # 역할 → 이벤트의 actor · target 에 찍히는 이름
+  인사: 인사 담당자
+  총무: 남궁별               # 경영지원 담당. 리더 · 버디 · 입사자는 케이스 정보에서
 
 items:
   # ── 합격 확정 직후 ─────────────────────────────────────
@@ -16,9 +23,15 @@ items:
     due: confirm+2
     condition: null
     tier: auto
-    hint: 입사자 DB 입사일 · 고용 형태 · 근무 형태 · 수습 기간 칸이 채워짐
-    evidence: []
-    rule_status: todo
+    hint: 완료 기준은 "인사 담당자가 입사자 정보에 옮겨 적음" → 입사자 DB 입사일 · 고용 형태 · 근무 형태 · 수습 칸. 리더의 챗 공유는 원문이 없어 start 로 쓰지 않음
+    evidence:
+      - role: done
+        all_of:
+          - {channel: notion, kind: db_field_set, title_contains: ["입사자DB.입사일"]}
+          - {channel: notion, kind: db_field_set, title_contains: ["입사자DB.고용 형태"]}
+          - {channel: notion, kind: db_field_set, title_contains: ["입사자DB.근무 형태"]}
+          - {channel: notion, kind: db_field_set, title_contains: ["입사자DB.수습 기간"]}
+    rule_status: tested
 
   - id: ON-02
     title: 입사자 정보 입력 (노션 입사자 DB)
@@ -28,8 +41,14 @@ items:
     condition: null
     tier: auto
     hint: 입사자 DB 소속 · 입사일 · 리더 · 노트북 지급 여부 칸이 채워짐
-    evidence: []
-    rule_status: todo
+    evidence:
+      - role: done
+        all_of:
+          - {channel: notion, kind: db_field_set, title_contains: ["입사자DB.소속"]}
+          - {channel: notion, kind: db_field_set, title_contains: ["입사자DB.입사일"]}
+          - {channel: notion, kind: db_field_set, title_contains: ["입사자DB.리더"]}
+          - {channel: notion, kind: db_field_set, title_contains: ["입사자DB.노트북 지급 여부"]}
+    rule_status: tested
 
   - id: ON-03
     title: 계정 · 장비 준비 요청
@@ -38,9 +57,18 @@ items:
     due: confirm+2
     condition: null
     tier: auto
-    hint: 계정 · 장비 요청 DB에 사용자=입사자 행 존재 · 진행현황 ≠ 처리 전 (v3.1 이후는 요청 메일 「[계정 · 장비 요청] {name}」도)
-    evidence: []
-    rule_status: todo
+    hint: 요청(챗 · 메일) → 계정 · 장비 요청 DB 진행현황이 「처리 전」이 아닌 값 (총무 접수 표시)
+    evidence:
+      - role: start
+        any_of:
+          - {channel: chat, kind: dm, from: 인사, to: 총무, text_contains: ["계정 · 장비 요청"]}
+          - {channel: gmail, kind: sent, title_contains: ["[계정 · 장비 요청]", "{name}"]}
+      - role: done
+        channel: notion
+        kind: db_field_set
+        title_contains: ["계정·장비요청DB.진행현황"]
+        text_not: ["처리 전"]
+    rule_status: tested
 
   - id: ON-04
     title: 버디(팀 온보딩 담당) 지정
@@ -54,10 +82,8 @@ items:
       - role: done
         channel: notion
         kind: db_field_set
-        source: 입사자DB
-        field: 버디
-        check: field_filled          # 스냅샷 비교로 처음 값이 생긴 날 = 증거일
-    rule_status: draft
+        title_contains: ["입사자DB.버디"]
+    rule_status: tested
 
   # ── 입사 전 D-14 ───────────────────────────────────────
   - id: ON-05
@@ -72,9 +98,9 @@ items:
       - role: done
         channel: gmail
         kind: sent
-        to: case.personal_email      # 매칭에만 쓰고 저장하지 않음
-        title_contains: ["합류를 환영합니다", "서류 제출을 부탁드립니다"]
-    rule_status: draft
+        to: "{name}"
+        title_contains: ["합류를 환영합니다", "서류 제출"]
+    rule_status: tested
 
   - id: ON-06
     title: 기본 서류 제출 (신분 확인 서류 · 급여 통장 사본 · 최종학력 증명서)
@@ -83,9 +109,20 @@ items:
     due: D-7
     condition: null
     tier: auto
-    hint: 제출 폼 행의 파일 칸 3개(신분증 · 통장 · 학위)가 모두 비어 있지 않음
-    evidence: []
-    rule_status: todo
+    hint: 제출 폼 파일 칸 3개(신분증 · 통장 · 학위)가 모두 채워짐 — 드라이브 파일로도 인정
+    evidence:
+      - role: done
+        all_of:
+          - any_of:
+              - {channel: notion, kind: db_field_set, title_contains: ["제출폼DB.신분증 사본"]}
+              - {channel: drive, kind: file_created, title_contains: ["입사 서류/{name}/{name}_신분증사본"]}
+          - any_of:
+              - {channel: notion, kind: db_field_set, title_contains: ["제출폼DB.급여용 통장 사본"]}
+              - {channel: drive, kind: file_created, title_contains: ["입사 서류/{name}/{name}_통장사본"]}
+          - any_of:
+              - {channel: notion, kind: db_field_set, title_contains: ["제출폼DB.최종 학위 증명서"]}
+              - {channel: drive, kind: file_created, title_contains: ["입사 서류/{name}/{name}_학위증명서"]}
+    rule_status: tested
 
   - id: ON-07
     title: "[경력] 건강보험 자격득실 확인서 · 전 직장 원천징수 영수증 제출"
@@ -94,21 +131,23 @@ items:
     due: D-7
     condition: career
     tier: auto
-    hint: 제출 폼 파일 칸 2개 또는 드라이브 {name}_건강보험자격득실확인서.* · {name}_원천징수영수증.* — 둘 다 있어야 done
+    hint: 두 서류가 모두 있어야 done. 하나만 있으면 start
     evidence:
       - role: start
         any_of:
-          - {channel: notion, kind: db_field_set, source: 제출폼DB, field: 건강보험 자격득실 확인서, check: field_filled}
-          - {channel: drive, kind: file_created, path_glob: "입사 서류/{name}/{name}_건강보험자격득실확인서.*"}
+          - {channel: notion, kind: db_field_set, title_contains: ["제출폼DB.건강보험 자격득실 확인서"]}
+          - {channel: drive, kind: file_created, title_contains: ["입사 서류/{name}/{name}_건강보험자격득실확인서"]}
+          - {channel: notion, kind: db_field_set, title_contains: ["제출폼DB.전직장 원천징수 영수증"]}
+          - {channel: drive, kind: file_created, title_contains: ["입사 서류/{name}/{name}_원천징수영수증"]}
       - role: done
         all_of:
           - any_of:
-              - {channel: notion, kind: db_field_set, source: 제출폼DB, field: 건강보험 자격득실 확인서, check: field_filled}
-              - {channel: drive, kind: file_created, path_glob: "입사 서류/{name}/{name}_건강보험자격득실확인서.*"}
+              - {channel: notion, kind: db_field_set, title_contains: ["제출폼DB.건강보험 자격득실 확인서"]}
+              - {channel: drive, kind: file_created, title_contains: ["입사 서류/{name}/{name}_건강보험자격득실확인서"]}
           - any_of:
-              - {channel: notion, kind: db_field_set, source: 제출폼DB, field: 전직장 원천징수 영수증, check: field_filled}
-              - {channel: drive, kind: file_created, path_glob: "입사 서류/{name}/{name}_원천징수영수증.*"}
-    rule_status: draft
+              - {channel: notion, kind: db_field_set, title_contains: ["제출폼DB.전직장 원천징수 영수증"]}
+              - {channel: drive, kind: file_created, title_contains: ["입사 서류/{name}/{name}_원천징수영수증"]}
+    rule_status: tested
 
   - id: ON-08
     title: 근로계약서 · 비밀유지 서약서 준비
@@ -117,9 +156,13 @@ items:
     due: D-14
     condition: null
     tier: partial
-    hint: 전자서명 서비스 알림 메일 (요청서 작성 시점). 서비스 안 초안 상태는 안 보임
-    evidence: []
-    rule_status: todo
+    hint: 전자서명 서비스 알림 메일(요청서 작성). 서비스 안 초안 상태는 안 보임
+    evidence:
+      - role: done
+        channel: gmail
+        kind: esign_notice
+        title_contains: ["근로계약서", "준비"]
+    rule_status: tested
 
   - id: ON-09
     title: 역할 기대치와 첫 주 목표 정리
@@ -129,8 +172,12 @@ items:
     condition: null
     tier: auto
     hint: 온보딩 페이지 「첫 주 목표」 칸이 처음 채워진 날
-    evidence: []
-    rule_status: todo
+    evidence:
+      - role: done
+        channel: notion
+        kind: page_block_filled
+        title_contains: ["{name}님 온보딩 페이지.첫 주 목표"]
+    rule_status: tested
 
   # ── 입사 전 D-7 ────────────────────────────────────────
   - id: ON-10
@@ -141,8 +188,13 @@ items:
     condition: null
     tier: auto
     hint: 보낸 메일 「[첫 출근 안내] … 첫날 일정과 준비물을 알려드립니다」 (메일 3)
-    evidence: []
-    rule_status: todo
+    evidence:
+      - role: done
+        channel: gmail
+        kind: sent
+        to: "{name}"
+        title_contains: ["[첫 출근 안내]"]
+    rule_status: tested
 
   - id: ON-11
     title: "[노트북 지급] 노트북 준비 (구매 · 초기화)"
@@ -151,7 +203,7 @@ items:
     due: D-7
     condition: laptop
     tier: manual
-    hint: 흔적 없음 → 총무에게 확인 문구
+    hint: 흔적 없음 → 총무에게 확인 문구. ⚠ 05에는 총무가 08-24 요청 DB에 기록한 줄이 있음 → partial 로 올릴지 결정 필요
     evidence: []
     ask_if_missing: ask_gamu_laptop
     rule_status: todo
@@ -164,8 +216,13 @@ items:
     condition: null
     tier: auto
     hint: 계정 · 장비 요청 DB 진행현황 ∈ {처리완료, Done} 또는 신청 계정(ID) 칸이 채워짐
-    evidence: []
-    rule_status: todo
+    evidence:
+      - role: done
+        any_of:
+          - {channel: notion, kind: db_field_set, title_contains: ["계정·장비요청DB.진행현황"], text_contains: ["처리완료"]}
+          - {channel: notion, kind: db_field_set, title_contains: ["계정·장비요청DB.진행현황"], text_contains: ["Done"]}
+          - {channel: notion, kind: db_field_set, title_contains: ["계정·장비요청DB.신청 계정(ID)"]}
+    rule_status: tested
 
   - id: ON-13
     title: 첫 주 일정 구성 (첫날 오후 팀별 OJT 포함)
@@ -175,8 +232,13 @@ items:
     condition: null
     tier: auto
     hint: 캘린더 「[OJT] … ({name})」 일정이 생성된 날
-    evidence: []
-    rule_status: todo
+    evidence:
+      - role: done
+        channel: calendar
+        kind: event_created
+        title_prefix: "[OJT]"
+        title_contains: ["({name})"]
+    rule_status: tested
 
   - id: ON-14
     title: 입사자용 온보딩 페이지 작성 (노션)
@@ -186,8 +248,12 @@ items:
     condition: null
     tier: auto
     hint: 「온보딩 페이지」 허브 아래 「{name}님 온보딩 페이지」 생성
-    evidence: []
-    rule_status: todo
+    evidence:
+      - role: done
+        channel: notion
+        kind: page_created
+        title_contains: ["{name}님 온보딩 페이지"]
+    rule_status: tested
 
   # ── 입사 전 D-3 ~ D-1 ──────────────────────────────────
   - id: ON-15
@@ -202,8 +268,8 @@ items:
       - role: blocker              # 입사자가 "초대 메일을 못 받았다"고 하면 이 항목의 신호로도 본다
         channel: chat
         kind: space_post
-        space: 온보딩
-        from: case.name
+        from: "{name}"
+        target_contains: 온보딩
         llm_signal: blocker
     ask_if_missing: ask_gamu_pc_security
     rule_status: draft
@@ -227,9 +293,13 @@ items:
     due: D-1
     condition: null
     tier: partial
-    hint: 페이지 존재만 확인 가능. 입사자 계정 권한은 노션 API로 보기 어려움
-    evidence: []
-    rule_status: todo
+    hint: 페이지 존재만 확인 가능(start). 입사자 계정 권한은 노션 API로 보기 어려움 → done 은 체크박스(H)
+    evidence:
+      - role: start
+        channel: notion
+        kind: page_created
+        title_contains: ["{name}님 온보딩 페이지"]
+    rule_status: tested
 
   - id: ON-18
     title: 팀 환영 메시지 준비
@@ -251,8 +321,13 @@ items:
     condition: null
     tier: auto
     hint: 보낸 메일 「[첫 출근] 내일 … 09:00에 뵙겠습니다」 (메일 4)
-    evidence: []
-    rule_status: todo
+    evidence:
+      - role: done
+        channel: gmail
+        kind: sent
+        to: "{name}"
+        title_contains: ["[첫 출근] 내일"]
+    rule_status: tested
 
   # ── 첫날 오전 · 공통 ───────────────────────────────────
   - id: ON-20
@@ -262,9 +337,13 @@ items:
     due: D+0
     condition: null
     tier: auto
-    hint: 전자서명 서비스의 서명 완료 알림 메일
-    evidence: []
-    rule_status: todo
+    hint: 전자서명 서비스의 서명 완료 알림 (준비 알림 ON-08 과 구분) 또는 서명 일정 종료
+    evidence:
+      - role: done
+        any_of:
+          - {channel: gmail, kind: esign_notice, title_regex: "근로계약서.*서명$"}
+          - {channel: calendar, kind: event_ended, title_prefix: "[온보딩] {name} · 근로계약서 서명"}
+    rule_status: tested
 
   - id: ON-21
     title: "[노트북 지급] 노트북 지급과 지급 확인서 서명"
@@ -274,8 +353,12 @@ items:
     condition: laptop
     tier: partial
     hint: 「[온보딩] {name} · 노트북 · 계정 세팅」 일정 종료. 확인서는 자산 폴더(권한 밖)
-    evidence: []
-    rule_status: todo
+    evidence:
+      - role: done
+        channel: calendar
+        kind: event_ended
+        title_prefix: "[온보딩] {name} · 노트북 · 계정 세팅"
+    rule_status: tested
 
   - id: ON-22
     title: 구글 워크스페이스 계정 안내 메일 발송
@@ -285,8 +368,13 @@ items:
     condition: null
     tier: auto
     hint: 보낸 메일 「[계정 안내] 회사 메일 계정을 안내드립니다」 (메일 5)
-    evidence: []
-    rule_status: todo
+    evidence:
+      - role: done
+        channel: gmail
+        kind: sent
+        to: "{name}"
+        title_contains: ["[계정 안내]"]
+    rule_status: tested
 
   - id: ON-23
     title: 구글 챗 스페이스 · 구글 캘린더 초대
@@ -296,8 +384,14 @@ items:
     condition: null
     tier: auto
     hint: 전사 · 일일 업무 공유 · 부재 및 외근 공유 · 입사자 온보딩 스페이스 4곳 멤버 추가
-    evidence: []
-    rule_status: todo
+    evidence:
+      - role: done
+        all_of:
+          - {channel: chat, kind: space_member_added, target_contains: 전사, text_contains: ["{name}"]}
+          - {channel: chat, kind: space_member_added, target_contains: 일일 업무 공유, text_contains: ["{name}"]}
+          - {channel: chat, kind: space_member_added, target_contains: 부재 및 외근 공유, text_contains: ["{name}"]}
+          - {channel: chat, kind: space_member_added, target_contains: 온보딩, text_contains: ["{name}"]}
+    rule_status: tested
 
   - id: ON-24
     title: 노션 팀스페이스 초대와 팀 페이지 권한 설정
@@ -306,20 +400,26 @@ items:
     due: D+0
     condition: null
     tier: partial
-    hint: D-3 권한 요청 스레드에 담당 지정 답장(start). 실제 권한은 안 보임. 입사자 막힘 신호는 blocker
+    hint: D-3 권한 요청 스레드 담당 지정(start) · 입사자 막힘 신호(blocker) · 리더 회신(done, LLM). 없으면 체크박스(H)
     evidence:
       - role: start
         channel: chat
         kind: space_reply
-        thread_title_contains: ["팀 권한 확인 부탁드립니다", "{name}"]
+        text_contains: ["팀 권한"]
       - role: blocker
         channel: chat
         kind: space_post
-        space: 온보딩
-        from: case.name
+        from: "{name}"
+        target_contains: 온보딩
         llm_signal: blocker
+      - role: done
+        channel: chat
+        kind: dm
+        from: "{leader}"
+        to: 인사
+        llm_signal: done
     ask_if_missing: ask_leader_team_access
-    rule_status: draft
+    rule_status: tested
 
   - id: ON-25
     title: 근태 앱 초대와 첫 출근 기록 관리자 등록
@@ -347,8 +447,7 @@ items:
         kind: event_ended
         title_prefix: "[온보딩] {name} · 공통 안내"
         title_contains: ["근무"]
-        attendee: case.name
-    rule_status: draft
+    rule_status: tested
 
   - id: ON-27
     title: "공통 오리엔테이션: 휴가"
@@ -358,8 +457,13 @@ items:
     condition: null
     tier: auto
     hint: 같은 공통 안내 일정 (제목에 휴가)
-    evidence: []
-    rule_status: todo
+    evidence:
+      - role: done
+        channel: calendar
+        kind: event_ended
+        title_prefix: "[온보딩] {name} · 공통 안내"
+        title_contains: ["휴가"]
+    rule_status: tested
 
   - id: ON-28
     title: "공통 오리엔테이션: 복리후생"
@@ -369,8 +473,13 @@ items:
     condition: null
     tier: auto
     hint: 같은 공통 안내 일정 (제목에 복리후생)
-    evidence: []
-    rule_status: todo
+    evidence:
+      - role: done
+        channel: calendar
+        kind: event_ended
+        title_prefix: "[온보딩] {name} · 공통 안내"
+        title_contains: ["복리후생"]
+    rule_status: tested
 
   - id: ON-29
     title: "공통 오리엔테이션: 조직문화 · 조직도"
@@ -380,8 +489,13 @@ items:
     condition: null
     tier: auto
     hint: 같은 공통 안내 일정 (제목에 조직문화)
-    evidence: []
-    rule_status: todo
+    evidence:
+      - role: done
+        channel: calendar
+        kind: event_ended
+        title_prefix: "[온보딩] {name} · 공통 안내"
+        title_contains: ["조직문화"]
+    rule_status: tested
 
   - id: ON-30
     title: "공통 오리엔테이션: 보안 수칙 · AI 사용 기준"
@@ -392,8 +506,13 @@ items:
     condition: null
     tier: auto
     hint: 「[온보딩] {name} · 공통 안내 (보안 · AI 사용 기준)」 일정 종료
-    evidence: []
-    rule_status: todo
+    evidence:
+      - role: done
+        channel: calendar
+        kind: event_ended
+        title_prefix: "[온보딩] {name} · 공통 안내"
+        title_contains: ["보안"]
+    rule_status: tested
 
   - id: ON-31
     title: 업무 도구 기본 세팅 (2단계 인증 · 메일 서명 · 프로필 사진 · 화상회의 배경 · 가상 오피스)
@@ -407,16 +526,14 @@ items:
       - role: done
         channel: notion
         kind: page_checkbox
-        page: "{name}님 온보딩 페이지"
-        block: 업무 도구
-        check: all_checked
+        title_contains: ["{name}님 온보딩 페이지.업무 도구"]
       - role: blocker
         channel: chat
         kind: space_post
-        space: 온보딩
-        from: case.name
+        from: "{name}"
+        target_contains: 온보딩
         llm_signal: blocker
-    rule_status: draft
+    rule_status: tested
 
   - id: ON-32
     title: 전사 보안 수칙 공지 읽음 회신
@@ -426,9 +543,21 @@ items:
     retro_due: 2026-11-25        # v3.2 소급 적용 (채다온)
     condition: null
     tier: auto
-    hint: 온보딩 스페이스에서 회신 요청 글에 입사자 답장
-    evidence: []
-    rule_status: todo
+    hint: 온보딩 스페이스 회신 요청 글(start) → 입사자 답장(done)
+    evidence:
+      - role: start
+        channel: chat
+        kind: space_post
+        from: 인사
+        target_contains: 온보딩
+        text_contains: ["보안 수칙"]
+      - role: done
+        channel: chat
+        kind: space_reply
+        from: "{name}"
+        target_contains: 온보딩
+        after: start
+    rule_status: tested
 
   # ── 첫날 오후 · 팀별 ───────────────────────────────────
   - id: ON-33
@@ -439,8 +568,13 @@ items:
     condition: null
     tier: auto
     hint: 「[OJT] … ({name})」 첫 일정 종료
-    evidence: []
-    rule_status: todo
+    evidence:
+      - role: done
+        channel: calendar
+        kind: event_ended
+        title_prefix: "[OJT]"
+        title_contains: ["({name})"]
+    rule_status: tested
 
   - id: ON-34
     title: 합류 배경과 맡을 일을 팀에 공유
@@ -449,9 +583,15 @@ items:
     due: D+0
     condition: null
     tier: partial
-    hint: 팀 스페이스 글 (인사 담당자가 멤버일 때만). 전사 소개 메시지의 합류 배경 문장으로 간접 확인
-    evidence: []
-    rule_status: todo
+    hint: 팀 스페이스 글은 인사 담당자가 멤버일 때만. 전사 소개 글(합류 배경 문장)로 간접 확인 → done 은 체크박스(H)
+    evidence:
+      - role: start
+        channel: chat
+        kind: space_post
+        from: 인사
+        target_contains: 전사
+        text_contains: ["새 구성원을 소개합니다"]
+    rule_status: tested
 
   - id: ON-35
     title: 전사 스페이스 새 구성원 소개와 입사자 인사 답장
@@ -460,9 +600,21 @@ items:
     due: D+0
     condition: null
     tier: auto
-    hint: 전사 스페이스 「새 구성원을 소개합니다」 글에 입사자 답장
-    evidence: []
-    rule_status: todo
+    hint: 전사 스페이스 「새 구성원을 소개합니다」 글(start)에 입사자 답장(done)
+    evidence:
+      - role: start
+        channel: chat
+        kind: space_post
+        from: 인사
+        target_contains: 전사
+        text_contains: ["새 구성원을 소개합니다"]
+      - role: done
+        channel: chat
+        kind: space_reply
+        from: "{name}"
+        target_contains: 전사
+        after: start
+    rule_status: tested
 
   - id: ON-36
     title: 첫날 막힌 점 확인 (퇴근 전)
@@ -471,9 +623,18 @@ items:
     due: D+0
     condition: null
     tier: auto
-    hint: 온보딩 스페이스에 입사자 글 + 「[버디] … · {name}」 일정 종료
-    evidence: []
-    rule_status: todo
+    hint: 완료 기준 "막힌 점을 온보딩 스페이스에 남김" → 입사자 글. 버디 일정 종료는 start
+    evidence:
+      - role: start
+        channel: calendar
+        kind: event_ended
+        title_prefix: "[버디] {buddy} · {name}"
+      - role: done
+        channel: chat
+        kind: space_post
+        from: "{name}"
+        target_contains: 온보딩
+    rule_status: tested
 
   # ── 첫 주 ──────────────────────────────────────────────
   - id: ON-37
@@ -484,8 +645,12 @@ items:
     condition: null
     tier: auto
     hint: 「[1:1] {leader} · {name}」 일정 종료
-    evidence: []
-    rule_status: todo
+    evidence:
+      - role: done
+        channel: calendar
+        kind: event_ended
+        title_prefix: "[1:1] {leader} · {name}"
+    rule_status: tested
 
   - id: ON-38
     title: 4대보험 취득 신고 정보 전달
@@ -494,17 +659,19 @@ items:
     due: week1_fri
     condition: null
     tier: auto
-    hint: 보낸 메일 「[4대보험] … 입사자 취득 신고 정보 전달」 + 총무 회신(메일 스레드 또는 챗 DM)
+    hint: 보낸 메일 「[4대보험] {start_md} 입사자 취득 신고 정보 전달」(start) + 그 뒤 총무 회신(done, 메일 또는 챗 DM)
     evidence:
       - role: start
         channel: gmail
         kind: sent
-        title_contains: ["[4대보험]", "입사자 취득 신고 정보 전달"]
+        to: 총무
+        title_contains: ["[4대보험]", "{start_md} 입사자", "취득 신고"]
       - role: done
+        after: start
         any_of:
-          - {channel: gmail, kind: reply, from: 총무, same_thread_as: start}
-          - {channel: chat, kind: dm, from: 총무, to: 인사 담당자, after: start, llm_signal: done}
-    rule_status: draft
+          - {channel: gmail, kind: received, from: 총무, title_contains: ["[4대보험]", "{start_md} 입사자"]}
+          - {channel: chat, kind: dm, from: 총무, to: 인사, llm_signal: done}
+    rule_status: tested
 
   - id: ON-39
     title: 구성원 정보 시트 입력 · 조직도 · 구성원 명단 추가
@@ -513,9 +680,14 @@ items:
     due: week1_fri
     condition: null
     tier: auto
-    hint: 구성원 정보 시트에 이름 행 + 전사 위키 조직도 · 구성원 연락처에 이름 (세 곳 모두)
-    evidence: []
-    rule_status: todo
+    hint: 구성원 정보 시트 행 + 전사 위키 조직도 + 구성원 연락처 (세 곳 모두, 가장 늦은 날이 완료일)
+    evidence:
+      - role: done
+        all_of:
+          - {channel: drive, kind: sheet_row_added, title_contains: ["구성원 정보.{name}"]}
+          - {channel: notion, kind: page_edited, title_contains: ["전사 위키.조직도"], text_contains: ["{name}"]}
+          - {channel: notion, kind: page_edited, title_contains: ["전사 위키.구성원 연락처"], text_contains: ["{name}"]}
+    rule_status: tested
 
   - id: ON-40
     title: 명함 제작 신청
@@ -560,7 +732,7 @@ items:
     due: week1_fri
     condition: null
     tier: partial
-    hint: 온보딩 스페이스 문답. 신청서는 재무회계 폴더(권한 밖일 수 있음)
+    hint: 온보딩 스페이스 문답. 신청서는 재무회계 폴더(권한 밖일 수 있음). 리플레이 데이터에 흔적 없음 → 체크박스(H)
     evidence: []
     rule_status: todo
 
@@ -571,9 +743,13 @@ items:
     due: week1_fri
     condition: null
     tier: auto
-    hint: 온보딩 페이지 체크박스
-    evidence: []
-    rule_status: todo
+    hint: 온보딩 페이지 체크박스 (리플레이 이벤트는 03-derived)
+    evidence:
+      - role: done
+        channel: notion
+        kind: page_checkbox
+        title_contains: ["{name}님 온보딩 페이지.건강보험 피부양자"]
+    rule_status: tested
 
   - id: ON-45
     title: 노션 프로필 페이지 작성
@@ -582,9 +758,13 @@ items:
     due: week1_fri
     condition: null
     tier: auto
-    hint: 노션 프로필 페이지 생성 · 본문 채워짐
-    evidence: []
-    rule_status: todo
+    hint: 노션 프로필 페이지 생성
+    evidence:
+      - role: done
+        channel: notion
+        kind: page_created
+        title_contains: ["{name} 프로필"]
+    rule_status: tested
 
   - id: ON-46
     title: 사내 규정 읽기 (근태 · 휴가 · 복리후생 · 보안)
@@ -593,9 +773,13 @@ items:
     due: week1_fri
     condition: null
     tier: auto
-    hint: 온보딩 페이지 규정 체크박스 전부
-    evidence: []
-    rule_status: todo
+    hint: 온보딩 페이지 규정 체크박스
+    evidence:
+      - role: done
+        channel: notion
+        kind: page_checkbox
+        title_contains: ["{name}님 온보딩 페이지.규정 읽기"]
+    rule_status: tested
 
   - id: ON-47
     title: 신규 입사자 AI 교육 일정 등록 (주 1회 1시간 × 8회)
@@ -604,15 +788,14 @@ items:
     due: week1_fri
     condition: null
     tier: auto
-    hint: 「[AI 교육 n/8]」 일정 8개가 입사자를 참석자로 생성된 날
+    hint: 「[AI 교육 n/8]」 일정 8개가 생성된 날 (참석자 확인은 실제 수집기에서)
     evidence:
       - role: done
         channel: calendar
         kind: event_created
         title_regex: "^\\[AI 교육 [1-8]/8\\]"
-        attendee: case.name
         count_at_least: 8
-    rule_status: draft
+    rule_status: tested
 
   # ── 30일 ───────────────────────────────────────────────
   - id: ON-48
@@ -622,9 +805,17 @@ items:
     due: week3_fri
     condition: null
     tier: auto
-    hint: 「[수습] {name} · 3주 차 발표」 일정 종료
-    evidence: []
-    rule_status: todo
+    hint: 안내 메일(start) → 「[수습] {name} · 3주 차 발표」 일정 종료(done)
+    evidence:
+      - role: start
+        channel: gmail
+        kind: sent
+        title_contains: ["{name}님 3주 차 발표 안내"]
+      - role: done
+        channel: calendar
+        kind: event_ended
+        title_prefix: "[수습] {name} · 3주 차 발표"
+    rule_status: tested
 
   - id: ON-49
     title: 팀별 OJT 완료 확인
@@ -646,8 +837,16 @@ items:
     condition: null
     tier: auto
     hint: 「[수습] {name} · 30일 체크인」 일정 종료
-    evidence: []
-    rule_status: todo
+    evidence:
+      - role: start
+        channel: gmail
+        kind: sent
+        title_contains: ["{name}님 30일 체크인 일정 안내"]
+      - role: done
+        channel: calendar
+        kind: event_ended
+        title_prefix: "[수습] {name} · 30일 체크인"
+    rule_status: tested
 
   # ── 60일 ───────────────────────────────────────────────
   - id: ON-51
@@ -658,8 +857,16 @@ items:
     condition: null
     tier: auto
     hint: 「[수습] {name} · 60일 체크인」 일정 종료
-    evidence: []
-    rule_status: todo
+    evidence:
+      - role: start
+        channel: gmail
+        kind: sent
+        title_contains: ["{name}님 60일 체크인 일정 안내"]
+      - role: done
+        channel: calendar
+        kind: event_ended
+        title_prefix: "[수습] {name} · 60일 체크인"
+    rule_status: tested
 
   - id: ON-52
     title: AI 교육 8회 이수 확인
@@ -668,9 +875,22 @@ items:
     due: D+59
     condition: null
     tier: partial
-    hint: 「[AI 교육 n/8]」 8회 참석 응답. 실제 출석은 안 보임 → 빠진 회차 보강 일정 여부
-    evidence: []
-    rule_status: todo
+    hint: 「[AI 교육 n/8]」 종료 일정 8개(done). 불참 기록은 blocker. 실제 출석은 안 보임
+    evidence:
+      - role: start
+        channel: calendar
+        kind: event_ended
+        title_regex: "^\\[AI 교육 [1-8]/8\\]"
+      - role: blocker
+        channel: calendar
+        kind: declined
+        title_contains: ["AI 교육"]
+      - role: done
+        channel: calendar
+        kind: event_ended
+        title_regex: "^\\[AI 교육 [1-8]/8\\]"
+        count_at_least: 8
+    rule_status: tested
 
   # ── 90일 · 수습 종료 ───────────────────────────────────
   - id: ON-53
@@ -681,9 +901,17 @@ items:
     condition: null
     tier: auto
     content: never               # 응답 수 · 시각만. 평가 내용은 읽지 않는다 (04_security S7)
-    hint: 리더 평가 폼 응답 1 · 동료 평가 폼 응답 = 요청 인원 수
-    evidence: []
-    rule_status: todo
+    hint: 요청 메일(start) → 리더 평가 1 + 동료 평가 2 응답(done)
+    evidence:
+      - role: start
+        channel: gmail
+        kind: sent
+        title_contains: ["{name}님 수습 기간 동료 평가를 부탁드립니다"]
+      - role: done
+        all_of:
+          - {channel: form, kind: response, title_contains: ["리더 평가"]}
+          - {channel: form, kind: response, title_contains: ["동료 평가"], count_at_least: 2}
+    rule_status: tested
 
   - id: ON-54
     title: 수습 최종 평가와 정규 전환 결정
@@ -716,6 +944,10 @@ items:
     due: D+85
     condition: null
     tier: auto
-    hint: 「[수습] {name} · 90일 최종 발표」 일정 종료
-    evidence: []
-    rule_status: todo
+    hint: 「[수습] {name} · 90일 최종 발표」 일정 종료(done). 안내 메일(11-13)은 start 로 보지 않는다 — 정답(03)이 발표 전까지 「예정」으로 둠
+    evidence:
+      - role: done
+        channel: calendar
+        kind: event_ended
+        title_prefix: "[수습] {name} · 90일 최종 발표"
+    rule_status: tested

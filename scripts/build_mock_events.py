@@ -186,7 +186,8 @@ def row_events(section: str, n: int, row: dict) -> tuple[list[dict], str | None]
             out.append({**base, "ts": ts, "channel": "notion", "kind": kind,
                         "title": qs[0] if qs else what, "text": record or None})
         elif tok == "구글 폼":
-            out.append({**base, "ts": ts, "channel": "form", "kind": "response", "title": what, "text": record})
+            # 05의 폼 줄은 "마감 · 1명 회신" 같은 상황 기록이라 응답 한 건이 아니다. 실제 응답은 보충 이벤트로 넣는다
+            out.append({**base, "ts": ts, "channel": "form", "kind": "status_note", "title": what, "text": record})
         elif tok in ("드라이브", "시트"):
             out.append({**base, "ts": ts, "channel": "drive", "kind": "file_created" if tok == "드라이브" else "sheet_row_added",
                         "title": what, "text": record})

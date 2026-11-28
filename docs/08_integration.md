@@ -24,22 +24,23 @@
 | `chat` | `dm` · `space_post` · `space_reply` · `space_member_added` | 없음 (`target` = 상대 또는 스페이스 이름, 본문은 `text`) |
 | `calendar` | `event_created` · `event_ended` · `declined` | 일정 제목 (참석자는 `text` 의 「참석: …」) |
 | `notion` | `db_field_set` · `db_row_created` · `page_created` · `page_checkbox` · `page_block_filled` · `page_edited` · `form_submission` | DB 칸은 `DB이름.속성`, 페이지 블록은 `페이지 이름.블록` |
-| `form` | `response` | 폼 이름 |
+| `form` | `response` · `status_note` | 폼 이름 (`status_note` 는 응답 한 건이 아닌 상황 기록) |
 | `drive` | `file_created` · `sheet_row_added` | 파일 경로 (`입사 서류/{name}/…`) · 시트는 `시트이름.행` |
 
 ## 3. 증거 규칙 ↔ 이벤트 점검표 (②)
 
-규칙의 조건은 ①에서 실제로 나오는 이벤트에만 맞을 수 있다. E2 규칙을 `tested` 로 올리기 전에 아래를 확인한다. **2026-11-28 main 기준으로 이미 어긋난 곳**을 함께 적었다.
+규칙의 조건은 ①에서 실제로 나오는 이벤트에만 맞을 수 있다. 조건 키와 뜻은 **conventions/agent_authoring.md 2절 「조건 키」 표가 기준**이고, 엔진(E3-03)은 그 표에 있는 키를 모두 지원한다. 규칙을 `tested` 로 올리기 전에 확인한다.
 
-| 점검 | 지금 어긋난 곳 (main) |
+| 점검 | 확인 방법 |
 |---|---|
-| 규칙의 `kind` 가 2절 표에 있고, E1이 실제로 그 kind 를 낸다 | ON-38 done 조건 `gmail · reply` — E1은 받은 메일을 `received` 로 낸다 |
-| 스레드 조건(`same_thread_as`)이 쓰는 값이 이벤트에 있다 | `Event` 에 스레드 ID가 없다. 쓰려면 E1이 `thread` 를 채우고 2절에 적는다. 아니면 `after: start` + 제목 조건으로 바꾼다 |
-| 노션 페이지 조건이 2절의 `페이지 이름.블록` 표기와 맞는다 | 규칙은 `page` + `block` 으로 나눠 쓴다. 엔진(E3-03)이 `f"{page}.{block}"` 으로 비교한다고 정해 둔다 |
-| 케이스 참조는 `case.name` 만 쓴다 | ON-05 `to: case.personal_email` — 개인 메일은 읽지 않는 속성이다 (04 2절) |
-| 규칙에 새 키를 썼다면 E3-03 설명(BACKLOG)에 그 키를 추가했다 | 지금 규칙에 쓰인 키가 E3-03에 적힌 4개(`title_contains` 등)보다 훨씬 많다 |
+| 규칙의 `kind` 가 2절 표에 있고, E1이 실제로 그 kind 를 낸다 | `python scripts/check_rules.py` — 규칙이 찾은 완료일 = 정답 |
+| 스레드 · 순서 조건은 이벤트에 있는 값만 쓴다 | 스레드 ID는 없다. 순서는 `after: start` 로 쓴다 |
+| 케이스 값은 자리 표시(`{name}` · `{leader}` · `{buddy}` · `{start_md}`)로만 가리킨다 | 개인 메일 등 허용 목록 밖 값은 쓰지 않는다 (04 2절) |
+| 새 조건 키를 썼다 | agent_authoring 2절 표에 먼저 추가하고 이종은 리뷰 |
 
-새 조건 키가 필요하면 **conventions/agent_authoring.md 2절에 키와 뜻을 먼저 적고**, 이종은에게 리뷰를 받은 뒤 규칙에 쓴다. 규칙만 늘고 엔진이 모르는 키가 생기는 것이 가장 흔한 결합 실패다.
+11-28 E2에서 고친 것: ON-38 받은 메일을 `reply` → `received` 로, `same_thread_as` 를 `after: start` 로, ON-05 개인 메일 참조를 `{name}` 으로.
+
+규칙만 늘고 엔진이 모르는 키가 생기는 것이 가장 흔한 결합 실패다. 키 표를 바꾸는 PR의 리뷰어는 항상 엔진 담당이다.
 
 ## 4. 걷는 뼈대 — 첫 결합은 11-29
 
