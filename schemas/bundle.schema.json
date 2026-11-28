@@ -1,0 +1,622 @@
+{
+  "$defs": {
+    "CaseStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "case_id": {
+          "title": "Case Id",
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ItemStatus"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "start_on": {
+          "format": "date",
+          "title": "Start On",
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/Summary"
+        },
+        "template_version": {
+          "title": "Template Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "case_id",
+        "name",
+        "start_on",
+        "template_version",
+        "summary",
+        "items"
+      ],
+      "title": "CaseStatus",
+      "type": "object"
+    },
+    "Checkbox": {
+      "additionalProperties": false,
+      "properties": {
+        "checked": {
+          "title": "Checked",
+          "type": "boolean"
+        },
+        "checked_on": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Checked On"
+        }
+      },
+      "required": [
+        "checked",
+        "checked_on"
+      ],
+      "title": "Checkbox",
+      "type": "object"
+    },
+    "EvidenceOut": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Actor"
+        },
+        "channel": {
+          "enum": [
+            "gmail",
+            "chat",
+            "calendar",
+            "notion",
+            "form",
+            "drive",
+            "checklist"
+          ],
+          "title": "Channel",
+          "type": "string"
+        },
+        "confidence": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Confidence"
+        },
+        "grade": {
+          "enum": [
+            "A",
+            "B",
+            "H"
+          ],
+          "title": "Grade",
+          "type": "string"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "maxLength": 60,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Quote"
+        },
+        "ref": {
+          "title": "Ref",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "start",
+            "done",
+            "blocker"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Source"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Title"
+        },
+        "ts": {
+          "format": "date-time",
+          "title": "Ts",
+          "type": "string"
+        }
+      },
+      "required": [
+        "grade",
+        "role",
+        "channel",
+        "kind",
+        "ref",
+        "ts",
+        "title",
+        "quote",
+        "actor",
+        "confidence",
+        "source"
+      ],
+      "title": "EvidenceOut",
+      "type": "object"
+    },
+    "HistoryOut": {
+      "additionalProperties": false,
+      "properties": {
+        "date": {
+          "format": "date",
+          "title": "Date",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "완료",
+            "늦게 완료",
+            "진행 중",
+            "지연",
+            "예정",
+            "해당 없음"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "status"
+      ],
+      "title": "HistoryOut",
+      "type": "object"
+    },
+    "ItemStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "applies": {
+          "title": "Applies",
+          "type": "boolean"
+        },
+        "checkbox": {
+          "$ref": "#/$defs/Checkbox"
+        },
+        "completed_on": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Completed On"
+        },
+        "days_wrong": {
+          "minimum": 0,
+          "title": "Days Wrong",
+          "type": "integer"
+        },
+        "due": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Due"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceOut"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "history": {
+          "items": {
+            "$ref": "#/$defs/HistoryOut"
+          },
+          "title": "History",
+          "type": "array"
+        },
+        "item_id": {
+          "pattern": "^ON-\\d{2}$",
+          "title": "Item Id",
+          "type": "string"
+        },
+        "mismatch": {
+          "items": {
+            "enum": [
+              "체크 제안",
+              "근거 확인",
+              "날짜 차이",
+              "막힘 신호"
+            ],
+            "type": "string"
+          },
+          "title": "Mismatch",
+          "type": "array"
+        },
+        "owner": {
+          "enum": [
+            "인사",
+            "총무",
+            "리더",
+            "버디",
+            "입사자",
+            "대표"
+          ],
+          "title": "Owner",
+          "type": "string"
+        },
+        "phase": {
+          "enum": [
+            "합격 확정 직후",
+            "입사 전 D-14",
+            "입사 전 D-7",
+            "입사 전 D-3 ~ D-1",
+            "첫날 오전 · 공통",
+            "첫날 오후 · 팀별",
+            "첫 주",
+            "30일",
+            "60일",
+            "90일 · 수습 종료"
+          ],
+          "title": "Phase",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "완료",
+            "늦게 완료",
+            "진행 중",
+            "지연",
+            "예정",
+            "해당 없음"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "suggestion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Suggestion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tier": {
+          "enum": [
+            "auto",
+            "partial",
+            "manual"
+          ],
+          "title": "Tier",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "together": {
+          "items": {
+            "enum": [
+              "인사",
+              "총무",
+              "리더",
+              "버디",
+              "입사자",
+              "대표"
+            ],
+            "type": "string"
+          },
+          "title": "Together",
+          "type": "array"
+        }
+      },
+      "required": [
+        "item_id",
+        "title",
+        "phase",
+        "owner",
+        "together",
+        "tier",
+        "applies",
+        "due",
+        "status",
+        "completed_on",
+        "checkbox",
+        "mismatch",
+        "days_wrong",
+        "evidence",
+        "history",
+        "suggestion"
+      ],
+      "title": "ItemStatus",
+      "type": "object"
+    },
+    "Manifest": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "pattern": "^\\d{2}:\\d{2}$",
+          "title": "At",
+          "type": "string"
+        },
+        "cases": {
+          "items": {
+            "$ref": "#/$defs/ManifestCase"
+          },
+          "title": "Cases",
+          "type": "array"
+        },
+        "dates": {
+          "items": {
+            "format": "date",
+            "type": "string"
+          },
+          "title": "Dates",
+          "type": "array"
+        },
+        "from": {
+          "format": "date",
+          "title": "From",
+          "type": "string"
+        },
+        "generated_at": {
+          "format": "date-time",
+          "title": "Generated At",
+          "type": "string"
+        },
+        "rules_version": {
+          "title": "Rules Version",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "to": {
+          "format": "date",
+          "title": "To",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "generated_at",
+        "from",
+        "to",
+        "at",
+        "cases",
+        "dates",
+        "rules_version"
+      ],
+      "title": "Manifest",
+      "type": "object"
+    },
+    "ManifestCase": {
+      "additionalProperties": false,
+      "properties": {
+        "case_id": {
+          "title": "Case Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "case_id",
+        "name"
+      ],
+      "title": "ManifestCase",
+      "type": "object"
+    },
+    "StatusFile": {
+      "additionalProperties": false,
+      "properties": {
+        "as_of": {
+          "format": "date-time",
+          "title": "As Of",
+          "type": "string"
+        },
+        "cases": {
+          "items": {
+            "$ref": "#/$defs/CaseStatus"
+          },
+          "title": "Cases",
+          "type": "array"
+        },
+        "rules_version": {
+          "title": "Rules Version",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "as_of",
+        "rules_version",
+        "cases"
+      ],
+      "title": "StatusFile",
+      "type": "object"
+    },
+    "Suggestion": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "check",
+            "ask",
+            "fix_date",
+            "review"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Target"
+        },
+        "template": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Template"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "target",
+        "text",
+        "template"
+      ],
+      "title": "Suggestion",
+      "type": "object"
+    },
+    "Summary": {
+      "additionalProperties": false,
+      "properties": {
+        "mismatch": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "propertyNames": {
+            "enum": [
+              "체크 제안",
+              "근거 확인",
+              "날짜 차이",
+              "막힘 신호"
+            ]
+          },
+          "title": "Mismatch",
+          "type": "object"
+        },
+        "status": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "propertyNames": {
+            "enum": [
+              "완료",
+              "늦게 완료",
+              "진행 중",
+              "지연",
+              "예정",
+              "해당 없음"
+            ]
+          },
+          "title": "Status",
+          "type": "object"
+        }
+      },
+      "required": [
+        "status",
+        "mismatch"
+      ],
+      "title": "Summary",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "days": {
+      "additionalProperties": {
+        "$ref": "#/$defs/StatusFile"
+      },
+      "propertyNames": {
+        "format": "date"
+      },
+      "title": "Days",
+      "type": "object"
+    },
+    "manifest": {
+      "$ref": "#/$defs/Manifest"
+    }
+  },
+  "required": [
+    "manifest",
+    "days"
+  ],
+  "title": "Bundle",
+  "type": "object"
+}

@@ -1,0 +1,82 @@
+{
+  "$defs": {
+    "ManifestCase": {
+      "additionalProperties": false,
+      "properties": {
+        "case_id": {
+          "title": "Case Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "case_id",
+        "name"
+      ],
+      "title": "ManifestCase",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "at": {
+      "pattern": "^\\d{2}:\\d{2}$",
+      "title": "At",
+      "type": "string"
+    },
+    "cases": {
+      "items": {
+        "$ref": "#/$defs/ManifestCase"
+      },
+      "title": "Cases",
+      "type": "array"
+    },
+    "dates": {
+      "items": {
+        "format": "date",
+        "type": "string"
+      },
+      "title": "Dates",
+      "type": "array"
+    },
+    "from": {
+      "format": "date",
+      "title": "From",
+      "type": "string"
+    },
+    "generated_at": {
+      "format": "date-time",
+      "title": "Generated At",
+      "type": "string"
+    },
+    "rules_version": {
+      "title": "Rules Version",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "to": {
+      "format": "date",
+      "title": "To",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "generated_at",
+    "from",
+    "to",
+    "at",
+    "cases",
+    "dates",
+    "rules_version"
+  ],
+  "title": "Manifest",
+  "type": "object"
+}

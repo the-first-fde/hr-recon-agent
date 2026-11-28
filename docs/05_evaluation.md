@@ -27,6 +27,8 @@
  "text":"신고 완료했습니다","ref":"chat:dm:0903-01","case_hint":"채다온","source":"05#6"}
 ```
 
+전체 kind 목록과 `title` 표기는 `src/recon/models.py` `KINDS` · [`08_integration.md`](08_integration.md) 2절이 기준이다. 아래는 예시.
+
 | `channel` | `kind` 예 | 비고 |
 |---|---|---|
 | `gmail` | `sent` · `reply` · `esign_notice` | `title` = 제목, `ref` = 메시지 ID |

@@ -2,6 +2,7 @@
 
 - 상태: **제안** (박정현 → 이종은, 2026-11-28). 합의하면 「확정」으로 바꾸고 `src/recon/models.py` 에 반영한다.
 - 예시 파일: [`docs/samples/status.sample.json`](samples/status.sample.json) — 채다온 09-03 18:00 기준, 항목 4개
+- 코드: [`src/recon/output.py`](../src/recon/output.py) (Pydantic 모델) · [`schemas/`](../schemas/) (JSON Schema, 생성물) · 테스트 `tests/test_output_contract.py` — 샘플이 이 문서를 지키는지 매번 검사한다
 
 ## 1. 왜 지금 정하나
 
@@ -142,6 +143,8 @@ out/                                ← 커밋하지 않음 (public 레포)
 ```
 
 ## 7. 이번 제안으로 바뀌는 것 (합의하면 반영)
+
+> 출력 쪽은 `src/recon/output.py` 에 이미 반영했다(엔진 내부 `ItemState` 와 분리). 아래는 엔진 내부 모델 · 규칙 · 판정 문서에 남은 것이다.
 
 - `models.py`: `ItemState` 를 위 표대로 고친다. `Evidence.grade` 에 `H` 추가, `Evidence.channel` 에 `checklist` 추가.
 - `docs/02_status_model.md`: **사람 확인 항목(manual)은 체크박스 체크를 done 증거(등급 H)로 본다** 한 줄 추가. 이게 없으면 출입 등록(ON-41) 같은 항목은 영원히 「지연」이 된다.
