@@ -51,6 +51,7 @@ flowchart LR
 | 보안 가드레일 | [`docs/04_security.md`](docs/04_security.md) |
 | 리플레이 평가와 지표 | [`docs/05_evaluation.md`](docs/05_evaluation.md) |
 | 인사 담당자 인터뷰에서 얻은 것 | [`docs/06_interview_insights.md`](docs/06_interview_insights.md) |
+| 백엔드 ↔ 프론트 출력 형식 (status.json) | [`docs/07_output_contract.md`](docs/07_output_contract.md) |
 | 이미 내린 결정과 이유 | [`docs/decisions/`](docs/decisions/) |
 | 폴더 · 파일 규칙 | [`conventions/directory_rules.md`](conventions/directory_rules.md) |
 | 증거 규칙 · 프롬프트 작성법 | [`conventions/agent_authoring.md`](conventions/agent_authoring.md) |

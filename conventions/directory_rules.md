@@ -10,7 +10,8 @@ hr-recon-agent/
 ├─ .claude/                   Claude Code 스킬 · 훅 · 설정
 ├─ .githooks/                 git 훅 (pre-commit)
 ├─ docs/                      설계 문서. 번호 순서로 읽힌다
-│  └─ decisions/              ADR. 한 번 결정하면 고치지 않고 새 ADR로 뒤집는다
+│  ├─ decisions/              ADR. 한 번 결정하면 고치지 않고 새 ADR로 뒤집는다
+│  └─ samples/                계약 예시 파일 (손으로 만든 작은 JSON). 실행 결과는 넣지 않는다
 ├─ conventions/               팀 작업 규칙 (이 문서 포함)
 ├─ backlog/                   BACKLOG.md 하나
 ├─ rules/                     판정 엔진의 입력 규칙 (YAML)
