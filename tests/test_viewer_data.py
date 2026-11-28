@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from recon.output import Bundle, Manifest, StatusFile
-from ui.viewer_data import (ROOT, SAMPLE_PATH, digest_items, evidence_rows, filter_items, item_rows, load,
+from ui.viewer_data import (ROOT, SAMPLE_PATH, available_files, digest_items, evidence_rows, filter_items, item_rows, load,
                             load_score, options, safe_input_path)
 
 
@@ -91,3 +91,9 @@ def test_sample_path_is_allowed():
 
 def test_missing_score_is_none(tmp_path):
     assert load_score(tmp_path / "score.json") is None
+
+
+def test_available_files_lists_sample_last():
+    files = available_files()
+    assert SAMPLE_PATH in files and files[-1].parent == SAMPLE_PATH.parent
+    assert all(f.suffix == ".json" for f in files)
