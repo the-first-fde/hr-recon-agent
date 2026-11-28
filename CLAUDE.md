@@ -1,0 +1,43 @@
+# CLAUDE.md — 이 레포에서 Claude Code가 지킬 규칙
+
+이 레포는 **온보딩 대사(reconciliation) 에이전트**입니다. 체크박스 대신 메일 · 챗 · 캘린더 · 노션 · 드라이브의 흔적으로 온보딩 항목(ON-01~56) 상태를 판정합니다.
+
+작업 전에 읽을 것: `docs/00_overview.md` → `docs/02_status_model.md` → `conventions/agent_authoring.md`.
+
+## 절대 규칙
+
+1. **`data/raw/` 는 고치지 않는다.** 데이터팩 원본이다. (`.claude/hooks/guard_paths.py` 가 막는다)
+2. **데이터 파일을 커밋하지 않는다.** `data/raw` · `data/mock` · `data/ground_truth` · `out/` 은 로컬 전용이다. public 레포다.
+3. **판정은 코드가 한다.** 기한 계산 · 상태 판정을 LLM에 맡기지 않는다. LLM은 `src/recon/mapper.py` 에서 "자유 문장 → 항목 ID 연결"만 한다.
+4. **LLM 출력은 스키마로 검증한다.** `MappingResult` (src/recon/models.py) 를 통과하지 못한 출력은 버린다.
+5. **근거 없는 상태 변경은 없다.** 모든 상태 제안에는 `evidence_ref` (메일 ID · 일정 ID · 노션 행 ID · 파일 경로) 가 붙어야 한다.
+6. **개인정보 칸은 읽지 않는다.** 허용 목록은 `docs/04_security.md` 2절. 목록 밖 속성을 읽는 코드를 만들지 않는다.
+7. **보내지 않는다.** 메일 · 챗 발송 코드를 만들지 않는다. 확인 문구는 초안 파일로만 낸다. 원래 체크리스트 쓰기는 승인 경로(`docs/02_status_model.md` 4절)로만.
+
+## 작업 방식
+
+- 백로그 ID(`E3-02` 등)가 있는 작업만 한다. 없으면 `backlog/BACKLOG.md` 에 먼저 추가한다.
+- 브랜치 · 커밋 규칙은 `conventions/git_workflow.md`.
+- 새 폴더를 만들기 전에 `conventions/directory_rules.md` 를 고친다.
+- 문서는 한국어, 코드 · 식별자 · 커밋 접두어는 영어.
+- 날짜는 `YYYY-MM-DD`, 시간대는 KST(+09:00).
+
+## 용어 (헷갈리면 docs/00_overview.md 5절)
+
+- **증거(evidence)**: 항목이 끝났음을 보여 주는 흔적 하나. 채널 · 참조 ID · 시각을 가진다.
+- **체크 제안**: 증거는 있는데 체크박스가 비어 있는 상태. 데이터팩의 「다시 확인 후 완료」를 미리 잡은 것.
+- **케이스**: 입사자 한 명. 키는 입사자 DB 행 ID.
+- **리플레이**: 데이터팩의 날짜순 기록을 하루씩 흘려 에이전트를 돌리는 평가 방식.
+
+## 명령
+
+```bash
+pytest                                  # 테스트
+python scripts/build_ground_truth.py    # 정답 CSV 생성
+python scripts/pii_scan.py --all        # 저장소 전체 개인정보 패턴 검사
+```
+
+## 스킬
+
+- `.claude/skills/add-evidence-rule` — 항목 ID를 받아 YAML 규칙과 테스트를 만든다.
+- `.claude/skills/run-replay` — 리플레이를 돌리고 정답과 비교한다.

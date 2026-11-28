@@ -1,0 +1,56 @@
+# 디렉토리 규칙
+
+새 폴더가 필요하면 **이 문서를 먼저 고치고** 같은 PR에서 만든다.
+
+## 1. 무엇을 어디에
+
+```
+hr-recon-agent/
+├─ README.md · CLAUDE.md      입구. 길어지면 docs로 옮긴다
+├─ .claude/                   Claude Code 스킬 · 훅 · 설정
+├─ .githooks/                 git 훅 (pre-commit)
+├─ docs/                      설계 문서. 번호 순서로 읽힌다
+│  └─ decisions/              ADR. 한 번 결정하면 고치지 않고 새 ADR로 뒤집는다
+├─ conventions/               팀 작업 규칙 (이 문서 포함)
+├─ backlog/                   BACKLOG.md 하나
+├─ rules/                     판정 엔진의 입력 규칙 (YAML)
+├─ prompts/                   LLM 프롬프트. 파일 하나 = 프롬프트 한 버전
+├─ src/recon/                 에이전트 코드 (패키지)
+├─ eval/                      리플레이 · 채점 코드
+├─ scripts/                   일회성 · 보조 스크립트 (데이터 생성, 검사)
+├─ tests/                     pytest
+├─ data/                      ⚠ 로컬 전용. README.md만 커밋
+│  ├─ raw/                    데이터팩 원본 (읽기 전용)
+│  ├─ mock/                   리플레이 입력 이벤트
+│  └─ ground_truth/           정답 CSV
+├─ out/                       ⚠ 로컬 전용. 실행 결과
+└─ submission/                제출물 초안 · 최종본 (데이터 원문 금지)
+```
+
+## 2. 금지
+
+| 하지 않는다 | 이유 |
+|---|---|
+| `data/raw/` 수정 | 원본이 바뀌면 정답 비교가 무너진다 (Claude 훅이 막음) |
+| `data/` · `out/` 아래 파일 커밋 | public 레포 (pre-commit 훅이 막음) |
+| `src/` 밖에서 판정 로직 작성 | 테스트 대상이 흩어진다 |
+| 프롬프트를 코드 문자열로 박기 | `prompts/` 파일로 두고 버전을 남긴다 |
+| 문서 내용을 두 곳에 복사 | 한 곳에 쓰고 링크한다. 기준 문서는 레포 |
+
+## 3. 파일 이름
+
+| 종류 | 규칙 | 예 |
+|---|---|---|
+| 설계 문서 | `NN_snake_case.md` (번호 = 읽는 순서) | `02_status_model.md` |
+| ADR | `ADR-NNN-kebab-case.md` | `ADR-002-approval-before-write.md` |
+| 프롬프트 | `{목적}.v{N}.md` | `map_message.v1.md` |
+| Python | `snake_case.py`, 패키지 `recon` | `src/recon/deadlines.py` |
+| 테스트 | `tests/test_{모듈}.py` | `tests/test_deadlines.py` |
+| 데이터 (로컬) | `{케이스}_{기준일}.{ext}` | `chae_daon_2026-11-23.csv` |
+| 제출물 | 주최 측 규칙 `{팀명}_{이름}` | `submission/{팀명}_박정현.md` |
+
+## 4. 언어
+
+- 문서 · 주석: 한국어
+- 코드 식별자 · 커밋 접두어 · 브랜치 이름: 영어
+- 데이터팩 용어(항목 이름 · 상태 이름 · DB 이름)는 한국어 그대로 쓴다. 코드에서는 상수로 한 번만 정의한다(`src/recon/models.py`).

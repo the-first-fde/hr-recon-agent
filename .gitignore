@@ -1,0 +1,25 @@
+# 데이터: public 레포라 커밋하지 않는다 (docs/04_security.md S9)
+data/raw/*
+data/mock/*
+data/ground_truth/*
+!data/README.md
+!data/**/.gitkeep
+
+# 실행 결과
+out/
+
+# 비밀
+.env
+*.key
+credentials*.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+.pytest_cache/
+
+# 개인 설정
+.claude/settings.local.json
+.DS_Store

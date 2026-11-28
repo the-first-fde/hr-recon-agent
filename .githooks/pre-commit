@@ -1,0 +1,3 @@
+#!/bin/sh
+# 개인정보 패턴 · data/ 파일 커밋 차단. 설치: git config core.hooksPath .githooks
+exec python3 scripts/pii_scan.py --staged

@@ -1,0 +1,57 @@
+"""rules/evidence_rules.yaml 이 양식 v3.2와 설계 문서의 숫자를 지키는지 (E2-04)."""
+from collections import Counter
+from pathlib import Path
+
+import pytest
+import yaml
+
+RULES = Path(__file__).resolve().parents[1] / "rules" / "evidence_rules.yaml"
+DUE_EXPRS = {
+    "confirm+2", "D-14", "D-7", "D-3", "D-1", "D+0", "D+29", "D+59", "D+85", "D+86", "D+89",
+    "week1_fri", "week3_fri", "first_office_day",
+}
+
+
+@pytest.fixture(scope="module")
+def items():
+    return yaml.safe_load(RULES.read_text(encoding="utf-8"))["items"]
+
+
+def test_56_items_in_order(items):
+    assert [i["id"] for i in items] == [f"ON-{n:02d}" for n in range(1, 57)]
+
+
+def test_owner_counts_match_template(items):
+    # 양식 v3.2 4절: 리더 11 · 인사 31 · 입사자 7 · 총무 6 · 버디 1
+    assert Counter(i["owner"] for i in items) == {"인사": 31, "리더": 11, "입사자": 7, "총무": 6, "버디": 1}
+
+
+def test_tier_counts_match_evidence_map(items):
+    # docs/03_evidence_map.md: 자동 38 · 일부 7 · 사람 확인 11
+    assert Counter(i["tier"] for i in items) == {"auto": 38, "partial": 7, "manual": 11}
+
+
+def test_due_expressions_are_known(items):
+    assert {i["due"] for i in items} <= DUE_EXPRS
+
+
+def test_conditions(items):
+    cond = {i["id"]: i["condition"] for i in items if i["condition"]}
+    assert cond == {"ON-07": "career", "ON-11": "laptop", "ON-15": "laptop", "ON-21": "laptop"}
+
+
+def test_manual_items_have_ask_template(items):
+    # 판단 항목(content: never, 예: ON-54)은 묻지 않고 상태만 추적한다
+    missing = [i["id"] for i in items
+               if i["tier"] == "manual" and not i.get("ask_if_missing") and i.get("content") != "never"]
+    assert missing == [], f"manual 항목에 ask_if_missing 이 없음: {missing}"
+
+
+def test_tested_rules_have_done_or_blocker_evidence(items):
+    for i in items:
+        if i["rule_status"] in {"draft", "tested"} and i["tier"] != "manual":
+            assert i["evidence"], f"{i['id']} 는 {i['rule_status']} 인데 evidence 가 비어 있음"
+
+
+def test_rule_status_values(items):
+    assert {i["rule_status"] for i in items} <= {"todo", "draft", "tested"}

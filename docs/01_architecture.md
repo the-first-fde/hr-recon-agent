@@ -1,0 +1,73 @@
+# 01. 아키텍처 — 파이프라인과 코드/LLM 분담
+
+## 1. 한눈에
+
+```mermaid
+flowchart TD
+  T["예약 실행<br/>매일 18:00 KST"] --> S1
+  S1["① 케이스 목록<br/>입사자 DB에서 진행 중인 사람"] --> S2
+  S2["② 기한 계산<br/>D-n · 확정+n · 주말→앞 평일 · 조건"] --> S3
+  RULES[(rules/evidence_rules.yaml)] --> S3
+  S3["③ 증거 수집<br/>규칙대로 채널 조회"] --> S4
+  S3 -->|자유 문장만| S4L["④ 문장 → 항목 연결<br/>LLM · prompts/map_message"]
+  S4L --> S4
+  S4["⑤ 상태 판정 + 이력<br/>7개 상태 · 증거 등급"] --> S6
+  S6["⑥ 출력"] --> O1[온보딩 현황 표]
+  S6 --> O2[다이제스트 · 확인 문구 초안]
+  S6 --> O3[입사자별 타임라인]
+  O2 --> HR((인사 담당자 승인)) --> W[원래 체크리스트 반영]
+```
+
+## 2. 단계별 책임
+
+| 단계 | 입력 | 출력 | 코드/LLM | 모듈 |
+|---|---|---|---|---|
+| ① 케이스 목록 | 입사자 DB | 진행 중 케이스 (D-14 ~ 수습 종료) | 코드 | `collectors` |
+| ② 기한 계산 | 케이스 · 항목 규칙 · 공휴일 | 항목별 기한 · 해당 여부 | 코드 | `deadlines` |
+| ③ 증거 수집 | 항목 규칙 · 채널 | 증거 목록 (등급 A) + 자유 문장 후보 | 코드 | `collectors` · `judge` |
+| ④ 문장 연결 | 자유 문장 · 케이스 · 후보 항목 | `MappingResult` (등급 B) | **LLM** | `mapper` |
+| ⑤ 상태 판정 | 기한 · 증거 · 체크박스 상태 | 항목 상태 · 변경 이력 | 코드 | `judge` |
+| ⑥ 출력 | 상태 · 이력 | 현황 표 · 다이제스트 · 타임라인 | 코드 (문구 초안만 LLM 선택) | `report` |
+
+**LLM은 ④에서만 판단에 쓰인다.** ⑥의 확인 문구는 템플릿으로 먼저 만들고, 다듬기가 필요할 때만 LLM을 쓴다.
+
+## 3. 수집기 두 종류
+
+같은 인터페이스(`Collector`)를 두 가지로 구현한다. 판정 엔진은 어느 쪽인지 모른다.
+
+| 수집기 | 읽는 곳 | 언제 |
+|---|---|---|
+| `MockCollector` | `data/mock/events.jsonl` (데이터팩 05로 만든 이벤트) | **이번 범위.** 리플레이 · 데모 |
+| `McpCollector` | 구글 워크스페이스 · 노션 MCP | 다음 단계. 실제 운영 |
+
+```python
+class Collector(Protocol):
+    def cases(self, as_of: datetime) -> list[Case]: ...
+    def events(self, case: Case, since: datetime, until: datetime) -> list[Event]: ...
+    def checklist_state(self, case: Case, as_of: datetime) -> dict[str, CheckState]: ...
+```
+
+## 4. 실행 환경 (인터뷰 제약 반영)
+
+- **서버 없음.** 회사에 자체 서버 · 모델이 없고 개발팀 지원은 우선순위가 불확실하다. 인사 담당자 계정의 Claude(Claude Code 또는 예약 실행)에서 돈다.
+- **연결은 이미 쓰는 것만.** 구글 워크스페이스(지메일 · 캘린더 · 챗 · 드라이브 · 시트 · 폼)와 노션 MCP.
+- **외부 배포 없음.** 결과는 노션 「온보딩 현황」 DB와 구글 시트에 쓴다. 외부 호스팅은 승인이 필요하므로 쓰지 않는다.
+- **사용자 수준.** Claude Code로 MCP를 연결해 쓰는 인사 담당자. 증거 규칙은 YAML(나중에 시트 한 장)로 두어 코드 없이 고칠 수 있게 한다.
+
+## 5. 케이스와 이름 매칭
+
+영역 DB들이 공유하는 공통 키가 없다(데이터팩 공통 03, 5절). 그래서:
+
+- 케이스 키 = 입사자 DB 행 ID. 별칭 = 한글 이름 · 회사 메일 · 개인 메일(매칭에만, 저장하지 않음).
+- 캘린더 · 드라이브는 이름 규칙(제목에 입사자 이름 필수, `{이름}_{서류}`) 덕분에 이름 문자열로 찾는다.
+- 동명이인은 드라이브 규칙(`{이름}_{생년월일}`)처럼 별칭을 늘려 푼다. 매칭이 둘 이상이면 증거를 붙이지 않고 등급 C로 둔다.
+
+## 6. 핵심 데이터 모델 (src/recon/models.py)
+
+| 모델 | 필드 |
+|---|---|
+| `Case` | `case_id` · `name` · `confirmed_on` · `start_on` · `career` · `laptop` · `first_office_day` · `template_version` |
+| `Event` | `ts` · `channel` · `kind` · `actor` · `target` · `title` · `text` · `ref` · `case_hint` |
+| `Evidence` | `item_id` · `grade` (A/B) · `ref` · `ts` · `role` (done/start/blocker) · `note` |
+| `ItemState` | `item_id` · `due` · `status` · `checked` · `completed_on` · `evidence` · `mismatch` · `history` |
+| `MappingResult` | `case` · `item_id` · `signal` (done/blocker/question/unrelated) · `confidence` · `quote` · `reason` |
