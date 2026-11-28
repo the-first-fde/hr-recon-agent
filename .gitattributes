@@ -1,0 +1,5 @@
+# 레포 안의 줄바꿈은 LF로 통일 (Windows에서 훅 · 셸 스크립트가 CRLF로 깨지는 것을 막음)
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.pdf binary

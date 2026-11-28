@@ -1,3 +1,4 @@
 #!/bin/sh
-# 개인정보 패턴 · data/ 파일 커밋 차단. 설치: git config core.hooksPath .githooks
-exec python3 scripts/pii_scan.py --staged
+# Block PII patterns and data/ files before commit. Install: git config core.hooksPath .githooks
+if python3 -c "" >/dev/null 2>&1; then PY=python3; else PY=python; fi
+exec "$PY" scripts/pii_scan.py --staged

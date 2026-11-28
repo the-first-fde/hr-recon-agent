@@ -20,7 +20,13 @@ EMAIL_ALLOW = re.compile(r"@(example\.(com|org)|anthropic\.com)$")
 
 
 def git(*args: str) -> str:
-    return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout
+    # Windows: 콘솔 인코딩(cp949)이 아니라 UTF-8로 읽고, 한글 경로를 이스케이프하지 않게 한다
+    return subprocess.run(["git", "-c", "core.quotepath=false", *args], capture_output=True,
+                          encoding="utf-8", errors="replace", check=True).stdout
+
+
+def git_paths(*args: str) -> list[str]:
+    return [p for p in git(*args, "-z").split("\0") if p]
 
 
 def scan_lines(path: str, lines: list[str]) -> list[str]:
@@ -36,7 +42,7 @@ def scan_lines(path: str, lines: list[str]) -> list[str]:
 
 def staged() -> list[str]:
     problems = []
-    for path in git("diff", "--cached", "--name-only", "--diff-filter=AM").split():
+    for path in git_paths("diff", "--cached", "--name-only", "--diff-filter=AM"):
         if BLOCKED_PATHS.match(path):
             problems.append(f"{path}: data/ · out/ · .env 는 커밋하지 않습니다")
             continue
@@ -48,7 +54,7 @@ def staged() -> list[str]:
 
 def all_files() -> list[str]:
     problems = []
-    for path in git("ls-files").split():
+    for path in git_paths("ls-files"):
         if BLOCKED_PATHS.match(path):
             problems.append(f"{path}: 추적되면 안 되는 경로")
             continue
@@ -61,6 +67,9 @@ def all_files() -> list[str]:
 
 
 def main() -> int:
+    # 훅에서 stderr 가 파이프일 때 Windows 기본 인코딩으로 한글 · 기호 출력이 깨지지 않게
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser()
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--staged", action="store_true")
