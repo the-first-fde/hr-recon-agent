@@ -46,6 +46,8 @@ class Case(BaseModel):
     leader: str
     buddy: str | None = None
     template_version: str = "v3.2"
+    template_history: list[dict] = Field(default_factory=list)  # [{"from": "2026-09-03", "version": "v3.1"}]
+    aliases: list[str] = Field(default_factory=list)  # 이름 매칭용 (예: "채다온님")
 
 
 class Event(BaseModel):
