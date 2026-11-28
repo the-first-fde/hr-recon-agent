@@ -9,6 +9,7 @@ hr-recon-agent/
 ├─ README.md · CLAUDE.md      입구. 길어지면 docs로 옮긴다
 ├─ .claude/                   Claude Code 스킬 · 훅 · 설정
 ├─ .githooks/                 git 훅 (pre-commit)
+├─ .streamlit/                뷰어 설정. Deploy 버튼 · 사용 통계 끔 (ADR-005)
 ├─ docs/                      설계 문서. 번호 순서로 읽힌다
 │  ├─ decisions/              ADR. 한 번 결정하면 고치지 않고 새 ADR로 뒤집는다
 │  └─ samples/                계약 예시 파일 (손으로 만든 작은 JSON). 실행 결과는 넣지 않는다
