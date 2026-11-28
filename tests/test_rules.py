@@ -55,3 +55,12 @@ def test_tested_rules_have_done_or_blocker_evidence(items):
 
 def test_rule_status_values(items):
     assert {i["rule_status"] for i in items} <= {"todo", "draft", "tested"}
+
+
+def test_phase_follows_template_order(items):
+    # 화면 · status.json 의 phase (docs/07 4절 값). YAML 의 단계 머리글 순서와 같아야 한다
+    from recon.output import Phase
+    order = list(Phase.__args__)
+    phases = [i["phase"] for i in items]
+    assert set(phases) <= set(order)
+    assert [order.index(p) for p in phases] == sorted(order.index(p) for p in phases)

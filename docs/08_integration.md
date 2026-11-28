@@ -48,7 +48,7 @@
 
 1. 박정현: `build_mock_events.py` → `data/mock` (완료)
 2. 이종은: `pipeline.run` 이 ON-38만 판정하고 나머지 55개는 「예정」으로 채운 `StatusFile` 을 낸다 (가짜 판정이어도 된다)
-3. 박정현: `eval/replay.py` 가 08-10 ~ 11-23 동안 `run` 을 부르고 `status.json` · `bundle.json` 을 쓴다
+3. 박정현: `eval/replay.py` 가 08-10 ~ 11-23 동안 `run` 을 부르고 `status.json` · `bundle.json` 을 쓴다 (완료 · `run` 전에는 기준선 `eval/baseline.py` 로 돈다. `run` 이 `NotImplementedError` 를 그만 내면 자동으로 엔진을 쓴다)
 4. 박정현: 뷰어가 샘플 대신 실제 `bundle.json` 을 읽어 09-03에 ON-38 「체크 제안」을 보여 준다
 
 여기까지 되면 나머지는 각자 안쪽만 채우면 된다. 이음매는 이미 붙어 있다.

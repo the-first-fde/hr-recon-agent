@@ -72,11 +72,12 @@ M4가 "알림이 아니라 대사"를 보여 주는 숫자다. 예를 들어 ON-
 
 ```bash
 python scripts/build_ground_truth.py
-python -m eval.replay --from 2026-08-10 --to 2026-11-23 --at 18:00   # E5-01
+python -m eval.replay --from 2026-08-10 --to 2026-11-23 --at 18:00   # E5-01 (기본값이 이 기간)
+python -m eval.replay --runner baseline                               # 체크박스만 믿는 기준선
 python -m eval.score  --truth data/ground_truth/chae_daon_2026-11-23.csv   # E5-02
 ```
 
-결과는 `out/replay/` 에 날짜별 현황 표 · 다이제스트로 남고, 채점 표는 `out/score.md` 로 나온다. 제출용 수치는 `submission/` 로 옮긴다.
+결과는 `out/replay/` 에 날짜별 `status.json` 과 `manifest.json` · `bundle.json` 으로 남고(형식: 07), 뷰어(`streamlit run ui/app.py`)가 읽는다. 판정기는 `--runner auto` 면 `recon.pipeline.run`, 구현 전이면 기준선 `eval/baseline.py` 다. 기준선은 「체크박스가 체크되면 완료, 아니면 예정」만 하므로 README 의 「체크리스트 알림」과 같은 시각이고, 엔진 결과와의 차이가 M4 다. 채점 표는 `out/score.md` 로 나온다. 제출용 수치는 `submission/` 로 옮긴다.
 
 ## 5. 한계
 
