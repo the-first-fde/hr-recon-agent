@@ -107,7 +107,7 @@ with tab_table:
             _style_status(df), hide_index=True, width="stretch",
             column_config={
                 "이름": st.column_config.TextColumn(width="large"),
-                "틀린 날": st.column_config.NumberColumn(help="체크박스가 실제 상태와 달랐던 날 수 (누적)", format="%d일"),
+                "틀린 날": st.column_config.TextColumn(help="체크박스가 실제 상태와 달랐던 날 수 (누적, 파일의 days_wrong)"),
                 "근거": st.column_config.NumberColumn(help="근거 개수", format="%d건"),
             },
         )

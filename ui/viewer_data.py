@@ -96,7 +96,7 @@ def item_rows(items: list[ItemStatus]) -> list[dict]:
         "완료일": fmt_date(i.completed_on),
         "체크박스": checkbox_label(i),
         "불일치": " · ".join(i.mismatch),
-        "틀린 날": i.days_wrong or None,
+        "틀린 날": f"{i.days_wrong}일" if i.days_wrong else "",
         "근거": len(i.evidence),
     } for i in items]
 

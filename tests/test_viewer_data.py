@@ -30,6 +30,7 @@ def test_rows_keep_file_values(case):
     assert rows["ON-38"]["불일치"] == "체크 제안"
     assert rows["ON-38"]["체크박스"] == "☐"
     assert rows["ON-24"]["체크박스"] == "☑ 09-02"
+    assert rows["ON-38"]["틀린 날"] == "1일" and rows["ON-24"]["틀린 날"] == ""   # 0 은 빈칸 (None 표시 안 함)
 
 
 def test_filters(case):
