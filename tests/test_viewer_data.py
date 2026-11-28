@@ -5,8 +5,8 @@ from datetime import datetime, timedelta
 import pytest
 
 from recon.output import Bundle, Manifest, StatusFile
-from ui.viewer_data import (SAMPLE_PATH, digest_items, evidence_rows, filter_items, item_rows, load, load_score,
-                            options)
+from ui.viewer_data import (ROOT, SAMPLE_PATH, digest_items, evidence_rows, filter_items, item_rows, load,
+                            load_score, options, safe_input_path)
 
 
 @pytest.fixture(scope="module")
@@ -70,8 +70,23 @@ def test_bundle_loads_many_days(tmp_path):
     path = tmp_path / "bundle.json"
     path.write_text(Bundle(manifest=manifest, days={dates[0]: day0, dates[1]: day1})
                     .model_dump_json(by_alias=True), encoding="utf-8")
-    src = load(path)
+    src = load(path, allowed=(tmp_path,))
     assert src.kind == "bundle" and src.dates == dates
+
+
+def test_rejects_paths_outside_allowed_dirs(tmp_path):
+    outside = tmp_path / "status.json"
+    outside.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="밖의 파일"):
+        load(outside)                                          # 기본 허용 폴더(out/ · docs/samples/) 밖
+    with pytest.raises(ValueError, match="밖의 파일"):
+        safe_input_path(ROOT / "docs" / "samples" / ".." / ".." / "pyproject.json")   # ../ 로 빠져나가기
+    with pytest.raises(ValueError, match="JSON"):
+        safe_input_path(ROOT / "docs" / "samples" / "status.sample.txt")
+
+
+def test_sample_path_is_allowed():
+    assert safe_input_path(SAMPLE_PATH) == SAMPLE_PATH.resolve()
 
 
 def test_missing_score_is_none(tmp_path):

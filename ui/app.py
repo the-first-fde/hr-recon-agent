@@ -22,14 +22,16 @@ import streamlit as st  # noqa: E402
 
 from ui.viewer_data import (ACTION_LABELS, BUNDLE_PATH, MISMATCH_COLORS, OUT_MISMATCHES,  # noqa: E402
                             OUT_STATUSES, SAMPLE_PATH, STATUS_COLORS, Source, checkbox_label, digest_items,
-                            evidence_rows, filter_items, fmt_date, history_rows, item_rows, load, options)
+                            evidence_rows, filter_items, fmt_date, history_rows, item_rows, load, options,
+                            safe_input_path)
 
 
 def _arg_file() -> Path | None:
+    """--file 은 out/ · docs/samples/ 안의 .json 만 받는다 (viewer_data.safe_input_path)."""
     ap = argparse.ArgumentParser()
-    ap.add_argument("--file", type=Path)
+    ap.add_argument("--file")
     args, _ = ap.parse_known_args(sys.argv[1:])
-    return args.file
+    return safe_input_path(args.file) if args.file else None
 
 
 @st.cache_data(show_spinner="파일 읽는 중…")
@@ -38,7 +40,11 @@ def _load(path: str | None, mtime: float) -> Source:  # mtime 은 파일이 바�
 
 
 def _source() -> Source:
-    path = _arg_file()
+    try:
+        path = _arg_file()
+    except ValueError as e:
+        st.error(str(e))
+        st.stop()
     target = path or (BUNDLE_PATH if BUNDLE_PATH.exists() else SAMPLE_PATH)
     return _load(str(path) if path else None, target.stat().st_mtime)
 
