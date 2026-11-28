@@ -1,6 +1,24 @@
 # ui/ — 로컬 리플레이 뷰어 (E7, 박정현)
 
-- 원칙: 로컬에서만 열고 **읽기만** 한다 (ADR-005). 판정 · 집계 · 노션 쓰기 없음.
-- 입력: `out/replay/bundle.json` (또는 날짜별 `status.json`), `out/score.json`. 형식은 `docs/07_output_contract.md`, 타입은 `schemas/*.schema.json`.
-- 엔진이 없을 때: `docs/samples/status.sample.json` 으로 개발한다.
-- 기술 선택은 E7-01 PR에서 정한다.
+원칙: 로컬에서만 열고 **읽기만** 한다 (ADR-005). 판정 · 집계 · 노션 쓰기 없음 (CLAUDE.md 9).
+
+## 실행
+
+```bash
+pip install -e ".[ui]"                          # 처음 한 번 (streamlit · pandas)
+streamlit run ui/app.py                         # out/replay/bundle.json, 없으면 docs/samples 샘플
+streamlit run ui/app.py -- --file 경로.json     # 특정 bundle.json / status.json
+```
+
+Windows: `.\.venv\Scripts\python -m streamlit run ui\app.py`
+
+## 구조
+
+| 파일 | 하는 일 |
+|---|---|
+| `app.py` | 화면 (Streamlit). 사이드바: 날짜 · 입사자 · 걸러 보기 / 본문: 상태 요약 · 현황 표 · 제안 · 항목 상세 |
+| `viewer_data.py` | 파일 읽기(계약 모델로 검증) · 걸러 보기 · 정렬 · 표시용 행. 화면 없이 테스트 (`tests/test_viewer_data.py`) |
+
+- 입력 형식: `docs/07_output_contract.md`, 타입: `schemas/*.schema.json`
+- 엔진이 없을 때는 샘플로 뜨고, 사이드바에 「샘플 데이터」 경고가 보인다
+- 새 화면 로직은 `viewer_data.py` 에 먼저 넣고 테스트한다. `app.py` 에는 그리기만 둔다
