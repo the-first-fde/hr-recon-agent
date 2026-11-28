@@ -70,6 +70,21 @@ def safe_input_path(path: str | Path, allowed: tuple[Path, ...] = ALLOWED_DIRS) 
     raise ValueError(f"허용된 폴더({names}) 밖의 파일은 열지 않습니다: {path}")
 
 
+def available_files() -> list[Path]:
+    """뷰어가 열 수 있는 파일 목록. 사용자는 이 목록에서 고르기만 한다 (경로를 직접 입력하지 않음).
+
+    순서: out/replay/bundle.json → out/replay/<날짜>/status.json (최근 날짜부터) → docs/samples/*.json
+    """
+    files: list[Path] = []
+    if BUNDLE_PATH.exists():
+        files.append(BUNDLE_PATH)
+    replay = BUNDLE_PATH.parent
+    if replay.is_dir():
+        files += sorted(replay.glob("*/status.json"), reverse=True)
+    files += sorted(SAMPLE_PATH.parent.glob("*.json"))
+    return files
+
+
 def _read(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 

@@ -1,14 +1,12 @@
 """온보딩 대사 리플레이 뷰어 (Streamlit). 백로그: E7-01 (박정현) · 결정: ADR-005.
 
     pip install -e ".[ui]"
-    streamlit run ui/app.py                         # out/replay/bundle.json, 없으면 샘플
-    streamlit run ui/app.py -- --file 경로.json     # bundle.json 이든 status.json 이든
+    streamlit run ui/app.py      # 사이드바에서 파일 선택: bundle.json · 날짜별 status.json · 샘플
 
 로컬에서만 연다. 읽기만 한다: 판정 · 집계 · 노션 쓰기 없음 (CLAUDE.md 9).
 """
 from __future__ import annotations
 
-import argparse
 import sys
 from pathlib import Path
 
@@ -20,33 +18,18 @@ for p in (ROOT, ROOT / "src"):
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
-from ui.viewer_data import (ACTION_LABELS, BUNDLE_PATH, MISMATCH_COLORS, OUT_MISMATCHES,  # noqa: E402
-                            OUT_STATUSES, SAMPLE_PATH, STATUS_COLORS, Source, checkbox_label, digest_items,
-                            evidence_rows, filter_items, fmt_date, history_rows, item_rows, load, options,
-                            safe_input_path)
-
-
-def _arg_file() -> Path | None:
-    """--file 은 out/ · docs/samples/ 안의 .json 만 받는다 (viewer_data.safe_input_path)."""
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--file")
-    args, _ = ap.parse_known_args(sys.argv[1:])
-    return safe_input_path(args.file) if args.file else None
+from ui.viewer_data import (ACTION_LABELS, MISMATCH_COLORS, OUT_MISMATCHES, OUT_STATUSES,  # noqa: E402
+                            STATUS_COLORS, Source, available_files, checkbox_label, digest_items, evidence_rows,
+                            filter_items, fmt_date, history_rows, item_rows, load, options)
 
 
 @st.cache_data(show_spinner="파일 읽는 중…")
-def _load(path: str | None, mtime: float) -> Source:  # mtime 은 파일이 바뀌면 다시 읽게 하는 키
-    return load(Path(path) if path else None)
+def _load(path: str, mtime: float) -> Source:  # mtime 은 파일이 바뀌면 다시 읽게 하는 키
+    return load(Path(path))
 
 
-def _source() -> Source:
-    try:
-        path = _arg_file()
-    except ValueError as e:
-        st.error(str(e))
-        st.stop()
-    target = path or (BUNDLE_PATH if BUNDLE_PATH.exists() else SAMPLE_PATH)
-    return _load(str(path) if path else None, target.stat().st_mtime)
+def _rel(p: Path) -> str:
+    return str(p.relative_to(ROOT)) if p.is_relative_to(ROOT) else str(p)
 
 
 def _badges(mismatch: list[str]) -> str:
@@ -61,13 +44,17 @@ def _style_status(df: pd.DataFrame):
 
 st.set_page_config(page_title="온보딩 대사 뷰어", page_icon="🧾", layout="wide")
 
-src = _source()
-
 with st.sidebar:
     st.header("온보딩 대사 뷰어")
+    files = available_files()          # 코드가 정한 폴더에서 찾은 목록. 경로를 입력받지 않는다
+    if not files:
+        st.error("열 수 있는 파일이 없습니다 (out/replay · docs/samples).")
+        st.stop()
+    pick = st.selectbox("파일", range(len(files)), format_func=lambda k: _rel(files[k]))
+    chosen = files[pick]
+    src = _load(str(chosen), chosen.stat().st_mtime)
     if src.is_sample:
         st.warning("샘플 데이터입니다 (docs/samples). 엔진 결과가 아닙니다.")
-    st.caption(f"파일: `{src.path.relative_to(ROOT) if src.path.is_relative_to(ROOT) else src.path}`")
 
     dates = src.dates
     if len(dates) > 1:

@@ -6,9 +6,10 @@
 
 ```bash
 pip install -e ".[ui]"                          # 처음 한 번 (streamlit · pandas)
-streamlit run ui/app.py                         # out/replay/bundle.json, 없으면 docs/samples 샘플
-streamlit run ui/app.py -- --file 경로.json     # 특정 bundle.json / status.json
+streamlit run ui/app.py                         # 사이드바 「파일」에서 고른다
 ```
+
+파일 목록은 코드가 `out/replay/` · `docs/samples/` 에서 찾는다: `bundle.json` → 날짜별 `status.json`(최근부터) → 샘플. 경로를 직접 입력받지 않는다 (경로 조작 방지, SonarQube S8707).
 
 Windows: `.\.venv\Scripts\python -m streamlit run ui\app.py`
 
@@ -16,7 +17,7 @@ Windows: `.\.venv\Scripts\python -m streamlit run ui\app.py`
 
 | 파일 | 하는 일 |
 |---|---|
-| `app.py` | 화면 (Streamlit). 사이드바: 날짜 · 입사자 · 걸러 보기 / 본문: 상태 요약 · 현황 표 · 제안 · 항목 상세 |
+| `app.py` | 화면 (Streamlit). 사이드바: 파일 · 날짜 · 입사자 · 걸러 보기 / 본문: 상태 요약 · 현황 표 · 제안 · 항목 상세 |
 | `viewer_data.py` | 파일 읽기(계약 모델로 검증) · 걸러 보기 · 정렬 · 표시용 행. 화면 없이 테스트 (`tests/test_viewer_data.py`) |
 
 - 입력 형식: `docs/07_output_contract.md`, 타입: `schemas/*.schema.json`
