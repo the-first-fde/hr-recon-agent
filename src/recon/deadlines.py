@@ -4,7 +4,8 @@
 """
 from __future__ import annotations
 
-from datetime import date
+import re
+from datetime import date, timedelta
 
 from recon.models import Case
 
@@ -14,7 +15,33 @@ def due_date(due_expr: str, case: Case, holidays: set[date] | None = None) -> da
 
     주말 · 공휴일이면 앞 평일로 당긴다.
     """
-    raise NotImplementedError("E3-01")
+    return _previous_business_day(_base_date(due_expr, case), frozenset(holidays or ()))
+
+
+def _base_date(due_expr: str, case: Case) -> date:
+    """표기를 보정 전 기준일로 바꾸고 알 수 없는 표기는 거부한다."""
+    if not isinstance(due_expr, str):
+        raise ValueError(f"Unknown due expression: {due_expr!r}")
+    if match := re.fullmatch(r"confirm\+([0-9]+)", due_expr):
+        return case.confirmed_on + timedelta(days=int(match[1]))
+    if match := re.fullmatch(r"D([+-])([0-9]+)", due_expr):
+        offset = int(match[2]) * (1 if match[1] == "+" else -1)
+        return case.start_on + timedelta(days=offset)
+    if due_expr in {"week1_fri", "week3_fri"}:
+        offset = 4 - case.start_on.weekday()
+        if due_expr == "week3_fri":
+            offset += 14
+        return case.start_on + timedelta(days=offset)
+    if due_expr == "first_office_day":
+        return case.first_office_day
+    raise ValueError(f"Unknown due expression: {due_expr!r}")
+
+
+def _previous_business_day(day: date, holidays: frozenset[date]) -> date:
+    """주말과 공휴일이 이어져도 가장 가까운 앞 평일까지 당긴다."""
+    while day.weekday() >= 5 or day in holidays:
+        day -= timedelta(days=1)
+    return day
 
 
 def applies(condition: str | None, case: Case) -> bool:
