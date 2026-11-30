@@ -40,7 +40,7 @@ def run(case, nodes, events, as_of=None):
 
 
 @pytest.mark.parametrize("condition,values", [
-    ({"channel": "chat"}, {"channel": "chat"}),
+    ({"channel": "chat"}, {"channel": "chat", "kind": "dm"}),
     ({"kind": "received"}, {"kind": "received"}),
     ({"kind": ["received", "sent"]}, {"kind": "received"}),
     ({"title_contains": ["안내", "계정"]}, {"title": "계정 생성 안내"}),
@@ -80,8 +80,8 @@ def test_each_condition_rejects(case, condition, values):
 def test_conditions_are_and(case):
     nodes = [{"role": "done", "channel": "gmail", "kind": "sent",
               "title_contains": ["안내", "계정"]}]
-    events = [event(0, title="계정"), event(1, title="계정 안내", channel="chat"),
-              event(2, title="계정 안내")]
+    events = [event(0, title="계정"), event(1, title="계정 안내", channel="chat", kind="dm"),
+              event(2, title="계정 안내"), event(1, title="계정 안내", kind="received")]
     assert run(case, nodes, events).roles["done"] == NodeMatch(events[2].ts, (events[2],))
 
 
@@ -188,7 +188,8 @@ def test_naive_datetimes_raise(case, naive_part):
 
 
 def test_candidates_never_become_evidence_and_inherit_role(case):
-    events = [event(0, kind="sent"), event(1, kind="dm"), event(2, kind="dm")]
+    events = [event(0, kind="sent"), event(1, channel="chat", kind="dm"),
+              event(2, channel="chat", kind="dm")]
     nodes = [{"role": "start", "kind": "sent"},
              {"role": "blocker", "after": "start", "any_of": [
                  {"kind": "dm", "llm_signal": "blocker"}]}]
@@ -201,7 +202,7 @@ def test_candidates_never_become_evidence_and_inherit_role(case):
 def test_all_of_with_llm_branch_cannot_complete(case):
     result = run(case, [{"role": "done", "all_of": [
         {"kind": "sent"}, {"kind": "dm", "llm_signal": "done"}]}],
-        [event(0), event(1, kind="dm")])
+        [event(0), event(1, channel="chat", kind="dm")])
     assert result.roles == {}
     assert len(result.candidates) == 1
 
@@ -218,7 +219,7 @@ def test_empty_results(case, nodes, events):
 def test_same_role_earliest_and_input_permutations(case):
     nodes = [{"role": "done", "kind": "received"}, {"role": "done", "kind": "sent"},
              {"role": "blocker", "llm_signal": "blocker", "kind": "dm"}]
-    events = [event(2, kind="received"), event(0), event(1, kind="dm"),
+    events = [event(2, kind="received"), event(0), event(1, channel="chat", kind="dm"),
               event(0, ref="synthetic-tie", title="tie")]
     inputs = (rule(*nodes), {"総務": "仮名"}, case, events)
     before = deepcopy(inputs)
@@ -357,6 +358,21 @@ def test_allowed_key_constants():
     assert ALLOWED_CONDITION_KEYS == frozenset({"channel", "kind", "title_contains", "title_prefix",
         "title_regex", "title_not", "text_contains", "text_not", "from", "to", "target_contains"})
     assert ALLOWED_CONDITION_KEYS <= ALLOWED_NODE_KEYS
+
+
+def test_phase_is_item_metadata_only(case):
+    original = rule({"role": "done", "kind": "sent"})
+    events = [event()]
+    expected = evaluate_rule(original, {}, case, events, BASE)
+    with_phase = {**original, "phase": "합성 단계"}
+    validate_rule(with_phase)
+    assert evaluate_rule(with_phase, {}, case, events, BASE) == expected
+    assert evaluate_rule(with_phase, {}, case, [], BASE).roles == {}
+    assert "phase" not in ALLOWED_NODE_KEYS
+    with pytest.raises(ValueError, match="ON-TEST.*phase"):
+        validate_rule(rule({"role": "done", "phase": "합성 단계"}))
+    with pytest.raises(ValueError, match="phase"):
+        match_condition({"phase": "합성 단계"}, events[0], build_context({}, case))
 
 
 def test_runtime_has_no_io_or_mapper_imports():

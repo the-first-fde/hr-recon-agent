@@ -19,7 +19,7 @@ ALLOWED_NODE_KEYS = ALLOWED_CONDITION_KEYS | frozenset({
 })
 _RULE_KEYS = frozenset({
     "id", "title", "owner", "with", "due", "condition", "tier", "hint", "evidence",
-    "ask_if_missing", "rule_status", "content", "retro_due",
+    "ask_if_missing", "rule_status", "content", "retro_due", "phase",
 })
 _LIST_KEYS = frozenset({"title_contains", "title_not", "text_contains", "text_not"})
 _COMPOSITE_KEYS = ("any_of", "all_of")
