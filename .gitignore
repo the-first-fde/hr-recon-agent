@@ -2,6 +2,7 @@
 data/raw/*
 data/mock/*
 data/ground_truth/*
+data/knowledge/*
 !data/README.md
 !data/**/.gitkeep
 FF_HR과제_데이터팩_*/
