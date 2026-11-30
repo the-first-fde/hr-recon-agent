@@ -51,6 +51,7 @@
 - [ ] **E3-05** 출력 — `status.json` (`recon.output.StatusFile`, docs/07) + 사람용 현황 표 · 다이제스트(Markdown) → `out/`
 - [ ] **E3-06** `pipeline.run` — ①~⑥을 엮는 하루 실행 진입점. 리플레이 · 운영이 같은 함수를 부른다 (`src/recon/pipeline.py`)
 - [ ] **E3-07** KMS 지식 로더 `src/recon/knowledge.py` — Markdown + front matter 지식 파일(ID · 출처 · 버전 · 유효 기간 · 항목 ID) 검증 · 조회. 실제 지식 파일은 `data/knowledge/` (로컬 전용)
+- [ ] **E3-09** 기한 계산 한 곳으로 — `pipeline._item_due`(조건 · 소급 기한 · 주말 보정)와 `deadlines.item_due` 가 같은 일을 한다. 하나로 모으고 호출처를 맞춘다 (#54 리뷰 P3, 급하지 않음)
 
 ## E4 LLM 매핑 (이종은 · 12-01)
 
