@@ -1,12 +1,20 @@
 """④ 자유 문장 → 항목 연결 (LLM). 이 모듈 밖에서 LLM을 부르지 않는다 (ADR-004).
 
-프롬프트: prompts/map_message.v1.md · 출력: MappingResult · 백로그: E4 (이종은).
+프롬프트: prompts/map_message.v2.md · 출력: MappingResult · 백로그: E4 (이종은).
 """
 from __future__ import annotations
 
+import json
+import logging
+import os
 import re
-from collections.abc import Collection
-from datetime import timedelta, timezone
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass, field
+from datetime import date, timedelta, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict
 
 from recon.models import Case, Event, MappingResult
 
@@ -51,6 +59,162 @@ def should_map(event: Event, case: Case, general_affairs: Collection[str]) -> bo
     return False
 
 
-def map_message(event: Event, case_names: list[str], candidates: list[str]) -> MappingResult | None:
-    """스키마 검증 실패 시 1회 재시도 후 None. 후보 밖 item_id 도 None (E4-01)."""
-    raise NotImplementedError("E4-01")
+# context와 retriever가 redact를 참조하므로 런타임 import는 map 안에서 한다.
+if TYPE_CHECKING:
+    from recon.context import CandidateItem, ContextBudget
+    from recon.knowledge import KnowledgeBase
+    from recon.retriever import RetrievalQuery
+
+PROMPT_VERSION: str = "map_message.v2"
+MAX_ATTEMPTS: int = 2
+OutcomeStatus = Literal["accepted", "needs_review", "rejected", "filtered"]
+_LOG = logging.getLogger(__name__)
+
+
+class LlmClient(Protocol):
+    model: str
+
+    def complete(self, system: str, user: str) -> str:
+        """JSON 응답 하나를 반환한다."""
+        ...
+
+
+@dataclass(frozen=True)
+class AnthropicClient:
+    """명시적으로 주입할 때만 사용하는 어댑터. SDK와 인증은 호출 시 로드한다."""
+
+    model: str = field(default_factory=lambda: os.environ.get(
+        "RECON_LLM_MODEL", "claude-haiku-5-5"))
+
+    def complete(self, system: str, user: str) -> str:
+        from anthropic import Anthropic
+
+        # SDK 자체의 재시도를 끄고 Mapper의 총 호출 상한을 지킨다.
+        with Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"),
+                       max_retries=0) as client:
+            message = client.messages.create(
+                model=self.model, max_tokens=512, system=system,
+                messages=[{"role": "user", "content": user}],
+            )
+        return "".join(block.text for block in message.content if block.type == "text")
+
+
+class MappingOutcome(BaseModel):
+    """매핑 결과. rejected + no_candidate는 정상적인 「관계없음」 응답이다.
+
+    result.reason은 개인정보 보호를 위한 고정 문구이며, 근거는 quote에 담는다.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    status: OutcomeStatus
+    result: MappingResult | None = None
+    reason_code: str | None = None
+    event_ref: str
+    prompt_version: str = PROMPT_VERSION
+    model: str
+    attempts: int
+
+
+def load_prompt(version: str = PROMPT_VERSION) -> str:
+    """저장된 버전의 지시·합성 예시를 읽는다."""
+    if not re.fullmatch(r"map_message\.v[0-9]+", version):
+        raise ValueError("invalid prompt version")
+    path = Path(__file__).resolve().parents[2] / "prompts" / f"{version}.md"
+    return path.read_text(encoding="utf-8")
+
+
+class _InvalidSignal(ValueError):
+    """signal 허용 값 위반은 일반 스키마 오류와 달리 재시도하지 않는다."""
+
+
+def _parse(raw: str) -> MappingResult:
+    value = json.loads(raw)
+    if (isinstance(value, dict) and "signal" in value
+            and value["signal"] not in ("done", "blocker", "question", "unrelated")):
+        raise _InvalidSignal("signal_not_allowed")
+    return MappingResult.model_validate(value)
+
+
+def _validate(result: MappingResult, *, case_names: Collection[str],
+              item_ids: Collection[str], redacted_text: str) -> str | None:
+    if result.item_id is not None and result.item_id not in item_ids:
+        return "item_not_allowed"
+    if result.case is not None and result.case not in case_names:
+        return "case_not_allowed"
+    if result.item_id is None or result.case is None or result.signal == "unrelated":
+        return "no_candidate"
+    if not result.quote.strip() or result.quote not in redacted_text:
+        return "quote_not_in_input"
+    return None
+
+
+def _default_budget() -> ContextBudget:
+    from recon.context import ContextBudget
+    return ContextBudget()
+
+
+@dataclass(frozen=True)
+class Mapper:
+    client: LlmClient
+    kb: KnowledgeBase
+    general_affairs: Collection[str]
+    instructions: str = field(default_factory=load_prompt)
+    budget: ContextBudget = field(default_factory=_default_budget)
+
+    def map(self, event: Event, *, cases: Sequence[Case],
+            candidates: Sequence[CandidateItem], history: Sequence[Event],
+            query: RetrievalQuery, as_of: date) -> MappingOutcome:
+        from recon.context import ContextError, build_context
+
+        def finish(status: OutcomeStatus, reason: str | None, attempts: int,
+                   result: MappingResult | None = None) -> MappingOutcome:
+            outcome = MappingOutcome(
+                status=status, reason_code=reason, result=result, event_ref=event.ref,
+                model=self.client.model, attempts=attempts,
+            )
+            _LOG.info("event_ref=%s status=%s reason_code=%s attempts=%s model=%s prompt_version=%s",
+                      outcome.event_ref, outcome.status, outcome.reason_code,
+                      outcome.attempts, outcome.model, outcome.prompt_version)
+            return outcome
+
+        allowed = [case for case in cases if should_map(event, case, self.general_affairs)]
+        if not allowed:
+            return finish("filtered", "not_mappable", 0)
+        try:
+            bundle = build_context(
+                instructions=self.instructions, event=event, cases=allowed,
+                candidates=candidates, kb=self.kb, query=query, history=history,
+                as_of=as_of, budget=self.budget, output_model=MappingResult,
+            )
+        except ContextError:
+            return finish("rejected", "context_error", 0)
+        system, user = bundle.render()
+        current = next(slot for slot in bundle.slots if slot.id == "S5")
+        redacted_text = json.loads(current.text)["text"] or ""
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                raw = self.client.complete(system, user)
+            except Exception:
+                # 외부 클라이언트의 예외 메시지·traceback에 본문이 있을 수 있다.
+                reason = "client_error"
+            else:
+                try:
+                    result = _parse(raw)
+                except _InvalidSignal:
+                    return finish("rejected", "signal_not_allowed", attempt)
+                except (ValueError, TypeError):
+                    reason = "invalid_response"
+                else:
+                    reason = _validate(result, case_names={case.name for case in allowed},
+                                       item_ids={item.item_id for item in candidates},
+                                       redacted_text=redacted_text)
+                    if reason:
+                        return finish("rejected", reason, attempt)
+                    # 모델의 자유 reason에는 본문 복사나 개인정보가 있을 수 있다.
+                    # 인용만 보존하고 설명은 검증 결과의 고정 문구로 바꾼다.
+                    safe_result = result.model_copy(update={"reason": "검증된 문장 매핑 후보."})
+                    status = ("needs_review" if result.confidence < MappingResult.MIN_CONFIDENCE
+                              else "accepted")
+                    return finish(status, None, attempt, safe_result)
+        return finish("rejected", reason, MAX_ATTEMPTS)

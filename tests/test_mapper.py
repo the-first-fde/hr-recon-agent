@@ -1,10 +1,20 @@
 """E4-02 사전 필터와 마스킹 검증. 모든 인물과 번호는 합성 값이다."""
 from datetime import date, datetime
+import hashlib
+import json
+import logging
+from pathlib import Path
+import sys
 
 import pytest
+from pydantic import ValidationError
 
-from recon.mapper import redact, should_map
-from recon.models import Case, Event
+import recon.context as context
+from recon.context import CandidateItem, ContextBudget, build_context
+from recon.knowledge import KnowledgeBase
+from recon.mapper import Mapper, PROMPT_VERSION, load_prompt, redact, should_map
+from recon.models import Case, Event, MappingResult
+from recon.retriever import RetrievalQuery
 
 
 @pytest.fixture
@@ -196,3 +206,239 @@ def test_redact_is_deterministic_and_idempotent(value):
 def test_redact_masks_multiple_types_together():
     text = " / ".join(PRIVATE_VALUES)
     assert redact(text) == " / ".join(["[가림]"] * len(PRIVATE_VALUES))
+
+
+# E4-01: 모든 응답과 업무 문장은 합성이며 외부 SDK를 호출하지 않는다.
+class FakeClient:
+    model = "synthetic-model"
+
+    def __init__(self, *responses):
+        self.responses = iter(responses)
+        self.calls = []
+
+    def complete(self, system, user):
+        self.calls.append((system, user))
+        response = next(self.responses)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+def response(**changes):
+    return json.dumps(dict(case="가상새봄", item_id="ON-01", signal="done",
+                           confidence=0.9, quote="합성 준비 완료", reason="합성 이유") | changes,
+                      ensure_ascii=False)
+
+
+@pytest.fixture
+def mapping_inputs(case, event):
+    event.kind, event.actor, event.text = "space_post", case.name, "합성 준비 완료 / 긴 본문 표식"
+    return dict(event=event, cases=[case],
+                candidates=[CandidateItem(item_id="ON-01", name="합성 준비", owner="인사")],
+                history=[], query=RetrievalQuery(item_ids=("ON-01",)),
+                as_of=date(2026, 9, 1))
+
+
+def mapper_for(client, **changes):
+    return Mapper(client=client, kb=KnowledgeBase(()), general_affairs=(), **changes)
+
+
+def test_v2_prompt_is_synthetic_and_v1_unchanged():
+    prompt = load_prompt()
+    assert PROMPT_VERSION == "map_message.v2"
+    assert "dm" not in prompt.lower() and "개인 메시지" not in prompt
+    assert "채다온" not in prompt
+    for sentence in ("신고 완료했습니다", "팀 업무 페이지가 열리지 않습니다",
+                     "PC 보안 프로그램 초대 메일을 받지 못했습니다"):
+        assert sentence not in prompt
+    for signal in ("done", "blocker", "question", "unrelated"):
+        assert f'"signal": "{signal}"' in prompt
+    original = Path("prompts/map_message.v1.md").read_bytes()
+    assert hashlib.sha256(original).hexdigest() == (
+        "3acaf6362c274112955c805d184c5e57ef097f6786129eb1f249d56d01ecdbbc")
+
+
+@pytest.mark.parametrize("change", [{"kind": "dm"}, {"actor": "다른가상인", "text": "합성"},
+                                    {"channel": "gmail", "kind": "received"}])
+def test_mapper_filters_without_call(mapping_inputs, change):
+    client = FakeClient()
+    event = mapping_inputs["event"].model_copy(update=change)
+    outcome = mapper_for(client).map(**(mapping_inputs | {"event": event}))
+    assert outcome.status == "filtered" and outcome.result is None
+    assert outcome.attempts == 0 and client.calls == []
+    assert outcome.event_ref == event.ref and outcome.model == client.model
+    assert outcome.prompt_version == PROMPT_VERSION
+
+
+@pytest.mark.parametrize("change", [{"candidates": []}, {"as_of": date(2026, 8, 31)},
+                                    {"event": "answer"}])
+def test_context_failure_does_not_call(mapping_inputs, change):
+    if change.get("event") == "answer":
+        change = {"event": mapping_inputs["event"].model_copy(update={"ref": "labels/current"})}
+    client = FakeClient()
+    outcome = mapper_for(client).map(**(mapping_inputs | change))
+    assert outcome.status == "rejected" and outcome.reason_code == "context_error"
+    assert outcome.result is None and outcome.attempts == 0 and not client.calls
+
+
+def test_context_budget_failure(mapping_inputs):
+    client = FakeClient()
+    outcome = mapper_for(client, budget=ContextBudget(total=1)).map(**mapping_inputs)
+    assert outcome.reason_code == "context_error" and not client.calls
+
+
+@pytest.mark.parametrize("bad", ["not json", "```json\n{}\n```", "[]", "{}",
+                                response(confidence=1.1), response(quote="가" * 61),
+                                TimeoutError("RAW_FAILURE_BODY")])
+@pytest.mark.parametrize("recover", [True, False])
+def test_retry_budget(mapping_inputs, bad, recover, caplog):
+    client = FakeClient(bad, response() if recover else bad)
+    with caplog.at_level(logging.INFO, logger="recon.mapper"):
+        outcome = mapper_for(client).map(**mapping_inputs)
+    assert outcome.status == ("accepted" if recover else "rejected")
+    assert outcome.attempts == len(client.calls) == 2
+    assert client.calls[0] == client.calls[1]
+    assert "RAW_FAILURE_BODY" not in caplog.text
+
+
+@pytest.mark.parametrize(("changes", "reason"), [
+    ({"item_id": "ON-02"}, "item_not_allowed"),
+    ({"case": "다른가상인"}, "case_not_allowed"),
+    ({"signal": "start"}, "signal_not_allowed"),
+    ({"quote": "없는 합성 인용"}, "quote_not_in_input"),
+    ({"quote": "합성  준비 완료"}, "quote_not_in_input"),
+])
+def test_semantic_rejection_never_retries(mapping_inputs, changes, reason):
+    client = FakeClient(response(**changes))
+    outcome = mapper_for(client).map(**mapping_inputs)
+    assert outcome.status == "rejected" and outcome.reason_code == reason
+    assert outcome.result is None and outcome.attempts == len(client.calls) == 1
+
+
+@pytest.mark.parametrize("signal", ["done", "blocker", "question"])
+@pytest.mark.parametrize(("confidence", "status"), [(0.0, "needs_review"), (0.69, "needs_review"),
+                                                  (0.7, "accepted"), (1.0, "accepted")])
+def test_confidence_boundary_and_no_state_mutation(mapping_inputs, signal, confidence, status):
+    before = (mapping_inputs["event"].model_dump(), mapping_inputs["cases"][0].model_dump())
+    client = FakeClient(response(signal=signal, confidence=confidence))
+    outcome = mapper_for(client).map(**mapping_inputs)
+    assert outcome.status == status and isinstance(outcome.result, MappingResult)
+    assert outcome.result.signal == signal and outcome.result.confidence == confidence
+    assert (mapping_inputs["event"].model_dump(), mapping_inputs["cases"][0].model_dump()) == before
+    assert outcome.attempts == 1
+
+
+@pytest.mark.parametrize("changes", [{"case": None}, {"item_id": None}, {"signal": "unrelated"}])
+def test_null_and_unrelated_produce_no_candidate(mapping_inputs, changes):
+    outcome = mapper_for(FakeClient(response(**changes))).map(**mapping_inputs)
+    assert outcome.status == "rejected" and outcome.result is None
+    assert outcome.reason_code == "no_candidate" and outcome.attempts == 1
+
+
+def test_builder_is_only_input_and_filters_cases(mapping_inputs, monkeypatch):
+    other = mapping_inputs["cases"][0].model_copy(update={"name": "다른가상인"})
+    inputs = mapping_inputs | {"cases": mapping_inputs["cases"] + [other]}
+    client = FakeClient(response())
+    calls = []
+    original = context.build_context
+
+    def spy(**kwargs):
+        calls.append(kwargs)
+        return original(**kwargs)
+
+    monkeypatch.setattr(context, "build_context", spy)
+    mapper = mapper_for(client)
+    assert mapper.map(**inputs).status == "accepted"
+    assert len(calls) == 1 and calls[0]["cases"] == mapping_inputs["cases"]
+    assert calls[0]["output_model"] is MappingResult
+    assert client.calls == [build_context(**calls[0]).render()]
+    assert "다른가상인" not in client.calls[0][1]
+
+
+def test_quote_and_result_privacy_and_metadata(mapping_inputs, caplog, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("RECON_LLM_MODEL", raising=False)
+    sdk_before = sys.modules.get("anthropic")
+    private = "synthetic@example.com"
+    event = mapping_inputs["event"].model_copy(update={"text": "합성 준비 완료 " + private})
+    raw = response(quote="합성 준비 완료 [가림]", reason=event.text, extra="RAW_RESPONSE_SENTINEL")
+    client = FakeClient(raw)
+    with caplog.at_level(logging.INFO, logger="recon.mapper"):
+        outcome = mapper_for(client).map(**(mapping_inputs | {"event": event}))
+    assert outcome.status == "accepted"
+    assert outcome.result.quote == "합성 준비 완료 [가림]"
+    assert outcome.event_ref == event.ref and outcome.model == "synthetic-model"
+    assert outcome.prompt_version == "map_message.v2" and outcome.attempts == 1
+    assert sys.modules.get("anthropic") is sdk_before
+    for value in (event.text, private, raw, "RAW_RESPONSE_SENTINEL"):
+        assert value not in outcome.model_dump_json() and value not in caplog.text
+    assert private not in "".join(client.calls[0])
+    assert outcome.result.quote not in caplog.text
+    with pytest.raises(ValidationError):
+        outcome.status = "filtered"
+
+
+def test_raw_private_quote_is_rejected(mapping_inputs):
+    event = mapping_inputs["event"].model_copy(update={"text": "synthetic@example.com"})
+    client = FakeClient(response(quote=event.text))
+    outcome = mapper_for(client).map(**(mapping_inputs | {"event": event}))
+    assert outcome.reason_code == "quote_not_in_input" and outcome.result is None
+
+
+def test_response_cannot_select_a_filtered_case(mapping_inputs):
+    other = mapping_inputs["cases"][0].model_copy(update={"name": "다른가상인"})
+    client = FakeClient(response(case=other.name))
+    outcome = mapper_for(client).map(**(mapping_inputs | {
+        "cases": mapping_inputs["cases"] + [other],
+    }))
+    assert outcome.reason_code == "case_not_allowed"
+    assert outcome.result is None and outcome.attempts == 1
+
+
+@pytest.mark.parametrize("bad", ["RAW_BAD_RESPONSE_SENTINEL", RuntimeError("RAW_EXCEPTION_SENTINEL")])
+def test_failed_response_and_exception_are_not_logged(mapping_inputs, bad, caplog):
+    client = FakeClient(bad, bad)
+    with caplog.at_level(logging.INFO, logger="recon.mapper"):
+        outcome = mapper_for(client).map(**mapping_inputs)
+    assert outcome.status == "rejected" and outcome.attempts == 2
+    for value in ("RAW_BAD_RESPONSE_SENTINEL", "RAW_EXCEPTION_SENTINEL",
+                  mapping_inputs["event"].text):
+        assert value not in caplog.text and value not in outcome.model_dump_json()
+    assert "prompt_version=map_message.v2" in caplog.text
+    assert "attempts=2" in caplog.text
+
+
+@pytest.mark.parametrize("quote", ["", " ", "\t\n", "\u3000"])
+@pytest.mark.parametrize("confidence", [0.69, 0.7])
+def test_blank_quote_is_rejected_without_retry(mapping_inputs, quote, confidence):
+    event = mapping_inputs["event"].model_copy(update={
+        "text": mapping_inputs["event"].text + " \t\n\u3000",
+    })
+    client = FakeClient(response(quote=quote, confidence=confidence))
+    outcome = mapper_for(client).map(**(mapping_inputs | {"event": event}))
+    assert outcome.status == "rejected" and outcome.result is None
+    assert outcome.reason_code == "quote_not_in_input"
+    assert outcome.attempts == len(client.calls) == 1
+
+
+@pytest.mark.parametrize("changes", [{"case": None}, {"item_id": None}, {"signal": "unrelated"}])
+@pytest.mark.parametrize("quote", ["", " ", "없는 합성 인용"])
+def test_no_candidate_reason_precedes_quote_validation(mapping_inputs, changes, quote):
+    client = FakeClient(response(**(changes | {"quote": quote})))
+    outcome = mapper_for(client).map(**mapping_inputs)
+    assert outcome.status == "rejected" and outcome.result is None
+    assert outcome.reason_code == "no_candidate"
+    assert outcome.attempts == len(client.calls) == 1
+
+
+@pytest.mark.parametrize(("changes", "reason"), [
+    ({"case": None, "item_id": "ON-02"}, "item_not_allowed"),
+    ({"item_id": None, "case": "다른가상인"}, "case_not_allowed"),
+    ({"case": None, "signal": "start"}, "signal_not_allowed"),
+])
+def test_invalid_candidate_fields_precede_no_candidate(mapping_inputs, changes, reason):
+    client = FakeClient(response(**(changes | {"quote": ""})))
+    outcome = mapper_for(client).map(**mapping_inputs)
+    assert outcome.status == "rejected" and outcome.result is None
+    assert outcome.reason_code == reason
+    assert outcome.attempts == len(client.calls) == 1
