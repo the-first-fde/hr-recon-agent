@@ -2,7 +2,7 @@
   "$defs": {
     "ChangeProposal": {
       "additionalProperties": false,
-      "description": "수정 초안 한 건. 원본은 사람이 고친다 (ADR-006). proposal_id 는 날마다 같아야 한다:\n{target.doc_id}@{source.version}/{item_id 또는 section}/{op}",
+      "description": "수정 초안 한 건. 원본은 사람이 고친다 (ADR-006). proposal_id 는 날마다 같아야 한다:\n{target.doc_id}@{source.version}/{기존 항목 item_id 또는 new-N}/{op}",
       "properties": {
         "check": {
           "$ref": "#/$defs/ReflectionCheck"
@@ -396,6 +396,18 @@
             }
           ]
         },
+        "new_item_id": {
+          "anyOf": [
+            {
+              "pattern": "^ON-\\d{2}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "New Item Id"
+        },
         "observed": {
           "anyOf": [
             {
@@ -406,6 +418,17 @@
             }
           ],
           "title": "Observed"
+        },
+        "observed_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Observed Version"
         },
         "status": {
           "enum": [
@@ -421,7 +444,9 @@
       "required": [
         "status",
         "checked_on",
+        "observed_version",
         "observed",
+        "new_item_id",
         "decision"
       ],
       "title": "Reflection",
@@ -429,7 +454,7 @@
     },
     "ReflectionCheck": {
       "additionalProperties": false,
-      "description": "반영 확인 기준 (ADR-006 4). 문자열 비교는 method=text 일 때만, 정규화 뒤 완전 일치.",
+      "description": "반영 확인 기준 (ADR-006 4 · 07 9절). 문자열은 normalize_text 뒤에 비교한다.",
       "properties": {
         "expect_present": {
           "anyOf": [
@@ -461,10 +486,19 @@
           ],
           "title": "Item Id"
         },
+        "keywords": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Keywords",
+          "type": "array"
+        },
         "method": {
           "enum": [
             "item_presence",
+            "new_item",
             "field_values",
+            "field_contains",
             "template_version",
             "text"
           ],
@@ -498,6 +532,7 @@
         "method",
         "item_id",
         "expect_present",
+        "keywords",
         "fields",
         "version",
         "text"
@@ -507,7 +542,7 @@
     },
     "RetroTarget": {
       "additionalProperties": false,
-      "description": "소급 대상: 바뀐 항목이 생기기 전에 온보딩을 시작한 진행 중 입사자 (ADR-007 3 · 규칙 retro_due).",
+      "description": "소급 대상: 바뀐 내용이 생기기 전에 온보딩을 시작한 진행 중 입사자 (ADR-007 3).\n\nstatus 는 「그 사람 체크리스트에 반영됐나」다. 항목을 실제로 끝냈는지는 status.json 이 판정한다.",
       "properties": {
         "case_id": {
           "title": "Case Id",
@@ -534,9 +569,16 @@
           "type": "array"
         },
         "item_id": {
-          "pattern": "^ON-\\d{2}$",
-          "title": "Item Id",
-          "type": "string"
+          "anyOf": [
+            {
+              "pattern": "^ON-\\d{2}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Item Id"
         },
         "name": {
           "title": "Name",
@@ -565,7 +607,7 @@
     },
     "Target": {
       "additionalProperties": false,
-      "description": "고칠 위치. 항목이면 item_id, 항목이 아닌 문단이면 section.",
+      "description": "고칠 위치와 고칠 사람. 기존 항목이면 item_id, 새로 넣거나 항목이 아닌 문단이면 section.",
       "properties": {
         "doc_id": {
           "title": "Doc Id",
@@ -583,6 +625,10 @@
           ],
           "title": "Item Id"
         },
+        "owner": {
+          "title": "Owner",
+          "type": "string"
+        },
         "section": {
           "anyOf": [
             {
@@ -597,13 +643,26 @@
         "title": {
           "title": "Title",
           "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version"
         }
       },
       "required": [
         "doc_id",
         "title",
+        "version",
         "item_id",
-        "section"
+        "section",
+        "owner"
       ],
       "title": "Target",
       "type": "object"

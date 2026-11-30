@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
@@ -241,15 +242,31 @@ class ScoreFile(_Strict):
 
 
 # ── freshness.json: 최신화 대사 (E8-02 · docs/07 9절 · ADR-006 · ADR-007) ──────────
+#
+# 원칙: 제안은 「그날 엔진이 알 수 있는 것」만 담는다. 담당자가 나중에 붙일 항목 ID · 판 표시 같은 사후 정보를
+# 제안 · 반영 기준에 미리 넣지 않는다. 새 항목의 ID 는 반영 확인에서 원본을 읽고 채운다(new_item_id).
 
 Judgement = Literal["확정", "확인 필요"]
 ReflectionStatus = Literal["반영됨", "남음", "반영하지 않음", "확인 필요"]
 RetroStatus = Literal["반영됨", "남음", "확인 필요"]
+CheckMethod = Literal["item_presence", "new_item", "field_values", "field_contains", "template_version", "text"]
 JUDGEMENTS: tuple[str, ...] = Judgement.__args__  # type: ignore[attr-defined]
 REFLECTION_STATUSES: tuple[str, ...] = ReflectionStatus.__args__  # type: ignore[attr-defined]
 RETRO_STATUSES: tuple[str, ...] = RetroStatus.__args__  # type: ignore[attr-defined]
+CHECK_METHODS: tuple[str, ...] = CheckMethod.__args__  # type: ignore[attr-defined]
 PROPOSAL_ID = r"^[A-Za-z0-9][A-Za-z0-9._@/-]*$"
 ITEM_ID = r"^ON-\d{2}$"
+VERSION_TAG = re.compile(r"\(\s*v\d+(?:\.\d+)*\s*\)")
+
+
+def normalize_text(s: str) -> str:
+    """반영 확인 문자열 비교 전 정규화 (07 9절). 엔진(E8-06)과 화면 · 테스트가 같은 함수를 쓴다.
+
+    판 표시 「(v3.2)」 를 지우고, 공백을 하나로 줄이고, 부호 앞 공백과 끝 마침표를 뗀다. 그 밖은 그대로."""
+    s = VERSION_TAG.sub(" ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r" ([.,])", r"\1", s)          # 판 표시를 지운 자리에 남은 「 .」
+    return s.rstrip(".").strip()
 
 
 def _need_reason(judgement: str, reason: str | None, where: str) -> None:
@@ -297,12 +314,14 @@ class ChangeSignal(_Strict):
 
 
 class Target(_Strict):
-    """고칠 위치. 항목이면 item_id, 항목이 아닌 문단이면 section."""
+    """고칠 위치와 고칠 사람. 기존 항목이면 item_id, 새로 넣거나 항목이 아닌 문단이면 section."""
 
     doc_id: str
     title: str
+    version: str | None        # 제안할 때 읽은 원본 판 (양식 v3.1 등). 판이 없는 문서면 null
     item_id: str | None = Field(pattern=ITEM_ID)
     section: str | None
+    owner: str                 # 원본을 고칠 사람 (인사 담당자 · 경영관리 담당 …). 초안을 받는 쪽
 
     @model_validator(mode="after")
     def _where(self) -> "Target":
@@ -312,11 +331,12 @@ class Target(_Strict):
 
 
 class ReflectionCheck(_Strict):
-    """반영 확인 기준 (ADR-006 4). 문자열 비교는 method=text 일 때만, 정규화 뒤 완전 일치."""
+    """반영 확인 기준 (ADR-006 4 · 07 9절). 문자열은 normalize_text 뒤에 비교한다."""
 
-    method: Literal["item_presence", "field_values", "template_version", "text"]
+    method: CheckMethod
     item_id: str | None = Field(pattern=ITEM_ID)
     expect_present: bool | None
+    keywords: list[str]
     fields: dict[str, str]
     version: str | None
     text: str | None
@@ -324,18 +344,22 @@ class ReflectionCheck(_Strict):
     @model_validator(mode="after")
     def _by_method(self) -> "ReflectionCheck":
         m = self.method
-        if m == "item_presence" and (self.item_id is None or self.expect_present is None):
-            raise ValueError("item_presence 는 item_id · expect_present 가 필요")
-        if m == "field_values" and (self.item_id is None or not self.fields):
-            raise ValueError("field_values 는 item_id · fields 가 필요")
-        if m == "template_version" and not self.version:
-            raise ValueError("template_version 은 version 이 필요")
-        if m == "text" and not self.text:
-            raise ValueError("text 는 비교할 text 가 필요")
+        needs = {
+            "item_presence": self.item_id is not None and self.expect_present is not None,
+            "new_item": bool(self.keywords) and self.item_id is None,
+            "field_values": self.item_id is not None and bool(self.fields),
+            "field_contains": self.item_id is not None and bool(self.fields),
+            "template_version": bool(self.version),
+            "text": bool(self.text),
+        }
+        if not needs[m]:
+            raise ValueError(f"{m}: 필요한 칸이 비었음 (07 9절 check 표)")
         if m != "item_presence" and self.expect_present is not None:
             raise ValueError("expect_present 는 item_presence 에만")
-        if m != "field_values" and self.fields:
-            raise ValueError("fields 는 field_values 에만")
+        if m != "new_item" and self.keywords:
+            raise ValueError("keywords 는 new_item 에만")
+        if m not in {"field_values", "field_contains"} and self.fields:
+            raise ValueError("fields 는 field_values · field_contains 에만")
         if m != "template_version" and self.version is not None:
             raise ValueError("version 은 template_version 에만")
         if m != "text" and self.text is not None:
@@ -359,7 +383,9 @@ class Decision(_Strict):
 class Reflection(_Strict):
     status: ReflectionStatus
     checked_on: date | None    # 마지막으로 원본을 읽어 대조한 날. 아직이면 null (그때는 남음)
+    observed_version: str | None   # 그때 읽은 원본 판
     observed: str | None       # 원본에서 본 값 (redact 뒤, 표시용)
+    new_item_id: str | None = Field(pattern=ITEM_ID)   # new_item 이 반영됐을 때 원본에서 찾은 항목 ID
     decision: Decision | None  # status=반영하지 않음 일 때만, 그때는 반드시
 
     @model_validator(mode="after")
@@ -368,29 +394,33 @@ class Reflection(_Strict):
             raise ValueError("decision 은 status=반영하지 않음 일 때만, 그때는 반드시")
         if self.checked_on is None and self.status not in {"남음", "반영하지 않음"}:
             raise ValueError("원본을 아직 읽지 않았으면(checked_on=null) 남음 또는 반영하지 않음")
+        if self.new_item_id is not None and self.status != "반영됨":
+            raise ValueError("new_item_id 는 반영됨 일 때만")
         return self
 
 
 class RetroTarget(_Strict):
-    """소급 대상: 바뀐 항목이 생기기 전에 온보딩을 시작한 진행 중 입사자 (ADR-007 3 · 규칙 retro_due)."""
+    """소급 대상: 바뀐 내용이 생기기 전에 온보딩을 시작한 진행 중 입사자 (ADR-007 3).
+
+    status 는 「그 사람 체크리스트에 반영됐나」다. 항목을 실제로 끝냈는지는 status.json 이 판정한다."""
 
     case_id: str
     name: str
-    item_id: str = Field(pattern=ITEM_ID)
-    due: date | None           # 규칙 retro_due. 없으면 null → status=확인 필요
+    item_id: str | None = Field(pattern=ITEM_ID)   # 새 항목이면 반영 전에는 null
+    due: date | None           # 정해진 소급 기한. 없으면 null → status=확인 필요 (반영됨이면 null 이어도 된다)
     status: RetroStatus
     evidence_refs: list[str] = Field(min_length=1)
 
     @model_validator(mode="after")
     def _due(self) -> "RetroTarget":
-        if self.due is None and self.status != "확인 필요":
+        if self.due is None and self.status == "남음":
             raise ValueError(f"{self.case_id}/{self.item_id}: 소급 기한이 없으면 확인 필요 (ADR-007 3)")
         return self
 
 
 class ChangeProposal(_Strict):
     """수정 초안 한 건. 원본은 사람이 고친다 (ADR-006). proposal_id 는 날마다 같아야 한다:
-    {target.doc_id}@{source.version}/{item_id 또는 section}/{op}"""
+    {target.doc_id}@{source.version}/{기존 항목 item_id 또는 new-N}/{op}"""
 
     proposal_id: str = Field(pattern=PROPOSAL_ID)
     signal_id: str | None
@@ -401,7 +431,7 @@ class ChangeProposal(_Strict):
     proposed: str | None       # 바꿀 내용. remove 면 null
     check: ReflectionCheck
     evidence_refs: list[str] = Field(min_length=1)   # CLAUDE.md 5: 근거 없는 제안은 없다
-    quote: str | None = Field(max_length=60)          # RAG 후보 문단 인용 (redact 뒤)
+    quote: str | None = Field(max_length=60)          # 근거 지식 원문 인용 (redact 뒤)
     judgement: Judgement
     reason: str | None
     retro: list[RetroTarget]
@@ -409,20 +439,38 @@ class ChangeProposal(_Strict):
 
     @model_validator(mode="after")
     def _rules(self) -> "ChangeProposal":
-        pid = self.proposal_id
-        if self.op == "add" and (self.current is not None or not self.proposed):
-            raise ValueError(f"{pid}: add 는 current=null · proposed 필수")
+        pid, t, c = self.proposal_id, self.target, self.check
+        if self.op == "add":
+            if self.current is not None or not self.proposed:
+                raise ValueError(f"{pid}: add 는 current=null · proposed 필수")
+            if t.item_id is not None or c.item_id is not None:
+                raise ValueError(f"{pid}: add 는 항목 ID 를 미리 쓰지 않는다 (담당자가 붙인다) — section 으로")
+            if c.method not in {"new_item", "text"}:
+                raise ValueError(f"{pid}: add 의 반영 확인은 new_item 또는 text")
         if self.op == "remove" and (self.proposed is not None or not self.current):
             raise ValueError(f"{pid}: remove 는 proposed=null · current 필수")
         if self.op == "modify" and not (self.current and self.proposed):
             raise ValueError(f"{pid}: modify 는 current · proposed 둘 다")
+        if self.op != "add" and c.method == "new_item":
+            raise ValueError(f"{pid}: new_item 은 add 에만")
+        if c.item_id is not None and t.item_id is not None and c.item_id != t.item_id:
+            raise ValueError(f"{pid}: check.item_id 와 target.item_id 가 다름")
         _need_reason(self.judgement, self.reason, pid)
-        d = self.reflection.decision
-        if d is not None and d.proposal_id != pid:
+        r = self.reflection
+        if r.decision is not None and r.decision.proposal_id != pid:
             raise ValueError(f"{pid}: decision.proposal_id 가 다름")
-        keys = [(r.case_id, r.item_id) for r in self.retro]
+        if r.new_item_id is not None and c.method != "new_item":
+            raise ValueError(f"{pid}: new_item_id 는 new_item 제안에만")
+        keys = [(x.case_id, x.item_id) for x in self.retro]
         if len(keys) != len(set(keys)):
             raise ValueError(f"{pid}: retro 가 겹침")
+        for x in self.retro:
+            if x.item_id is None and self.op != "add":
+                raise ValueError(f"{pid}: 기존 항목 제안의 retro 에는 item_id 가 있어야 한다")
+            if x.item_id is not None and self.op == "add" and x.item_id != r.new_item_id:
+                raise ValueError(f"{pid}: 새 항목 retro 의 item_id 는 reflection.new_item_id 와 같아야 한다")
+            if x.item_id is not None and t.item_id is not None and x.item_id != t.item_id:
+                raise ValueError(f"{pid}: retro.item_id 가 target.item_id 와 다름")
         return self
 
 

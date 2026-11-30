@@ -2,7 +2,7 @@
 
 - 상태: **확정** (2026-11-30, #3 리뷰에서 이종은 승인 · 8절 세 가지 합의 반영). 바꿀 때는 5절 3을 따른다.
 - 9절 `freshness.json` 은 **제안** (E8-02, 2026-11-30). 12-01 첫 통합 전에 이종은 리뷰로 확정한다.
-- 예시 파일: [`docs/samples/status.sample.json`](samples/status.sample.json) — 채다온 09-03 18:00 기준, 항목 4개 · [`docs/samples/freshness.sample.json`](samples/freshness.sample.json) — v3.2 11-19 18:00 기준, 고칠 곳 5 · 소급 2
+- 예시 파일: [`docs/samples/status.sample.json`](samples/status.sample.json) — 채다온 09-03 18:00 기준, 항목 4개 · [`docs/samples/freshness/`](samples/freshness/) — v3.2 를 11-18 · 11-19 · 11-23 세 날짜로 (9절)
 - 코드: [`src/recon/output.py`](../src/recon/output.py) (Pydantic 모델) · [`schemas/`](../schemas/) (JSON Schema, 생성물) · 테스트 `tests/test_output_contract.py` · `tests/test_freshness_contract.py` — 샘플이 이 문서를 지키는지 매번 검사한다
 
 ## 1. 왜 지금 정하나
@@ -22,7 +22,7 @@ out/                                ← 커밋하지 않음 (public 레포)
 │  ├─ pipeline/                     판정기별 폴더 (runner). 엔진 결과
 │  │  ├─ manifest.json              실행 정보: 날짜 · 케이스 목록 · runner · mapper
 │  │  ├─ 2026-08-10/status.json     그날 18:00 기준 상태
-│  │  ├─ 2026-11-19/freshness.json  그날 최신화 결과 (9절). 신호 · 제안이 있는 날부터
+│  │  ├─ 2026-11-18/freshness.json  그날 최신화 결과 (9절). 신호 · 제안이 있는 날부터
 │  │  ├─ …
 │  │  ├─ 2026-11-23/status.json
 │  │  └─ bundle.json                manifest + 전 날짜 status 를 한 파일로
@@ -115,7 +115,7 @@ out/                                ← 커밋하지 않음 (public 레포)
 | `reflection.status` (9절) | `반영됨` · `남음` · `반영하지 않음` · `확인 필요` |
 | `retro[].status` (9절) | `반영됨` · `남음` · `확인 필요` |
 | `op` (9절) | `add` · `modify` · `remove` |
-| `check.method` (9절) | `item_presence` · `field_values` · `template_version` · `text` |
+| `check.method` (9절) | `item_presence` · `new_item` · `field_values` · `field_contains` · `template_version` · `text` |
 
 - 「다시 확인 후 완료」는 `status` 값이 **아니다.** `history` 에 `mismatch` 가 「체크 제안」인 구간이 있었던 항목이 그것이다 (docs/02 2절).
 - 상태 · 불일치 값은 한국어 그대로 둔다. `src/recon/models.py` 의 `Status` · `Mismatch` 값과 같은 문자열이다.
@@ -170,18 +170,19 @@ out/                                ← 커밋하지 않음 (public 레포)
 
 ## 9. freshness.json — 최신화 대사 (E8-02 · 제안)
 
-ADR-006(원본에 쓰지 않음) · ADR-007(RAG 는 후보, 판정은 코드)의 출력이다. 엔진(E8-03 · E8-05 · E8-06)이 쓰고, 뷰어 최신화 탭(E8-07)과 채점(E8-08)이 읽는다. `status.json` 은 바꾸지 않는다.
+ADR-006(원본에 쓰지 않음) · ADR-007(RAG 는 후보, 판정은 코드)의 출력이다. 엔진(E8-03 · E8-05 · E8-06)이 쓰고, 뷰어 최신화 화면(E8-07)과 채점(E8-08)이 읽는다. `status.json` 은 바꾸지 않는다.
 
 - 위치: `out/replay/<runner>/<YYYY-MM-DD>/freshness.json` (`status.json` 옆, `freshness_path()`). 신호 · 제안이 하나도 없는 날은 파일을 만들지 않아도 된다.
 - 하루 파일은 **그날까지 열린 제안 전부**를 담는다. 「반영됨」 · 「반영하지 않음」이 된 제안도 남겨 둔다 (반영 확인이 화면의 결론이므로).
 - 5절 공통 규칙(키를 빼지 않음 · `+09:00` · 모델로만 씀 · `quote` 60자)을 그대로 따른다.
+- **사후 정보 금지.** 제안 · 반영 기준에는 그날 엔진이 알 수 있는 것만 쓴다. 담당자가 나중에 붙일 새 항목 번호(ON-30 등)나 판 표시 「(v3.2)」를 미리 쓰지 않는다. 새 항목 번호는 반영 확인 때 원본에서 읽어 `reflection.new_item_id` 에 채운다. 모델이 `add` 제안에 항목 ID 가 있으면 막는다.
 
 ### 최상위
 
 | 키 | 형식 | 설명 |
 |---|---|---|
 | `schema_version` · `as_of` · `runner` · `rules_version` | | status.json 과 같다 |
-| `knowledge_version` | 문자열 | 그날 읽은 지식 판 표시. `onboarding-checklist v3.2 · ai-security-guide 2026-11-18` |
+| `knowledge_version` | 문자열 | 그날 읽은 지식 판 표시. `onboarding-checklist v3.1 · ai-security-guide 2026-11-18` |
 | `signals` | 배열 | 변경 신호. 시각 순 |
 | `proposals` | 배열 | 수정 초안. `proposal_id` 순 |
 | `summary` | 객체 | `signals` 수 · `judgement` 2키 · `reflection` 4키 · `retro` 3키. 키는 0이어도 모두 둔다. `FreshnessFile.summarize()` 로 만든다 |
@@ -199,36 +200,41 @@ ADR-006(원본에 쓰지 않음) · ADR-007(RAG 는 후보, 판정은 코드)의
 
 | 키 | 형식 | 설명 |
 |---|---|---|
-| `proposal_id` | 문자열 | **변경 제안 ID.** `{target.doc_id}@{source.version}/{item_id 또는 section}/{op}`. 날마다 같아야 한다 — 결정 · 채점 · 화면이 이 값으로 잇는다 |
+| `proposal_id` | 문자열 | **변경 제안 ID.** `{target.doc_id}@{source.version}/{기준}/{op}`. 기준은 기존 항목이면 `item_id`, 새로 넣는 것이면 `new-1` · `new-2` … (같은 문서 · 같은 지식 판 안에서 엔진이 정한 순서). 날마다 같아야 한다 — 결정 · 채점 · 화면이 이 값으로 잇는다 |
 | `signal_id` | 문자열 \| null | 근거 신호. 신호 없이 판 비교로 찾은 제안이면 `null` |
 | `source` | 객체 | 바뀐 지식 판. **`effective_from ~ effective_to` 가 판별 유효 범위** (`effective_to` 는 그날을 포함하지 않음, `null` = 지금까지) |
-| `target` | 객체 | 고칠 위치 `{doc_id, title, item_id, section}`. 항목이면 `item_id`, 항목이 아닌 문단이면 `section` |
-| `op` | 문자열 | `add` · `modify` · `remove` |
-| `current` · `proposed` | 문자열 \| null | 지금 내용 · 바꿀 내용. `add` 면 `current=null`, `remove` 면 `proposed=null` |
+| `target` | 객체 | 고칠 곳 `{doc_id, title, version, item_id, section, owner}`. `version` 은 제안할 때 읽은 원본 판(판이 없는 문서는 `null`). 기존 항목이면 `item_id`, 새로 넣거나 항목이 아닌 문단이면 `section`(예: 「첫날 오전 · 공통」). **`owner` 는 원본을 고칠 사람** — 초안을 받는 쪽 (인사 담당자 · 경영관리 담당 …) |
+| `op` | 문자열 | `add` · `modify` · `remove`. `add` 는 `item_id` 없이 `section` 으로 쓴다 |
+| `current` · `proposed` | 문자열 \| null | 지금 내용(원본 그대로) · 바꿀 내용. `add` 면 `current=null`, `remove` 면 `proposed=null` |
 | `check` | 객체 | 반영 확인 기준 (아래). 다음 실행이 이것으로 원본을 대조한다 |
 | `evidence_refs` | 배열 (1개 이상) | 근거 ID: 신호 ref · 지식 위치(`kms:<doc_id>@<version>#<문단>`) · 규칙. CLAUDE.md 5 |
-| `quote` | 문자열 \| null | RAG 후보 문단 인용, `redact()` 뒤 60자 이하. 판정에 쓰지 않는다 |
+| `quote` | 문자열 \| null | 근거 지식 **원문** 인용(요약 · 다른 문서의 바꿔 쓴 문장이 아니라), `redact()` 뒤 60자 이하. 판정에 쓰지 않는다 |
 | `judgement` · `reason` | | `확정` 이면 `reason=null`, `확인 필요` 면 이유 필수 |
 | `retro` | 배열 | 소급 대상 (아래) |
 | `reflection` | 객체 | 반영 확인 결과 (아래) |
 
-**반영 확인 기준 `check`** (ADR-006 4). `method` 에 맞는 칸만 채우고 나머지는 `null` · `{}`.
+**반영 확인 기준 `check`** (ADR-006 4). `method` 에 맞는 칸만 채우고 나머지는 `null` · `[]` · `{}`.
 
-| `method` | 채우는 칸 | 쓰는 곳 |
-|---|---|---|
-| `item_presence` | `item_id` · `expect_present` | 항목 추가(`true`) · 삭제(`false`) |
-| `field_values` | `item_id` · `fields` (열 이름 → 기대값) | 담당 · 기한 · 안내 문서 같은 구조화 값 |
-| `template_version` | `version` | 입사자 체크리스트가 어느 판인지 |
-| `text` | `item_id`(선택) · `text` | 비고 같은 자유 문장. 정규화 뒤 **완전 일치**만 반영됨, 다르면 확인 필요 |
+| `method` | 채우는 칸 | 반영됨이 되는 때 | 쓰는 곳 |
+|---|---|---|---|
+| `item_presence` | `item_id` · `expect_present` | 그 항목이 있다(`true`) · 없다(`false`) | 기존 항목 삭제 |
+| `new_item` | `keywords` (1개 이상) | 제안 때 판(`target.version`)에 없던 항목 가운데 **제목에 핵심어가 모두 든** 항목이 `target.section` 에 생겼다. 그 항목 ID 를 `reflection.new_item_id` 에 쓴다. 여러 개면 확인 필요 | 항목 추가 |
+| `field_values` | `item_id` · `fields` (열 이름 → 기대값) | 칸 값이 정규화 뒤 **같다** | 담당 · 기준일 같은 구조화 값 |
+| `field_contains` | `item_id` · `fields` | 칸 값에 기대 문장이 정규화 뒤 **들어 있다** | 비고 · 안내 문서처럼 문장을 더하는 수정 |
+| `template_version` | `version` | 판이 그 값이다 | 입사자 체크리스트가 어느 판인지 |
+| `text` | `text` | 문서(`target.section` 이 있으면 그 문단)에 정규화 뒤 **들어 있다** | 항목이 없는 문서 (위키 · 규정) |
 
-**소급 대상 `retro[]`** — 바뀐 항목이 생기기 전에 시작한 진행 중 입사자 (ADR-007 3).
+정규화는 `recon.output.normalize_text()` 하나로 한다 (엔진 · 화면 · 테스트 공통): 괄호 판 표시 「(v3.2)」 삭제 → 공백 하나로 → 부호 앞 공백 · 끝 마침표 삭제. 그 밖(뜻이 다른 문장 · 오타)은 반영됨으로 보지 않고 **확인 필요**다. LLM 으로 「비슷하다」를 판정하지 않는다 (ADR-004).
+
+**소급 대상 `retro[]`** — 바뀐 내용이 생기기 전에 온보딩을 시작한 진행 중 입사자 (ADR-007 3).
 
 | 키 | 형식 | 설명 |
 |---|---|---|
-| `case_id` · `name` · `item_id` | | 입사자 · 항목 |
-| `due` | 날짜 \| null | 규칙 `retro_due`. 없으면 `null` 이고 `status=확인 필요` |
-| `status` | 문자열 | `반영됨` (입사자 체크리스트에 항목이 생김) · `남음` · `확인 필요` |
-| `evidence_refs` | 배열 (1개 이상) | 규칙 · 케이스 · 요청 이벤트 |
+| `case_id` · `name` | | 입사자 |
+| `item_id` | 문자열 \| null | 그 사람 체크리스트의 항목. 새 항목이면 반영 전에는 `null`, 반영 뒤에는 `reflection.new_item_id` 와 같다 |
+| `due` | 날짜 \| null | 정해진 소급 기한 (규칙 `retro_due` 또는 담당자가 정한 날). 아직 없으면 `null` |
+| `status` | 문자열 | **그 사람 체크리스트에 반영됐나.** `반영됨`(항목이 생김) · `남음`(기한은 있는데 아직 없음) · `확인 필요`(기한이 없음 — 담당자가 정해야 함). 항목을 실제로 끝냈는지는 status.json 이 판정하고, 화면이 옆에 붙여 보여 준다 |
+| `evidence_refs` | 배열 (1개 이상) | 케이스 · 규칙 · 요청 이벤트 |
 
 **반영 확인 `reflection`**
 
@@ -236,7 +242,9 @@ ADR-006(원본에 쓰지 않음) · ADR-007(RAG 는 후보, 판정은 코드)의
 |---|---|---|
 | `status` | 문자열 | `반영됨` · `남음` · `반영하지 않음` · `확인 필요` |
 | `checked_on` | 날짜 \| null | 원본을 마지막으로 대조한 날. 아직 안 봤으면 `null` (그때는 `남음` 또는 `반영하지 않음`) |
+| `observed_version` | 문자열 \| null | 그때 읽은 원본 판 (판이 없는 문서는 `null`) |
 | `observed` | 문자열 \| null | 원본에서 본 값 (표시용, redact 뒤) |
+| `new_item_id` | 문자열 \| null | `new_item` 이 반영됐을 때 원본에서 찾은 항목 ID. 그 밖에는 `null` |
 | `decision` | 객체 \| null | `status=반영하지 않음` 일 때만, 그때는 반드시 |
 
 ### 「반영하지 않음」 결정 저장 위치
@@ -247,32 +255,42 @@ ADR-006(원본에 쓰지 않음) · ADR-007(RAG 는 후보, 판정은 코드)의
 - 실제 도입: 에이전트 전용 노션 DB (docs/02 4절 ①). 행 ID 를 `ref` 에 둔다.
 
 ```json
-{"proposal_id": "onboarding-checklist@2026-11-18/ON-47/modify", "decision": "반영하지 않음",
- "by": "인사 담당자", "at": "2026-11-20T10:00:00+09:00", "note": "AI 교육 담당과 따로 정함",
+{"proposal_id": "wiki-security@2026-11-18/new-1/add", "decision": "반영하지 않음",
+ "by": "경영관리 담당", "at": "2026-11-20T10:00:00+09:00", "note": "전사 위키는 연말 개편 때 정리",
  "ref": "data/mock/decisions.jsonl#1"}
 ```
 
 엔진은 `proposal_id` 가 같은 결정이 있으면 그 제안을 `반영하지 않음` 으로 두고 다시 묻지 않는다. `decision.proposal_id` 는 제안의 ID 와 같아야 한다 (모델이 검사).
 
-### 예시 (줄임, 전체는 샘플 파일)
+### 샘플 — 세 날짜로 보는 v3.2
+
+`docs/samples/freshness/<날짜>/freshness.json` (리플레이 폴더와 같은 모양). `python scripts/build_freshness_samples.py` 로만 만든다 — 손으로 고치지 않는다 (테스트가 검사).
+
+| 날짜 | 원본 | 고칠 곳 | 소급 (채다온) |
+|---|---|---|---|
+| 11-18 | 양식 v3.1 · 보안 수칙 메일 도착 | 6곳 모두 **남음**: 체크리스트 수정 3 (ON-24 · ON-46 · ON-47) · 추가 2 (`new-1` · `new-2`, 「첫날 오전 · 공통」) · 전사 위키 정보보안 문단 추가 1 (고칠 사람 경영관리 담당) | 새 항목 2개, 기한 미정 → **확인 필요** |
+| 11-19 | 양식 v3.2 | 체크리스트 5곳 **반영됨** (새 항목은 원본에서 ON-30 · ON-32 로 찾음) · 위키 **남음** | ON-30 · ON-32 체크리스트에 생김, 기한 11-25 → **반영됨** |
+| 11-23 | 양식 v3.2 | 위키 아직 **남음** (데이터팩 04 4절 「남은 문제」) | 반영됨. ON-32 회신은 아직 없음 → 온보딩 상태 화면 |
 
 ```json
-{"schema_version": "1.0", "as_of": "2026-11-19T18:00:00+09:00", "runner": "sample",
- "knowledge_version": "onboarding-checklist v3.2 · ai-security-guide 2026-11-18",
+{"schema_version": "1.0", "as_of": "2026-11-18T18:00:00+09:00", "runner": "sample",
+ "knowledge_version": "onboarding-checklist v3.1 · ai-security-guide 2026-11-18",
  "signals": [{"signal_id": "05#8-08-1", "channel": "gmail", "kind": "received", "title": "전사 보안 수칙 공지",
-              "knowledge": {"doc_id": "ai-security-guide", "version": "2026-11-18",
-                            "effective_from": "2026-11-18", "effective_to": null},
+              "knowledge": {"doc_id": "ai-security-guide", "version": "2026-11-18", "…": "…"},
               "judgement": "확정", "reason": null, "…": "…"}],
- "proposals": [{"proposal_id": "onboarding-checklist@2026-11-18/ON-30/add", "op": "add",
-                "target": {"doc_id": "onboarding-checklist", "item_id": "ON-30", "…": "…"},
-                "current": null, "proposed": "첫날 오전 · 공통 · 담당 인사: 공통 오리엔테이션: 보안 수칙 · AI 사용 기준",
-                "check": {"method": "item_presence", "item_id": "ON-30", "expect_present": true, "…": "…"},
-                "retro": [{"case_id": "E-15", "name": "채다온", "item_id": "ON-30", "due": "2026-11-25", "status": "남음", "…": "…"}],
-                "reflection": {"status": "반영됨", "checked_on": "2026-11-19", "observed": "ON-30 있음 (v3.2)", "decision": null},
+ "proposals": [{"proposal_id": "onboarding-checklist@2026-11-18/new-1/add", "op": "add",
+                "target": {"doc_id": "onboarding-checklist", "version": "v3.1", "item_id": null,
+                           "section": "첫날 오전 · 공통", "owner": "인사 담당자", "…": "…"},
+                "current": null, "proposed": "새 항목 · 담당 인사 (+입사자) · D+0: 공통 오리엔테이션에서 보안 수칙 · AI 사용 기준 안내",
+                "check": {"method": "new_item", "keywords": ["보안 수칙", "AI 사용"], "…": "…"},
+                "quote": "회사가 승인하지 않은 AI · 외부 도구에 회사 정보를 넣지 않는다",
+                "retro": [{"case_id": "E-15", "name": "채다온", "item_id": null, "due": null, "status": "확인 필요", "…": "…"}],
+                "reflection": {"status": "남음", "checked_on": "2026-11-18", "observed_version": "v3.1",
+                               "new_item_id": null, "decision": null, "…": "…"},
                 "…": "…"}],
- "summary": {"signals": 1, "judgement": {"확정": 5, "확인 필요": 0},
-             "reflection": {"반영됨": 5, "남음": 0, "반영하지 않음": 0, "확인 필요": 0},
-             "retro": {"반영됨": 0, "남음": 2, "확인 필요": 0}}}
+ "summary": {"signals": 1, "judgement": {"확정": 6, "확인 필요": 0},
+             "reflection": {"반영됨": 0, "남음": 6, "반영하지 않음": 0, "확인 필요": 0},
+             "retro": {"반영됨": 0, "남음": 0, "확인 필요": 2}}}
 ```
 
-샘플은 데이터팩 04 변경기록 v3.2 다섯 줄을 그대로 옮겼다. 그래서 반영 확인은 모두 「반영됨」이다. 「남음」 · 「반영하지 않음」 · 「확인 필요」는 테스트가 샘플을 바꿔 검사한다.
+샘플은 반영 확인 기준이 실제 데이터팩에서 맞는지까지 맞췄다: 11-19 양식 v3.2 에서 ON-24 비고 · ON-46 항목 · 안내 문서 · ON-47 비고가 `field_contains` 로, ON-30 · ON-32 가 `new_item` 핵심어로 찾아진다. 「반영하지 않음」 · 「확인 필요」는 테스트가 샘플을 바꿔 검사한다.
