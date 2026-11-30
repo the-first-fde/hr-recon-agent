@@ -37,7 +37,8 @@ python scripts/build_mock_events.py     # 03 · 05 원본 필요
 | `distractors.jsonl` | 헷갈리는 가짜 이벤트 (M5 오탐 측정) | 예 (events 와 섞어서) |
 | `checklist.jsonl` | 원래 체크박스가 체크된 날 | 예 |
 | `labels.jsonl` | 이벤트 ref → 관련 항목 ID | **아니요.** 평가 · 디버깅 전용 |
-| `unobservable.jsonl` | 흔적이 남지 않는 05 줄과 이유 | 아니요. 한계 보고용 |
+| `unobservable.jsonl` | 흔적이 남지 않는 05 줄과 이유 · 개인 메시지(S4) | 아니요. 한계 보고용 |
+| `blocked_dm.jsonl` | 챗 개인 메시지. 수집 · 매핑 차단 검증용 fixture (docs/04 S4) | **아니요.** 수집기가 읽지 않는다 |
 
 스키마는 `docs/05_evaluation.md` 1절.
 
