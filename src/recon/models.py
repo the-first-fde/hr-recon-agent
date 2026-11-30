@@ -8,7 +8,7 @@ from datetime import date, datetime
 from enum import Enum
 from typing import ClassVar, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class Status(str, Enum):
@@ -34,6 +34,19 @@ Channel = Literal["gmail", "chat", "calendar", "notion", "form", "drive"]
 Grade = Literal["A", "B"]
 Role = Literal["start", "done", "blocker"]
 
+# 채널별 이벤트 kind = scripts/build_mock_events.py (E1) 가 실제로 내는 값 + docs/05 1절 표.
+# 수집기(Mock · Mcp)와 증거 규칙(rules/evidence_rules.yaml)은 이 목록 밖의 kind 를 쓰지 않는다.
+# 새 kind 가 필요하면 여기와 docs/05_evaluation.md 1절 표를 같은 PR에서 고친다.
+KINDS: dict[str, frozenset[str]] = {
+    "gmail": frozenset({"sent", "received", "reply", "esign_notice"}),
+    "chat": frozenset({"dm", "space_post", "space_reply", "space_member_added"}),
+    "calendar": frozenset({"event_created", "event_ended", "declined"}),
+    "notion": frozenset({"db_field_set", "db_row_created", "page_created", "page_checkbox",
+                         "page_block_filled", "page_edited", "form_submission"}),
+    "form": frozenset({"response", "status_note"}),  # status_note: 05의 「마감 · n명 회신」 같은 상황 기록
+    "drive": frozenset({"file_created", "sheet_row_added"}),
+}
+
 
 class Case(BaseModel):
     case_id: str
@@ -46,6 +59,8 @@ class Case(BaseModel):
     leader: str
     buddy: str | None = None
     template_version: str = "v3.2"
+    template_history: list[dict] = Field(default_factory=list)  # [{"from": "2026-09-03", "version": "v3.1"}]
+    aliases: list[str] = Field(default_factory=list)  # 이름 매칭용 (예: "채다온님")
 
 
 class Event(BaseModel):
@@ -59,6 +74,12 @@ class Event(BaseModel):
     ref: str
     case_hint: str | None = None
     source: str | None = None  # 데이터팩 위치 (예: "05#6")
+
+    @model_validator(mode="after")
+    def _kind_matches_channel(self) -> "Event":
+        if self.kind not in KINDS[self.channel]:
+            raise ValueError(f"{self.channel} 채널에 없는 kind: {self.kind!r} (models.KINDS)")
+        return self
 
 
 class Evidence(BaseModel):

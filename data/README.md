@@ -26,7 +26,20 @@ data/raw/
 
 ## mock/ — 리플레이 입력 (E1)
 
-`events.jsonl` · `checklist.jsonl` · `distractors.jsonl`. 스키마는 `docs/05_evaluation.md` 1절.
+```bash
+python scripts/build_mock_events.py     # 03 · 05 원본 필요
+```
+
+| 파일 | 내용 | 엔진 입력? |
+|---|---|---|
+| `cases.json` | 케이스 (03 1절에서 파싱) | 예 |
+| `events.jsonl` | 05 파싱 + 보충 이벤트. 정답 라벨 없음 | 예 |
+| `distractors.jsonl` | 헷갈리는 가짜 이벤트 (M5 오탐 측정) | 예 (events 와 섞어서) |
+| `checklist.jsonl` | 원래 체크박스가 체크된 날 | 예 |
+| `labels.jsonl` | 이벤트 ref → 관련 항목 ID | **아니요.** 평가 · 디버깅 전용 |
+| `unobservable.jsonl` | 흔적이 남지 않는 05 줄과 이유 | 아니요. 한계 보고용 |
+
+스키마는 `docs/05_evaluation.md` 1절.
 
 ## ground_truth/ — 정답 (E1-05)
 
