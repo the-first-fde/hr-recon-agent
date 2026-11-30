@@ -1,0 +1,294 @@
+{
+  "schema_version": "1.0",
+  "as_of": "2026-09-03T18:00:00+09:00",
+  "runner": "sample",
+  "rules_version": "evidence_rules v1 · template v3.1",
+  "cases": [
+    {
+      "case_id": "E-15",
+      "name": "채다온",
+      "start_on": "2026-09-01",
+      "template_version": "v3.1",
+      "summary": {
+        "status": {
+          "완료": 2,
+          "늦게 완료": 1,
+          "진행 중": 0,
+          "지연": 1,
+          "예정": 0,
+          "해당 없음": 0
+        },
+        "mismatch": {
+          "체크 제안": 1,
+          "근거 확인": 0,
+          "날짜 차이": 0,
+          "막힘 신호": 0
+        }
+      },
+      "items": [
+        {
+          "item_id": "ON-07",
+          "title": "[경력] 건강보험 자격득실 확인서 · 전 직장 원천징수 영수증 제출",
+          "phase": "입사 전 D-14",
+          "owner": "입사자",
+          "together": [
+            "인사"
+          ],
+          "tier": "auto",
+          "applies": true,
+          "due": "2026-08-25",
+          "status": "지연",
+          "completed_on": null,
+          "checkbox": {
+            "checked": false,
+            "checked_on": null
+          },
+          "mismatch": [],
+          "days_wrong": 0,
+          "evidence": [
+            {
+              "grade": "A",
+              "role": "start",
+              "channel": "notion",
+              "kind": "db_field_set",
+              "ref": "notion:제출폼DB:row-0821:건강보험 자격득실 확인서",
+              "ts": "2026-08-21T14:32:00+09:00",
+              "title": "합류 정보 · 서류 제출.건강보험 자격득실 확인서",
+              "quote": null,
+              "actor": "채다온",
+              "confidence": null,
+              "source": "05#4"
+            }
+          ],
+          "history": [
+            {
+              "date": "2026-08-10",
+              "status": "예정",
+              "mismatch": [],
+              "checked": false
+            },
+            {
+              "date": "2026-08-21",
+              "status": "진행 중",
+              "mismatch": [],
+              "checked": false
+            },
+            {
+              "date": "2026-08-26",
+              "status": "지연",
+              "mismatch": [],
+              "checked": false
+            }
+          ],
+          "suggestions": [
+            {
+              "action": "ask",
+              "target": "채다온",
+              "text": "전 직장 원천징수 영수증이 아직 없습니다. 발급 예정일을 여쭤볼까요? (연말정산 전까지 필요)",
+              "template": null
+            }
+          ]
+        },
+        {
+          "item_id": "ON-24",
+          "title": "노션 팀스페이스 초대와 팀 페이지 권한 설정",
+          "phase": "첫날 오전 · 공통",
+          "owner": "리더",
+          "together": [
+            "버디"
+          ],
+          "tier": "partial",
+          "applies": true,
+          "due": "2026-09-01",
+          "status": "늦게 완료",
+          "completed_on": "2026-09-02",
+          "checkbox": {
+            "checked": true,
+            "checked_on": "2026-09-02"
+          },
+          "mismatch": [],
+          "days_wrong": 0,
+          "evidence": [
+            {
+              "grade": "B",
+              "role": "blocker",
+              "channel": "chat",
+              "kind": "space_post",
+              "ref": "chat:space:온보딩:0901-1730",
+              "ts": "2026-09-01T17:30:00+09:00",
+              "title": null,
+              "quote": "팀 업무 페이지가 열리지 않습니다",
+              "actor": "채다온",
+              "confidence": 0.85,
+              "source": "05#5"
+            },
+            {
+              "grade": "B",
+              "role": "done",
+              "channel": "chat",
+              "kind": "dm",
+              "ref": "chat:dm:0902-01",
+              "ts": "2026-09-02T10:40:00+09:00",
+              "title": null,
+              "quote": "팀 권한 드렸습니다",
+              "actor": "오태경",
+              "confidence": 0.8,
+              "source": "05#6"
+            }
+          ],
+          "history": [
+            {
+              "date": "2026-08-10",
+              "status": "예정",
+              "mismatch": [],
+              "checked": false
+            },
+            {
+              "date": "2026-09-01",
+              "status": "진행 중",
+              "mismatch": [],
+              "checked": false
+            },
+            {
+              "date": "2026-09-02",
+              "status": "늦게 완료",
+              "mismatch": [],
+              "checked": true
+            }
+          ],
+          "suggestions": []
+        },
+        {
+          "item_id": "ON-38",
+          "title": "4대보험 취득 신고 정보 전달",
+          "phase": "첫 주",
+          "owner": "인사",
+          "together": [
+            "총무"
+          ],
+          "tier": "auto",
+          "applies": true,
+          "due": "2026-09-04",
+          "status": "완료",
+          "completed_on": "2026-09-03",
+          "checkbox": {
+            "checked": false,
+            "checked_on": null
+          },
+          "mismatch": [
+            "체크 제안"
+          ],
+          "days_wrong": 1,
+          "evidence": [
+            {
+              "grade": "A",
+              "role": "start",
+              "channel": "gmail",
+              "kind": "sent",
+              "ref": "gmail:msg:0902-4ins",
+              "ts": "2026-09-02T11:05:00+09:00",
+              "title": "[4대보험] 9/1 입사자 취득 신고 정보 전달",
+              "quote": null,
+              "actor": "인사 담당자",
+              "confidence": null,
+              "source": "05#6"
+            },
+            {
+              "grade": "B",
+              "role": "done",
+              "channel": "chat",
+              "kind": "dm",
+              "ref": "chat:dm:0903-01",
+              "ts": "2026-09-03T15:10:00+09:00",
+              "title": null,
+              "quote": "신고 완료했습니다",
+              "actor": "남궁별",
+              "confidence": 0.9,
+              "source": "05#6"
+            }
+          ],
+          "history": [
+            {
+              "date": "2026-08-10",
+              "status": "예정",
+              "mismatch": [],
+              "checked": false
+            },
+            {
+              "date": "2026-09-02",
+              "status": "진행 중",
+              "mismatch": [],
+              "checked": false
+            },
+            {
+              "date": "2026-09-03",
+              "status": "완료",
+              "mismatch": [
+                "체크 제안"
+              ],
+              "checked": false
+            }
+          ],
+          "suggestions": [
+            {
+              "action": "check",
+              "target": null,
+              "text": "ON-38 완료로 보입니다. 근거: 09-02 보낸 메일 「[4대보험] 9/1 입사자 취득 신고 정보 전달」, 09-03 남궁별 챗 「신고 완료했습니다」. 체크할까요?",
+              "template": null
+            }
+          ]
+        },
+        {
+          "item_id": "ON-41",
+          "title": "사무실 출입 등록",
+          "phase": "첫 주",
+          "owner": "총무",
+          "together": [
+            "입사자"
+          ],
+          "tier": "manual",
+          "applies": true,
+          "due": "2026-09-03",
+          "status": "완료",
+          "completed_on": "2026-09-03",
+          "checkbox": {
+            "checked": true,
+            "checked_on": "2026-09-03"
+          },
+          "mismatch": [],
+          "days_wrong": 0,
+          "evidence": [
+            {
+              "grade": "H",
+              "role": "done",
+              "channel": "checklist",
+              "kind": "checked",
+              "ref": "checklist:ON-41",
+              "ts": "2026-09-03T09:20:00+09:00",
+              "title": null,
+              "quote": null,
+              "actor": "인사 담당자",
+              "confidence": null,
+              "source": "03#4"
+            }
+          ],
+          "history": [
+            {
+              "date": "2026-08-10",
+              "status": "예정",
+              "mismatch": [],
+              "checked": false
+            },
+            {
+              "date": "2026-09-03",
+              "status": "완료",
+              "mismatch": [],
+              "checked": true
+            }
+          ],
+          "suggestions": []
+        }
+      ]
+    }
+  ]
+}

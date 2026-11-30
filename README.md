@@ -16,6 +16,7 @@ flowchart LR
   SRC --> COL[수집] --> MAP["문장 → 항목 연결<br/>(LLM, 좁게)"] --> JUD["상태 판정<br/>(코드)"]
   R --> JUD
   JUD --> OUT1[온보딩 현황 표]
+  JUD --> VIEW[로컬 뷰어<br/>status.json 읽기만]
   JUD --> OUT2[다이제스트 · 확인 문구 초안]
   OUT2 --> HR((인사 담당자<br/>승인))
   HR --> CL[원래 체크리스트 반영]
@@ -51,6 +52,8 @@ flowchart LR
 | 보안 가드레일 | [`docs/04_security.md`](docs/04_security.md) |
 | 리플레이 평가와 지표 | [`docs/05_evaluation.md`](docs/05_evaluation.md) |
 | 인사 담당자 인터뷰에서 얻은 것 | [`docs/06_interview_insights.md`](docs/06_interview_insights.md) |
+| 백엔드 ↔ 프론트 출력 형식 (status.json) | [`docs/07_output_contract.md`](docs/07_output_contract.md) |
+| 각자 만든 것을 붙이는 지점 · 첫 결합 | [`docs/08_integration.md`](docs/08_integration.md) |
 | 이미 내린 결정과 이유 | [`docs/decisions/`](docs/decisions/) |
 | 폴더 · 파일 규칙 | [`conventions/directory_rules.md`](conventions/directory_rules.md) |
 | 증거 규칙 · 프롬프트 작성법 | [`conventions/agent_authoring.md`](conventions/agent_authoring.md) |
@@ -67,6 +70,7 @@ git config core.hooksPath .githooks         # 커밋 전 개인정보 · 데이�
 # 데이터팩 원본을 data/raw/ 에 넣는다 (data/README.md 참고, 커밋되지 않음)
 python scripts/build_ground_truth.py         # 정답 CSV → data/ground_truth/
 python -m eval.replay                        # (E5-01 구현 후) 리플레이 실행 · 채점
+python scripts/export_schemas.py             # 출력 계약을 바꿨을 때만: schemas/ 다시 만들기
 ```
 
 ## 데이터 주의 (public 레포)
@@ -77,8 +81,8 @@ python -m eval.replay                        # (E5-01 구현 후) 리플레이 �
 
 | 이름 | 맡은 에픽 |
 |---|---|
-| 박정현 | E1 데이터 · E2 증거 규칙 · E5 평가 |
-| 이종은 | E3 판정 엔진 · E4 LLM 매핑 |
+| 박정현 | 프론트: E7 리플레이 뷰어 · E1 데이터 · E2 증거 규칙 · E5 평가 |
+| 이종은 | 백엔드: E3 판정 엔진 · E4 LLM 매핑 |
 | 함께 | E0 레포 기반 · E6 제출물 |
 
 제출 마감: **2026-12-03 (목) 23:59**
