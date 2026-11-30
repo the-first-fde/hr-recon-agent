@@ -54,7 +54,9 @@ def test_options_follow_contract_order(case):
 def test_evidence_rows(case):
     on38 = next(i for i in case.items if i.item_id == "ON-38")
     rows = evidence_rows(on38)
-    assert [r["등급"][0] for r in rows] == ["A", "B"]
+    assert [r["등급"][0] for r in rows] == ["A", "A"]
+    on24 = next(i for i in case.items if i.item_id == "ON-24")   # 막힘 글(B) + 체크박스(H)
+    assert [r["등급"][0] for r in evidence_rows(on24)] == ["B", "H"]
 
 
 def test_bundle_loads_many_days(tmp_path):

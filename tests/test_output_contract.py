@@ -107,7 +107,7 @@ def test_history_tracks_mismatch_and_checkbox(sample):
 def test_completed_on_may_be_any_done_evidence_date(sample):
     # all_of 매치는 마지막 조건 시각이 증거 시각 → 가장 이른 done 이 아니어도 된다. done 증거 날짜가 아니면 거부
     item = _item(sample, "ON-38")
-    early = dict(item["evidence"][1], ts="2026-09-02T12:00:00+09:00", ref="chat:dm:0902-x")
+    early = dict(item["evidence"][1], ts="2026-09-02T12:00:00+09:00", ref="gmail:msg:0902-x")
     item["evidence"].insert(1, early)
     StatusFile.model_validate(sample)
     item["completed_on"] = "2026-09-04"

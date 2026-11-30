@@ -21,8 +21,8 @@
   with: [총무]           # 함께
   due: week1_fri         # docs/02_status_model.md 1절 표기
   condition: null        # career | laptop | null
-  tier: auto             # auto | partial | manual
-  hint: 보낸 메일(start) + 그 뒤 총무 회신(done, 메일 또는 챗 DM)
+  tier: partial          # auto | partial | manual
+  hint: 보낸 메일(start) + 그 뒤 총무 메일 회신(done). 챗 DM 은 읽지 않는다 (docs/04 S4)
   evidence:
     - role: start        # start | done | blocker
       channel: gmail
@@ -31,9 +31,10 @@
       title_contains: ["[4대보험]", "{start_md} 입사자", "취득 신고"]
     - role: done
       after: start       # start 증거보다 뒤의 이벤트만
-      any_of:
-        - {channel: gmail, kind: received, from: 총무, title_contains: ["[4대보험]", "{start_md} 입사자"]}
-        - {channel: chat, kind: dm, from: 총무, to: 인사, llm_signal: done}
+      channel: gmail
+      kind: received
+      from: 총무
+      title_contains: ["[4대보험]", "{start_md} 입사자"]
   ask_if_missing: null   # manual 항목의 확인 문구 템플릿 ID
   rule_status: tested    # todo | draft | tested
 ```

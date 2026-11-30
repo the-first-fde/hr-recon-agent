@@ -54,7 +54,7 @@
 
 - [ ] **E4-01** `prompts/map_message.v1.md` 확정 + `MappingResult` 검증 · 재시도
 - [ ] **E4-02** 매핑 대상 사전 필터 (채널 · 상대 · 기간 · 이름 포함) + `redact()`
-- [ ] **E4-03** 핵심 3건 통과 — 총무 DM 「신고 완료」→ ON-38 done, 「팀 업무 페이지가 열리지 않음」→ ON-24 blocker, 「PC 보안 초대 메일을 받지 못했습니다」→ ON-31 blocker
+- [ ] **E4-03** 핵심 3건 통과 — 총무 DM 「신고 완료」는 `should_map` 에서 걸러짐(S4, ON-38 자동 탐지 안 됨), 「팀 업무 페이지가 열리지 않음」→ ON-24 blocker, 「PC 보안 초대 메일을 받지 못했습니다」→ ON-31 blocker
 - [ ] **E4-04** distractors 오탐 0건
 
 ## E5 평가 (박정현 · 12-02)
