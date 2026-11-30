@@ -6,11 +6,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone
 
-from recon.collectors import Collector
-from recon.models import Event, MappingResult
-from recon.output import StatusFile
+from recon.collectors import Collector, template_version_on
+from recon.deadlines import applies, due_date
+from recon.evidence import evaluate_rule
+from recon.judge import judge_item
+from recon.models import Case, CheckState, Event, MappingResult
+from recon.output import SCHEMA_VERSION, CaseStatus, ItemStatus, StatusFile
+
+_EVENTS_SINCE = datetime.min.replace(tzinfo=timezone(timedelta(hours=9)))
 
 # mapper.map_message 와 같은 모양. 리플레이 · 테스트에서 가짜 매퍼로 바꿔 끼운다
 Mapper = Callable[[Event, list[str], list[str]], MappingResult | None]
@@ -27,4 +32,55 @@ def run(collector: Collector, rules: dict, as_of: datetime, *,
 
     파일을 쓰지 않는다. 쓰기는 부르는 쪽이 recon.output.write_json(status_path(day)) 로 한다.
     """
-    raise NotImplementedError("E3-06")
+    if mapper is not None:
+        raise NotImplementedError("mapper 연결은 E4-01 · E5-04 에서 구현")
+    if as_of.tzinfo is None or as_of.utcoffset() is None:
+        raise ValueError("as_of must be timezone-aware")
+    if "items" not in rules or "roles" not in rules:
+        raise ValueError("rules must contain items and roles")
+
+    prev_items = {(c.case_id, i.item_id): i
+                  for c in (prev.cases if prev else []) for i in c.items}
+    cases = []
+    for case in collector.cases(as_of):
+        events = _usable_events(collector.events(case, since=_EVENTS_SINCE, until=as_of), as_of)
+        checks = collector.checklist_state(case, as_of)
+        cases.append(_judge_case(case, rules, events, checks, as_of, prev_items))
+    return StatusFile(
+        schema_version=SCHEMA_VERSION, as_of=as_of, runner="pipeline",
+        rules_version=f"evidence_rules v{rules['version']} · template {rules['template']}",
+        cases=cases)
+
+
+def _judge_case(case: Case, rules: dict, events: list[Event],
+                checks: dict[str, CheckState], as_of: datetime,
+                prev_items: dict[tuple[str, str], ItemStatus]) -> CaseStatus:
+    """모든 규칙을 항목 ID 순으로 판정하고 계약의 요약을 붙인다."""
+    items = []
+    for rule in sorted(rules["items"], key=lambda r: r["id"]):
+        due = _item_due(rule, case)
+        applicable = due is not None
+        match = evaluate_rule(rule, rules["roles"], case, events, as_of) if applicable else None
+        items.append(judge_item(
+            rule, applies=applicable, due=due, match=match, check=checks.get(rule["id"]),
+            as_of=as_of, prev=prev_items.get((case.case_id, rule["id"]))))
+    return CaseStatus(
+        case_id=case.case_id, name=case.name, start_on=case.start_on,
+        template_version=template_version_on(case, as_of.date()),
+        summary=CaseStatus.summarize(items), items=items)
+
+
+def _item_due(rule: dict, case: Case) -> date | None:
+    """조건 불해당을 먼저 제외하고 소급 기한 또는 주말 보정 기한을 쓴다."""
+    if not applies(rule["condition"], case):
+        return None
+    retro_due = rule.get("retro_due")
+    if retro_due is not None:
+        return date.fromisoformat(retro_due) if isinstance(retro_due, str) else retro_due
+    return due_date(rule["due"], case)
+
+
+def _usable_events(events: list[Event], as_of: datetime) -> list[Event]:
+    """수집기 구현과 관계없이 미래 이벤트와 개인 메시지를 이중 차단한다."""
+    return [event for event in events
+            if not (event.channel == "chat" and event.kind == "dm") and event.ts <= as_of]
