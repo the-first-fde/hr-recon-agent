@@ -72,6 +72,10 @@ def test_distractors(events):
 
 
 def test_unobservable_rows_are_the_known_gaps():
-    gaps = {i for u in jsonl("unobservable.jsonl") for i in u["items"]}
+    rows = jsonl("unobservable.jsonl")
+    gaps = {i for u in rows if "S4" not in u["reason"] for i in u["items"]}
     # 흔적이 안 남는 줄은 사람 확인 항목 · 첫날 누락(ON-24) 뿐이어야 한다
     assert gaps <= {"ON-15", "ON-24", "ON-40", "ON-41", "ON-42"}
+    # 개인 메시지(S4)는 따로 적는다. 그 항목은 다른 업무 채널 흔적이나 체크박스로 확인한다
+    dms = [u for u in rows if "S4" in u["reason"]]
+    assert dms and all(u["channel"] == "chat" for u in dms)

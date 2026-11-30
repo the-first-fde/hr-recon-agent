@@ -27,8 +27,8 @@ def test_owner_counts_match_template(items):
 
 
 def test_tier_counts_match_evidence_map(items):
-    # docs/03_evidence_map.md: 자동 38 · 일부 7 · 사람 확인 11
-    assert Counter(i["tier"] for i in items) == {"auto": 38, "partial": 7, "manual": 11}
+    # docs/03_evidence_map.md: 자동 37 · 일부 8 · 사람 확인 11 (ON-38 은 DM 제외로 일부, docs/04 S4)
+    assert Counter(i["tier"] for i in items) == {"auto": 37, "partial": 8, "manual": 11}
 
 
 def test_due_expressions_are_known(items):
@@ -76,3 +76,17 @@ def test_check_rules_rejects_unknown_condition_key():
     assert cr.match({"channel": "gmail", "title_contains": ["x"]}, event, ctx)
     with pytest.raises(ValueError, match="정의되지 않은 조건 키"):
         cr.match({"channel": "gmail", "titel_contains": ["x"]}, event, ctx)
+
+
+def test_no_rule_reads_direct_messages(items):
+    # docs/04 S4 (#10): 챗 개인 메시지는 어떤 규칙도 읽지 않는다
+    def kinds(node):
+        if isinstance(node, dict):
+            if node.get("kind"):
+                yield node["kind"]
+            for value in node.values():
+                yield from kinds(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from kinds(value)
+    assert [i["id"] for i in items if "dm" in set(kinds(i.get("evidence", [])))] == []

@@ -19,6 +19,11 @@ class Collector(Protocol):
     def checklist_state(self, case: Case, as_of: datetime) -> dict[str, CheckState]: ...
 
 
+def is_collectable(event: Event) -> bool:
+    """수집 단계 사전 필터 (docs/04 S4): 챗 개인 메시지는 조회하지 않는다. McpCollector 도 같은 함수를 쓴다."""
+    return not (event.channel == "chat" and event.kind == "dm")
+
+
 class MockCollector:
     """data/mock/*.jsonl 을 읽는다. 리플레이 · 데모용 (E1 · E5).
 
@@ -26,13 +31,16 @@ class MockCollector:
     - 이벤트에는 케이스 표시(case_hint)가 없다. 어느 입사자 일인지는 엔진이 이름 · 문맥으로 찾는다
     - checklist.jsonl 은 케이스 구분이 없다 (리플레이는 채다온 한 명). 케이스가 둘 이상이면 이 부분을 바꾼다
     - labels.jsonl · unobservable.jsonl 은 정답 · 한계 기록이라 읽지 않는다
+    - 챗 개인 메시지(DM)는 읽지 않는다 (docs/04 S4). 업무용 채널만 돌려준다: 메일 · 캘린더 · 노션 · 폼 ·
+      드라이브 · 챗 스페이스(글 · 답장 · 멤버). 입력 파일에 DM 이 섞여 있어도 여기서 버린다.
+      blocked_dm.jsonl 은 차단 검증용 fixture 라 읽지 않는다
     """
 
     def __init__(self, mock_dir: Path = Path("data/mock")) -> None:
         self.mock_dir = mock_dir
         self._cases = [Case.model_validate(c) for c in self._json("cases.json")]
-        self._events = sorted((Event.model_validate(e) for name in ("events.jsonl", "distractors.jsonl")
-                               for e in self._jsonl(name)), key=lambda e: e.ts)
+        loaded = (Event.model_validate(e) for name in ("events.jsonl", "distractors.jsonl") for e in self._jsonl(name))
+        self._events = sorted((e for e in loaded if is_collectable(e)), key=lambda e: e.ts)
         self._checks = sorted(self._jsonl("checklist.jsonl"), key=lambda c: c["ts"])
         if len(self._cases) > 1:
             raise NotImplementedError("checklist.jsonl 에 케이스 구분이 없다: 케이스 2명 이상은 아직 지원하지 않음")

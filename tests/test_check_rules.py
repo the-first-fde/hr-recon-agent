@@ -34,12 +34,13 @@ def test_auto_items_match_truth(results):
     assert diffs == {}
 
 
-def test_only_known_gap_differs(results):
+def test_only_known_gaps_differ(results):
     # ON-15 는 흔적이 없어 체크일(09-03)로만 완료를 안다. 실제 설치일(08-27)과 다른 게 정상
+    # ON-38 은 총무 회신이 개인 메시지(09-03)라 읽지 않는다(docs/04 S4) → 체크일(09-14)로만 안다
     diffs = {k for k, r in results.items() if r["got"] != r["expect"]}
-    assert diffs == {"ON-15"}
+    assert diffs == {"ON-15", "ON-38"}
 
 
-def test_distractor_is_left_for_llm_to_reject(results):
-    # 9/30 퇴사자 건의 「신고 완료했습니다」는 ON-38 후보로 잡히지만 받아들이면 안 된다
-    assert "dis#05" in results["ON-38"]["rejected"]
+def test_dm_distractor_never_becomes_candidate(results):
+    # 9/30 퇴사자 건의 「신고 완료했습니다」는 개인 메시지라 후보에도 오르지 않는다 (docs/04 S4)
+    assert "dis#05" not in results["ON-38"]["rejected"]
