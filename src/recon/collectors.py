@@ -10,6 +10,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Protocol
 
+from recon.clock import kst_date
 from recon.models import Case, CheckState, Event
 
 
@@ -41,7 +42,8 @@ class MockCollector:
         self._cases = [Case.model_validate(c) for c in self._json("cases.json")]
         loaded = (Event.model_validate(e) for name in ("events.jsonl", "distractors.jsonl") for e in self._jsonl(name))
         self._events = sorted((e for e in loaded if is_collectable(e)), key=lambda e: e.ts)
-        self._checks = sorted(self._jsonl("checklist.jsonl"), key=lambda c: c["ts"])
+        # 문자열이 아니라 시각으로 정렬한다 (시간대 표기가 섞여도 순서가 맞게)
+        self._checks = sorted(self._jsonl("checklist.jsonl"), key=lambda c: datetime.fromisoformat(c["ts"]))
         if len(self._cases) > 1:
             raise NotImplementedError("checklist.jsonl 에 케이스 구분이 없다: 케이스 2명 이상은 아직 지원하지 않음")
 
@@ -56,8 +58,10 @@ class MockCollector:
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
     def cases(self, as_of: datetime) -> list[Case]:
-        """합격 확정일이 지난 케이스 (docs/01 2절 ①). 수습 종료 뒤 제외는 리플레이 범위 밖이라 아직 하지 않는다."""
-        return [c for c in self._cases if c.confirmed_on <= as_of.date()]
+        """합격 확정일이 지난 케이스 (docs/01 2절 ①). 수습 종료 뒤 제외는 리플레이 범위 밖이라 아직 하지 않는다.
+
+        날짜 비교는 KST 날짜로 한다: UTC 로 들어온 as_of 도 확정 당일을 하루 늦게 잡지 않는다 (#62)."""
+        return [c for c in self._cases if c.confirmed_on <= kst_date(as_of)]
 
     def events(self, case: Case, since: datetime, until: datetime) -> list[Event]:
         """since < ts <= until 인 모든 이벤트 (distractors 포함). 케이스로 거르지 않는다."""
@@ -71,7 +75,7 @@ class MockCollector:
             if ts > as_of:
                 break
             state[c["item_id"]] = CheckState(item_id=c["item_id"], checked=c["checked"],
-                                             checked_on=ts.date() if c["checked"] else None)
+                                             checked_on=kst_date(ts) if c["checked"] else None)
         return state
 
 

@@ -62,6 +62,7 @@
 ## E5 평가 (박정현 · 12-02)
 
 - [x] **E5-01** `eval/replay.py` — 08-10 ~ 11-23 매일 18:00 실행, 날짜별 `status.json` · `manifest.json` · `bundle.json`. `MockCollector` 구현. 판정기별 폴더 `out/replay/<runner>/`, 엔진이 기본이고 기준선(`eval/baseline.py`, 체크박스만 믿음)은 `--runner baseline` 으로 명시
+- [x] **E5-05** 판정 날짜 KST 통일 (#62 리뷰) — `recon.clock.kst_date()` 하나로: `MockCollector.cases` · 체크리스트 날짜와 정렬, 기준선, 뷰어, 계약 검증(`ItemStatus` · `FreshnessFile`). `pipeline` · `judge` 쪽은 #60 에서 같은 기준
 - [ ] **E5-04** 엔진 · 매퍼로 리플레이 (이슈 #31) — `pipeline.run`(E3-06) · 매퍼(E4-01)가 붙으면 `python -m eval.replay` 로 전체 기간을 다시 돌리고 뷰어 · 채점 확인
 - [ ] **E5-02** `eval/score.py` — 지표 M1~M5 (docs/05_evaluation.md 3절) → `out/score.md`
 - [ ] **E5-03** 데모 장면 — 시연 영상 콘티(v3.2 전사 보안 수칙 메일 → 고칠 곳 5 · 소급 1 → 사람이 수정 → 반영 확인). 기존 09-03 ON-38 장면은 DM 제외(S4)로 쓰지 않는다

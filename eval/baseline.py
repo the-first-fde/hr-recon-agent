@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from datetime import datetime, time
 
+from recon.clock import KST, kst_date
 from recon.collectors import Collector, template_version_on
 from recon.output import (SCHEMA_VERSION, CaseStatus, Checkbox, EvidenceOut, HistoryOut, ItemStatus,
                           StatusFile)
@@ -33,11 +34,11 @@ def _item(rule: dict, check, prev: ItemStatus | None, day) -> ItemStatus:
     if checked:
         evidence.append(EvidenceOut(
             grade="H", role="done", channel="checklist", kind="checked", ref=f"checklist:{rule['id']}",
-            ts=datetime.combine(check.checked_on, time(0, 0), tzinfo=day.tzinfo), title=None, quote=None,
+            ts=datetime.combine(check.checked_on, time(0, 0), tzinfo=KST), title=None, quote=None,
             actor=None, confidence=None, source="data/mock/checklist.jsonl"))
     history = list(prev.history) if prev else []
     if not history or (history[-1].status, history[-1].mismatch, history[-1].checked) != (status, [], checked):
-        history.append(HistoryOut(date=day.date(), status=status, mismatch=[], checked=checked))
+        history.append(HistoryOut(date=kst_date(day), status=status, mismatch=[], checked=checked))
     return ItemStatus(
         item_id=rule["id"], title=rule["title"], phase=rule["phase"], owner=rule["owner"],
         together=rule.get("with") or [], tier=rule["tier"], applies=True, due=None, status=status,
@@ -55,7 +56,7 @@ def run(collector: Collector, rules: dict, as_of: datetime, *, prev: StatusFile 
         items = [_item(r, checks.get(r["id"]), prev_items.get((case.case_id, r["id"])), as_of)
                  for r in rules["items"]]
         cases.append(CaseStatus(case_id=case.case_id, name=case.name, start_on=case.start_on,
-                                template_version=template_version_on(case, as_of.date()),
+                                template_version=template_version_on(case, kst_date(as_of)),
                                 summary=CaseStatus.summarize(items), items=items))
     return StatusFile(schema_version=SCHEMA_VERSION, as_of=as_of, runner="baseline",
                       rules_version=rules_version(rules), cases=cases)
