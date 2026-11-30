@@ -18,7 +18,8 @@ from recon.output import (OUT_MISMATCHES, OUT_STATUSES, Bundle, CaseStatus, Item
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_PATH = ROOT / "docs" / "samples" / "status.sample.json"
-BUNDLE_PATH = ROOT / "out" / "replay" / "bundle.json"
+REPLAY_ROOT = ROOT / "out" / "replay"     # 판정기별 폴더: out/replay/<runner>/ (07 2절)
+RUNNER_ORDER = ("pipeline", "baseline")
 SCORE_PATH = ROOT / "out" / "score.json"
 # 뷰어가 읽어도 되는 폴더. 이 밖의 경로는 --file 로 줘도 열지 않는다 (경로 조작 방지, SonarQube S8707)
 ALLOWED_DIRS: tuple[Path, ...] = (ROOT / "out", ROOT / "docs" / "samples")
@@ -81,14 +82,12 @@ def safe_input_path(path: str | Path, allowed: tuple[Path, ...] = ALLOWED_DIRS) 
 def available_files() -> list[Path]:
     """뷰어가 열 수 있는 파일 목록. 사용자는 이 목록에서 고르기만 한다 (경로를 직접 입력하지 않음).
 
-    순서: out/replay/bundle.json → out/replay/<날짜>/status.json (최근 날짜부터) → docs/samples/*.json
+    순서: 판정기별 bundle.json (엔진 → 기준선) → 판정기별 날짜 status.json (최근부터) → docs/samples/*.json
     """
-    files: list[Path] = []
-    if BUNDLE_PATH.exists():
-        files.append(BUNDLE_PATH)
-    replay = BUNDLE_PATH.parent
-    if replay.is_dir():
-        files += sorted(replay.glob("*/status.json"), reverse=True)
+    runs = [REPLAY_ROOT / r for r in RUNNER_ORDER if (REPLAY_ROOT / r).is_dir()]
+    files: list[Path] = [r / "bundle.json" for r in runs if (r / "bundle.json").exists()]
+    for r in runs:
+        files += sorted(r.glob("*/status.json"), reverse=True)
     files += sorted(SAMPLE_PATH.parent.glob("*.json"))
     return files
 
@@ -98,12 +97,11 @@ def _read(path: Path) -> dict:
 
 
 def load(path: str | Path | None = None, allowed: tuple[Path, ...] = ALLOWED_DIRS) -> Source:
-    """path 를 주면 그 파일(허용 폴더 안만), 없으면 out/replay/bundle.json, 그것도 없으면 샘플.
+    """path 를 주면 그 파일(허용 폴더 안만), 없으면 available_files() 의 첫 파일(엔진 → 기준선 → 샘플).
 
     bundle.json(날짜 여러 개)과 status.json(하루) 둘 다 받는다. 형식은 계약 모델로 검증한다.
     """
-    path = safe_input_path(path if path is not None else (BUNDLE_PATH if BUNDLE_PATH.exists() else SAMPLE_PATH),
-                           allowed)
+    path = safe_input_path(path if path is not None else available_files()[0], allowed)
     data = _read(path)
     if "manifest" in data:
         bundle = Bundle.model_validate(data)

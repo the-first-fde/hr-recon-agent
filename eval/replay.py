@@ -1,14 +1,18 @@
 """리플레이 실행기. 설계: docs/05_evaluation.md · 출력 계약: docs/07_output_contract.md. 백로그: E5-01 (박정현).
 
-python -m eval.replay                                      # 08-10 ~ 11-23, 매일 18:00, 판정기 자동 선택
-python -m eval.replay --from 2026-09-01 --to 2026-09-14    # 기간 줄여서
-python -m eval.replay --runner baseline                    # 체크박스만 믿는 기준선으로 (eval/baseline.py)
+python -m eval.replay                          # 엔진(recon.pipeline.run)으로 08-10 ~ 11-23 → out/replay/pipeline/
+python -m eval.replay --runner baseline        # 체크박스만 믿는 기준선 → out/replay/baseline/
+python -m eval.replay --from 2026-09-01 --to 2026-09-14   # 부분 기간: 개발 · 디버깅 전용 (아래)
 
-→ out/replay/{YYYY-MM-DD}/status.json · out/replay/manifest.json · out/replay/bundle.json
+→ <out>/<YYYY-MM-DD>/status.json · <out>/manifest.json · <out>/bundle.json
 
-하루마다: 전날 결과(prev) → 판정기(collector, rules, as_of, prev=…) → status.json.
-판정기는 recon.pipeline.run (E3-06, 이종은) 이 기본이고, 아직 구현 전이면 eval.baseline.run 으로 대신한다.
+하루마다: 전날 결과(prev) → 판정기(collector, rules, as_of, prev=…, mapper=…) → status.json.
 리플레이는 판정하지 않는다. 부르고 · 이어 붙이고 · 쓰기만 한다.
+
+- 판정기는 명시적으로 고른다. 기본은 엔진이고, 엔진이 아직 없으면(E3-06) 조용히 기준선으로 바꾸지 않고 멈춘다.
+- 판정기마다 출력 폴더가 다르다. 엔진 결과와 기준선 결과가 서로 덮어쓰지 않는다. manifest 에 runner · mapper 를 남긴다.
+- 부분 기간 리플레이는 첫날을 prev=None 으로 시작하므로 history · days_wrong 이 전체 실행과 다르다.
+  **채점 · 제출 수치는 전체 기간(08-10 ~ 11-23) 실행 결과만 쓴다** (docs/05 4절).
 """
 from __future__ import annotations
 
@@ -23,43 +27,37 @@ import yaml
 from eval import baseline
 from recon import pipeline
 from recon.collectors import Collector, MockCollector
-from recon.output import SCHEMA_VERSION, Bundle, Manifest, ManifestCase, StatusFile, status_path, write_json
+from recon.output import (SCHEMA_VERSION, Bundle, Manifest, ManifestCase, StatusFile, replay_dir, status_path,
+                          write_json)
 
 KST = timezone(timedelta(hours=9))
 ROOT = Path(__file__).resolve().parents[1]
 RULES_PATH = ROOT / "rules" / "evidence_rules.yaml"
 DEFAULT_FROM, DEFAULT_TO, DEFAULT_AT = date(2026, 8, 10), date(2026, 11, 23), "18:00"
+UNIMPLEMENTED = "E3-06"   # recon.pipeline.run 이 구현 전에 내는 NotImplementedError 메시지
 
 Runner = Callable[..., StatusFile]
+RUNNERS: dict[str, Runner] = {"pipeline": pipeline.run, "baseline": baseline.run}
 
 
 def days(start: date, end: date) -> list[date]:
     return [start + timedelta(days=n) for n in range((end - start).days + 1)]
 
 
-def pick_runner(name: str, collector: Collector, rules: dict, as_of: datetime) -> tuple[str, Runner]:
-    """auto: pipeline.run 을 한 번 불러 보고, 구현 전(NotImplementedError)이면 기준선으로."""
-    if name == "baseline":
-        return "baseline", baseline.run
-    if name == "pipeline":
-        return "pipeline", pipeline.run
-    try:
-        pipeline.run(collector, rules, as_of)
-        return "pipeline", pipeline.run
-    except NotImplementedError:
-        return "baseline", baseline.run
+def is_full_range(start: date, end: date) -> bool:
+    return (start, end) == (DEFAULT_FROM, DEFAULT_TO)
 
 
 def replay(collector: Collector, rules: dict, start: date, end: date, *, at: str = DEFAULT_AT,
-           runner: Runner, out_dir: Path = ROOT / "out") -> Bundle:
-    """start ~ end 를 하루씩 돌려 날짜별 status.json 과 manifest · bundle 을 쓴다."""
+           runner: Runner, runner_name: str, run_dir: Path, mapper=None, mapper_name: str | None = None) -> Bundle:
+    """start ~ end 를 하루씩 돌려 run_dir 아래에 날짜별 status.json 과 manifest · bundle 을 쓴다."""
     hh, mm = map(int, at.split(":"))
     results: dict[date, StatusFile] = {}
     prev: StatusFile | None = None
     for day in days(start, end):
         as_of = datetime.combine(day, time(hh, mm), tzinfo=KST)
-        status = runner(collector, rules, as_of, prev=prev)
-        write_json(status, status_path(day, out_dir))
+        status = runner(collector, rules, as_of, prev=prev, mapper=mapper)
+        write_json(status, status_path(day, run_dir))
         results[day] = status
         prev = status
 
@@ -70,19 +68,21 @@ def replay(collector: Collector, rules: dict, start: date, end: date, *, at: str
     manifest = Manifest(
         schema_version=SCHEMA_VERSION, generated_at=datetime.now(KST), from_=start, to=end, at=at,
         cases=[ManifestCase(case_id=k, name=v) for k, v in seen.items()], dates=list(results),
-        rules_version=baseline.rules_version(rules))
+        runner=runner_name, mapper=mapper_name, rules_version=baseline.rules_version(rules))
     bundle = Bundle(manifest=manifest, days=results)
-    write_json(manifest, out_dir / "replay" / "manifest.json")
-    write_json(bundle, out_dir / "replay" / "bundle.json")
+    write_json(manifest, run_dir / "manifest.json")
+    write_json(bundle, run_dir / "bundle.json")
     return bundle
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="채다온 리플레이 → out/replay/")
+    ap = argparse.ArgumentParser(description="채다온 리플레이 → out/replay/<runner>/")
+    ap.add_argument("--runner", choices=sorted(RUNNERS), default="pipeline",
+                    help="pipeline = recon.pipeline.run (기본) · baseline = 체크박스만 믿는 기준선")
     ap.add_argument("--from", dest="start", type=date.fromisoformat, default=DEFAULT_FROM)
     ap.add_argument("--to", dest="end", type=date.fromisoformat, default=DEFAULT_TO)
     ap.add_argument("--at", default=DEFAULT_AT, help="매일 실행 시각 HH:MM (KST)")
-    ap.add_argument("--runner", choices=["auto", "pipeline", "baseline"], default="auto")
+    ap.add_argument("--out", type=Path, help="출력 폴더 (기본 out/replay/<runner>)")
     args = ap.parse_args(argv)
 
     mock = ROOT / "data" / "mock"
@@ -95,16 +95,22 @@ def main(argv: list[str] | None = None) -> int:
 
     collector = MockCollector(mock)
     rules = yaml.safe_load(RULES_PATH.read_text(encoding="utf-8"))
-    first = datetime.combine(args.start, time(*map(int, args.at.split(":"))), tzinfo=KST)
-    name, runner = pick_runner(args.runner, collector, rules, first)
-    if name == "baseline":
-        print("판정기: 기준선 (체크박스만 믿음) — pipeline.run 구현 전이거나 --runner baseline")
-    else:
-        print("판정기: recon.pipeline.run")
+    run_dir = args.out or replay_dir(args.runner, ROOT / "out")
+    if not is_full_range(args.start, args.end):
+        print(f"주의: 부분 기간 {args.start} ~ {args.end} — 개발 · 디버깅용. 채점 · 제출은 전체 기간 결과만 쓴다")
 
-    bundle = replay(collector, rules, args.start, args.end, at=args.at, runner=runner)
+    try:
+        bundle = replay(collector, rules, args.start, args.end, at=args.at, runner=RUNNERS[args.runner],
+                        runner_name=args.runner, run_dir=run_dir)
+    except NotImplementedError as e:
+        if args.runner == "pipeline" and str(e) == UNIMPLEMENTED:
+            print("recon.pipeline.run 이 아직 구현 전입니다 (E3-06). 기준선으로 보려면: --runner baseline",
+                  file=sys.stderr)
+            return 2
+        raise   # 엔진 안쪽의 다른 미구현은 숨기지 않는다
+
     last = bundle.days[max(bundle.days)]
-    print(f"{len(bundle.days)}일 → out/replay/ (날짜별 status.json · manifest.json · bundle.json)")
+    print(f"판정기: {args.runner} · {len(bundle.days)}일 → {run_dir}")
     for c in last.cases:
         counts = " · ".join(f"{k} {v}" for k, v in c.summary.status.items() if v)
         print(f"  {c.name} {max(bundle.days)}: {counts}")

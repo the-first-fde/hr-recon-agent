@@ -18,16 +18,17 @@
 ```
 out/                                ← 커밋하지 않음 (public 레포)
 ├─ replay/
-│  ├─ manifest.json                 실행 정보: 날짜 목록 · 케이스 목록
-│  ├─ 2026-08-10/status.json        그날 18:00 기준 상태
-│  ├─ 2026-08-11/status.json
-│  ├─ …
-│  ├─ 2026-11-23/status.json
-│  └─ bundle.json                   manifest + 전 날짜 status 를 한 파일로 (HTML 뷰어용)
+│  ├─ pipeline/                     판정기별 폴더 (runner). 엔진 결과
+│  │  ├─ manifest.json              실행 정보: 날짜 · 케이스 목록 · runner · mapper
+│  │  ├─ 2026-08-10/status.json     그날 18:00 기준 상태
+│  │  ├─ …
+│  │  ├─ 2026-11-23/status.json
+│  │  └─ bundle.json                manifest + 전 날짜 status 를 한 파일로
+│  └─ baseline/                     체크박스만 믿는 기준선. 구조는 같다
 └─ score.json                       채점 M1~M5 (E5-02)
 ```
 
-- 날짜 폴더는 08-10 ~ 11-23, **106개**. 하루 = 파일 하나.
+- 날짜 폴더는 08-10 ~ 11-23, **106개**. 하루 = 파일 하나. 판정기마다 폴더가 달라 엔진 결과와 기준선이 서로 덮어쓰지 않는다.
 - `bundle.json` 이 있는 이유: 브라우저에서 `file://` 로 연 HTML은 여러 파일을 `fetch` 하지 못한다. Streamlit이면 날짜별 파일을 읽어도 된다.
 
 ## 3. status.json

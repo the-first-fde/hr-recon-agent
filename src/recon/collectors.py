@@ -41,9 +41,10 @@ class MockCollector:
         return json.loads((self.mock_dir / name).read_text(encoding="utf-8"))
 
     def _jsonl(self, name: str) -> list[dict]:
+        """필수 입력이 없으면 멈춘다 (#6 리뷰: 생성 실패와 「이벤트 없음」을 구분). 빈 파일은 「없음」으로 본다."""
         path = self.mock_dir / name
         if not path.exists():
-            return []
+            raise FileNotFoundError(f"{path} 가 없습니다 → python scripts/build_mock_events.py")
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
     def cases(self, as_of: datetime) -> list[Case]:

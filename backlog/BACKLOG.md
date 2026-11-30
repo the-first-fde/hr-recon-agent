@@ -59,8 +59,8 @@
 
 ## E5 평가 (박정현 · 12-02)
 
-- [x] **E5-01** `eval/replay.py` — 08-10 ~ 11-23 매일 18:00 실행, 날짜별 `status.json` · `manifest.json` · `bundle.json`. `MockCollector` 구현. `pipeline.run` 전에는 기준선(`eval/baseline.py`, 체크박스만 믿음)으로 대신
-- [ ] **E5-04** `pipeline.run`(E3-06) 이 나오면 `--runner auto` 가 자동으로 엔진을 쓴다 — 엔진 결과로 리플레이 다시 돌리고 뷰어 확인
+- [x] **E5-01** `eval/replay.py` — 08-10 ~ 11-23 매일 18:00 실행, 날짜별 `status.json` · `manifest.json` · `bundle.json`. `MockCollector` 구현. 판정기별 폴더 `out/replay/<runner>/`, 엔진이 기본이고 기준선(`eval/baseline.py`, 체크박스만 믿음)은 `--runner baseline` 으로 명시
+- [ ] **E5-04** 엔진 · 매퍼로 리플레이 (이슈 #31) — `pipeline.run`(E3-06) · 매퍼(E4-01)가 붙으면 `python -m eval.replay` 로 전체 기간을 다시 돌리고 뷰어 · 채점 확인
 - [ ] **E5-02** `eval/score.py` — 지표 M1~M5 (docs/05_evaluation.md 3절) → `out/score.md`
 - [ ] **E5-03** 데모용 장면 3개 뽑기 — 현황 표가 채워지는 날, 09-03 ON-38 체크 제안, 최종 채점 표
 

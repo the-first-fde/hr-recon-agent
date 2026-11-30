@@ -7,7 +7,9 @@ README 의 「체크리스트 알림」 열과 같은 시각이라, 엔진이 �
 
 일부러 하지 않는 것 (엔진 E3 의 몫이라 여기서 흉내 내지 않는다):
 - 기한 계산(due = null) · 조건 항목(applies = true) · 늦게 완료 · 지연 · 진행 중
-- 증거 수집 · 불일치(mismatch = []) · days_wrong(0) · 제안(suggestion = null)
+- 증거 수집 · 불일치(mismatch = []) · days_wrong(0) · 제안(suggestions = [])
+- 양식 판별 활성 항목: 지금은 모든 날 56개 전부. 판별 항목 목록은 E3-08(시점별 업무 규칙, 이종은)의
+  공통 함수가 생기면 pipeline 과 함께 쓴다 (#6 리뷰)
 """
 from __future__ import annotations
 
@@ -17,7 +19,7 @@ from recon.collectors import Collector, template_version_on
 from recon.output import (SCHEMA_VERSION, CaseStatus, Checkbox, EvidenceOut, HistoryOut, ItemStatus,
                           StatusFile)
 
-LABEL = "baseline: 체크박스만"
+LABEL = "기준선 (체크박스만 믿음)"
 
 
 def rules_version(rules: dict) -> str:
@@ -34,14 +36,14 @@ def _item(rule: dict, check, prev: ItemStatus | None, day) -> ItemStatus:
             ts=datetime.combine(check.checked_on, time(0, 0), tzinfo=day.tzinfo), title=None, quote=None,
             actor=None, confidence=None, source="data/mock/checklist.jsonl"))
     history = list(prev.history) if prev else []
-    if not history or history[-1].status != status:
-        history.append(HistoryOut(date=day.date(), status=status))
+    if not history or (history[-1].status, history[-1].mismatch, history[-1].checked) != (status, [], checked):
+        history.append(HistoryOut(date=day.date(), status=status, mismatch=[], checked=checked))
     return ItemStatus(
         item_id=rule["id"], title=rule["title"], phase=rule["phase"], owner=rule["owner"],
         together=rule.get("with") or [], tier=rule["tier"], applies=True, due=None, status=status,
         completed_on=check.checked_on if checked else None,
         checkbox=Checkbox(checked=checked, checked_on=check.checked_on if checked else None),
-        mismatch=[], days_wrong=0, evidence=evidence, history=history, suggestion=None)
+        mismatch=[], days_wrong=0, evidence=evidence, history=history, suggestions=[])
 
 
 def run(collector: Collector, rules: dict, as_of: datetime, *, prev: StatusFile | None = None,
@@ -55,5 +57,5 @@ def run(collector: Collector, rules: dict, as_of: datetime, *, prev: StatusFile 
         cases.append(CaseStatus(case_id=case.case_id, name=case.name, start_on=case.start_on,
                                 template_version=template_version_on(case, as_of.date()),
                                 summary=CaseStatus.summarize(items), items=items))
-    return StatusFile(schema_version=SCHEMA_VERSION, as_of=as_of,
-                      rules_version=f"{rules_version(rules)} · {LABEL}", cases=cases)
+    return StatusFile(schema_version=SCHEMA_VERSION, as_of=as_of, runner="baseline",
+                      rules_version=rules_version(rules), cases=cases)
