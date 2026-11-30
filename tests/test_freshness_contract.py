@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from recon.output import (ChangeProposal, ChangeSignal, FreshnessFile, freshness_path, normalize_text,
-                          read_freshness, status_path, write_json)
+from recon.output import (ChangeProposal, ChangeSignal, FreshnessFile, KnowledgeRef, freshness_path,
+                          make_proposal_id, normalize_text, read_freshness, status_path, write_json)
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = ROOT / "docs" / "samples" / "freshness"
@@ -30,6 +30,10 @@ def d18() -> dict:
 @pytest.fixture
 def d19() -> dict:
     return _load(DAYS[1])
+
+
+GUIDE = KnowledgeRef(doc_id="ai-security-guide", version="2026-11-18", effective_from=date(2026, 11, 18),
+                     effective_to=None)
 
 
 def _p(sample, anchor, doc="onboarding-checklist"):
@@ -130,12 +134,26 @@ def test_field_contains_matches_after_normalization():
     (lambda s: _p(s, "new-1")["check"].update(method="item_presence", keywords=[], item_id="ON-30",
                                               expect_present=True), "항목 ID 를 미리 쓰지 않는다"),
     (lambda s: _p(s, "new-1")["reflection"].update(new_item_id="ON-30"), "new_item_id 는 반영됨"),
-    (lambda s: _p(s, "new-1")["retro"][0].update(status="남음"), "소급 기한이 없으면"),
+    (lambda s: _p(s, "new-1")["retro"][0].update(status="남음", reason=None), "소급 기한이 없으면"),
+    (lambda s: _p(s, "new-1")["retro"][0].update(reason=None), "status=확인 필요 일 때만 reason"),   # 리뷰 2
+    (lambda s: _p(s, "ON-24")["reflection"].update(status="확인 필요"), "status=확인 필요 일 때만 reason"),
+    (lambda s: _p(s, "ON-24")["reflection"].update(reason="왜"), "status=확인 필요 일 때만 reason"),
+    (lambda s: _p(s, "ON-24").update(evidence_refs=["05#8-08-1", " "]), "빈 값"),            # 리뷰 4
+    (lambda s: _p(s, "new-1")["retro"][0].update(evidence_refs=[""]), "빈 값"),
+    (lambda s: _p(s, "ON-24").update(proposal_id="onboarding-checklist@2026-11-18/ON-24/modify"), "proposal_id 가"),
+    (lambda s: _p(s, "ON-24").update(proposal_id="onboarding-checklist@ai-security-guide@2026-11-18/ON-46/modify"),
+     "기존 항목 제안의 기준"),
+    (lambda s: _p(s, "ON-24").update(op="remove", proposed=None), "proposal_id 가"),
+    (lambda s: _p(s, "ON-24")["target"].update(doc_id="other"), "proposal_id 가"),
+    (lambda s: s["signals"][0].update(ts="2026-11-18T18:30:00+09:00"), "as_of 뒤의 신호"),         # 리뷰 5
+    (lambda s: _p(s, "ON-24")["reflection"].update(checked_on="2026-11-19"), "as_of 뒤에 원본"),
+    (lambda s: s["signals"][0].update(knowledge=None, judgement="확인 필요", reason="판 없음"),
+     "제안을 만들지 않는다"),                                                                   # 리뷰 3
     (lambda s: _p(s, "new-1")["retro"].append(copy.deepcopy(_p(s, "new-1")["retro"][0])), "retro 가 겹침"),
     (lambda s: _p(s, "new-1")["retro"][0].update(item_id="ON-30"), "new_item_id 와 같아야"),
     (lambda s: _p(s, "new-1").update(signal_id="05#9-99-9"), "signals 에 없음"),
     (lambda s: s["proposals"].reverse(), "proposal_id 순서"),
-    (lambda s: s["signals"][0].update(knowledge=None), "확인 필요"),
+    (lambda s: s["signals"][0].update(knowledge=None), "지식 판을 연결하지 못했으면"),
     (lambda s: s["signals"][0].update(channel="chat", kind="dm"), "개인 메시지"),     # docs/04 S4
     (lambda s: s["signals"][0]["knowledge"].update(effective_to="2026-11-01"), "effective_to"),
     (lambda s: s["summary"]["reflection"].update({"남음": 5}), "summary"),
@@ -162,30 +180,62 @@ def test_new_item_reflection_and_retro_ids_must_agree(d19):
 def test_not_reflected_needs_decision_of_same_proposal(d19):
     p = _p(d19, "new-1", doc="wiki-security")
     decision = {"proposal_id": p["proposal_id"], "decision": "반영하지 않음", "by": "경영관리 담당",
-                "at": "2026-11-20T10:00:00+09:00", "note": "전사 위키는 연말 개편 때 정리",
+                "at": "2026-11-19T10:00:00+09:00", "note": "전사 위키는 연말 개편 때 정리",
                 "ref": "data/mock/decisions.jsonl#1"}
     p["reflection"].update(status="반영하지 않음", decision=decision)
     _resum(d19)
     assert FreshnessFile.model_validate(d19).summary.reflection["반영하지 않음"] == 1
 
-    p["reflection"]["decision"] = dict(decision, proposal_id="onboarding-checklist@2026-11-18/ON-24/modify")
+    p["reflection"]["decision"] = dict(decision, at="2026-11-20T10:00:00+09:00")   # 리뷰 5: as_of 뒤의 결정
+    with pytest.raises(ValidationError, match="as_of 뒤의 결정"):
+        FreshnessFile.model_validate(d19)
+    p["reflection"]["decision"] = dict(decision, proposal_id=_p(d19, "ON-24")["proposal_id"])
     with pytest.raises(ValidationError, match="decision.proposal_id"):
         FreshnessFile.model_validate(d19)
 
 
-def test_unconfirmed_signal_and_proposal_with_reason(d18):
-    # 지식 판을 못 찾은 신호 · 원본이 기준과 다르게 바뀐 제안은 확인 필요 + 이유 (ADR-007 3 · ADR-006 4)
+def test_unresolved_signal_keeps_only_reason(d18):
+    # 리뷰 3: source · check 를 못 정하면 제안을 만들지 않고 신호에 확인 필요 + 이유만 남긴다
     d18["signals"][0].update(knowledge=None, judgement="확인 필요", reason="연결된 지식 판 없음")
-    _p(d18, "ON-47")["reflection"].update(status="확인 필요", observed="비고: 1회차에 승인 도구 안내")
+    d18["proposals"] = []
     _resum(d18)
     f = FreshnessFile.model_validate(d18)
-    assert f.summary.reflection["확인 필요"] == 1 and f.summary.judgement["확정"] == 6
+    assert f.signals[0].reason == "연결된 지식 판 없음" and f.summary.signals == 1
+
+
+def test_reflection_needs_reason_when_unsure(d18):
+    # 원본이 기준과 다르게 바뀌면 확인 필요 + 이유 (ADR-006 4 · ADR-007 3)
+    _p(d18, "ON-47")["reflection"].update(status="확인 필요", observed="비고: 1회차에 승인 도구 안내",
+                                          reason="비고가 바뀌었지만 제안 문장이 그대로 들어 있지 않음")
+    _resum(d18)
+    assert FreshnessFile.model_validate(d18).summary.reflection["확인 필요"] == 1
+
+
+def test_source_must_match_signal_knowledge(d18):
+    p = _p(d18, "ON-24")
+    other = dict(p["source"], version="2026-11-17", effective_from="2026-11-17")
+    p.update(source=other, proposal_id=make_proposal_id("onboarding-checklist", KnowledgeRef(**other), "ON-24", "modify"))
+    d18["proposals"].sort(key=lambda x: x["proposal_id"])
+    with pytest.raises(ValidationError, match="source 가 신호의 지식 판과 다름"):
+        FreshnessFile.model_validate(d18)
+
+
+def test_make_proposal_id_includes_source_doc():
+    # 리뷰 1: 근거 문서 id 까지 넣어 서로 다른 근거끼리 겹치지 않게
+    assert make_proposal_id("onboarding-checklist", GUIDE, "ON-24", "modify") == \
+        "onboarding-checklist@ai-security-guide@2026-11-18/ON-24/modify"
+    other = KnowledgeRef(doc_id="ga-procedure", version="2026-11-18", effective_from=date(2026, 11, 18),
+                         effective_to=None)
+    assert make_proposal_id("onboarding-checklist", other, "ON-24", "modify") != \
+        make_proposal_id("onboarding-checklist", GUIDE, "ON-24", "modify")
+    with pytest.raises(ValueError, match="anchor"):
+        make_proposal_id("onboarding-checklist", GUIDE, "첫날", "add")
 
 
 def test_remove_op(d18):
     p = _p(d18, "ON-47")
     p.update(op="remove", current="비고: 1회차에 …", proposed=None,
-             proposal_id="onboarding-checklist@2026-11-18/ON-47/remove")
+             proposal_id=make_proposal_id("onboarding-checklist", GUIDE, "ON-47", "remove"))
     p["check"] = {"method": "item_presence", "item_id": "ON-47", "expect_present": False, "keywords": [],
                   "fields": {}, "version": None, "text": None}
     d18["proposals"].sort(key=lambda x: x["proposal_id"])

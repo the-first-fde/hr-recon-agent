@@ -83,11 +83,13 @@
 
 | `doc_id` | 무엇 | 판 (`version` · `effective_from`) |
 |---|---|---|
-| `onboarding-checklist` | 02 온보딩 체크리스트 양식 (template) | `v3` 2026-07-01 (04 변경기록 「2026-07」, 날짜는 1일로 둔다) · `v3.1` 2026-09-03 · `v3.2` 2026-11-19 |
+| `onboarding-checklist` | 02 온보딩 체크리스트 양식 (template) | `v3` 2026-07-01 · `v3.1` 2026-09-03 · `v3.2` 2026-11-19. v3 의 07-01 은 04 변경기록의 월 단위 기록 「2026-07」을 날짜로 보정한 값이다 |
 | `ai-security-guide` | 00/05 AI 사용과 보안 가이드 · 전사 보안 수칙 공지 (policy) | `2026-11-18` 2026-11-18 |
 | `ga-procedure` | 총무 절차 변경 공지 (procedure, v3.1 사례) | `2026-08-27` 2026-08-27 |
 | `wiki-security` | 노션 전사 위키 「정보보안」 페이지 (00/03 노션 인사구조) | 판 없음. 시연에 넣을 때만 |
 
+유효 기간은 KMS 계약과 같이 **시작일 포함 · 종료일 제외** — `effective_from ≤ 날짜 < effective_to` (예: v3.1 은 2026-09-03 부터 2026-11-18 까지, 11-19 부터 v3.2).
+
 정책 · 절차 문서에 영향 항목(`item_ids`)을 미리 적지 않는다. 적으면 E8-03 이 찾아야 할 답(고칠 곳)을 지식 데이터에 넣는 셈이다.
 
-엔진 출력 형식은 07 9절 `freshness.json`. 변경 제안 ID 는 `{target doc_id}@{source version}/{기존 항목 item_id 또는 new-N}/{op}` (예: `onboarding-checklist@2026-11-18/ON-24/modify` · `onboarding-checklist@2026-11-18/new-1/add`).
+엔진 출력 형식은 07 9절 `freshness.json`. 변경 제안 ID 는 `make_proposal_id()` 로 만든 `{target doc_id}@{source doc_id}@{source version}/{item_id · new-N · part-N}/{op}` (예: `onboarding-checklist@ai-security-guide@2026-11-18/ON-24/modify` · `…/new-1/add`).

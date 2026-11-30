@@ -15,8 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from recon.output import (ChangeProposal, ChangeSignal, FreshnessFile, KnowledgeRef, Reflection, ReflectionCheck,
-                          RetroTarget, Target, freshness_path, write_json)  # noqa: E402
+from recon.output import (ChangeProposal, ChangeSignal, FreshnessFile, KnowledgeRef, Reflection,  # noqa: E402
+                          ReflectionCheck, RetroTarget, Target, freshness_path, make_proposal_id, write_json)
 
 KST = timezone(timedelta(hours=9))
 OUT = ROOT / "docs" / "samples" / "freshness"
@@ -36,7 +36,7 @@ def chk(method, **kw):
 
 def refl(status, day, version, observed, new_id=None):
     return Reflection(status=status, checked_on=day, observed_version=version, observed=observed,
-                      new_item_id=new_id, decision=None)
+                      new_item_id=new_id, reason=None, decision=None)
 
 
 def proposals(day: date, tpl_version: str) -> list[ChangeProposal]:
@@ -47,7 +47,7 @@ def proposals(day: date, tpl_version: str) -> list[ChangeProposal]:
         return Target(doc_id=doc, title=title, version=version, item_id=item_id, section=section, owner=owner)
 
     def p(anchor, op, target, current, proposed, check, refs, quote, reflection, retro=()):
-        return ChangeProposal(proposal_id=f"{target.doc_id}@{GUIDE.version}/{anchor}/{op}", signal_id=SIG,
+        return ChangeProposal(proposal_id=make_proposal_id(target.doc_id, GUIDE, anchor, op), signal_id=SIG,
                               source=GUIDE, target=target, op=op, current=current, proposed=proposed, check=check,
                               evidence_refs=[SIG, *refs], quote=quote, judgement="확정", reason=None,
                               retro=list(retro), reflection=reflection)
@@ -55,9 +55,9 @@ def proposals(day: date, tpl_version: str) -> list[ChangeProposal]:
     def retro(new_id):
         if done:   # 11-19: 채다온 체크리스트도 v3.2 로 바뀌어 새 항목이 생김. 기한은 담당자가 11-25 로 정함
             return [RetroTarget(case_id="E-15", name="채다온", item_id=new_id, due=date(2026, 11, 25), status="반영됨",
-                                evidence_refs=["cases:E-15#template_history", f"rules/evidence_rules.yaml#{new_id}"])]
+                                reason=None, evidence_refs=["cases:E-15#template_history", f"rules/evidence_rules.yaml#{new_id}"])]
         return [RetroTarget(case_id="E-15", name="채다온", item_id=None, due=None, status="확인 필요",
-                            evidence_refs=["cases:E-15#start_on", "cases:E-15#template_history"])]
+                            reason="새 항목이라 소급 기한 규칙이 없음 — 담당자가 기한을 정해야 함", evidence_refs=["cases:E-15#start_on", "cases:E-15#template_history"])]
 
     def tpl(observed_before, observed_after, new_id=None):
         return refl("반영됨", day, "v3.2", observed_after, new_id) if done \

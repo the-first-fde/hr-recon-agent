@@ -259,6 +259,7 @@ RETRO_STATUSES: tuple[str, ...] = RetroStatus.__args__  # type: ignore[attr-defi
 CHECK_METHODS: tuple[str, ...] = CheckMethod.__args__  # type: ignore[attr-defined]
 PROPOSAL_ID = r"^[A-Za-z0-9][A-Za-z0-9._@/-]*$"
 ITEM_ID = r"^ON-\d{2}$"
+ANCHOR = re.compile(r"^(ON-\d{2}|new-\d+|part-\d+)$")
 VERSION_TAG = re.compile(r"\(\s*v\d+(?:\.\d+)*\s*\)")
 
 
@@ -272,10 +273,32 @@ def normalize_text(s: str) -> str:
     return s.rstrip(".").strip()
 
 
+def make_proposal_id(target_doc_id: str, source: "KnowledgeRef", anchor: str, op: str) -> str:
+    """변경 제안 ID 공통 규칙 (07 9절). 엔진 · 출력 · 채점이 이 함수 하나로 만든다.
+
+    {target doc_id}@{source doc_id}@{source version}/{anchor}/{op}
+    anchor: 기존 항목이면 item_id(ON-xx), 새로 넣는 것이면 new-N, 항목이 아닌 문단을 고치면 part-N.
+    KMS 는 (id, version) 으로 판을 가리키므로 근거 문서 id 까지 넣어 서로 다른 근거끼리 겹치지 않게 한다."""
+    if not ANCHOR.fullmatch(anchor):
+        raise ValueError(f"anchor 는 ON-xx · new-N · part-N: {anchor}")
+    return f"{target_doc_id}@{source.doc_id}@{source.version}/{anchor}/{op}"
+
+
 def _need_reason(judgement: str, reason: str | None, where: str) -> None:
     # ADR-007 3: 정보가 모자라 확정하지 못하면 「확인 필요」 + 이유. 확정이면 이유를 두지 않는다
-    if (judgement == "확인 필요") != bool(reason):
+    if (judgement == "확인 필요") != bool(reason and reason.strip()):
         raise ValueError(f"{where}: judgement=확인 필요 일 때만 reason 을 쓴다 (그때는 반드시)")
+
+
+def _need_status_reason(status: str, reason: str | None, where: str) -> None:
+    # 반영 확인 · 소급 대상도 같다: 확인 필요면 이유 필수, 아니면 비운다
+    if (status == "확인 필요") != bool(reason and reason.strip()):
+        raise ValueError(f"{where}: status=확인 필요 일 때만 reason 을 쓴다 (그때는 반드시)")
+
+
+def _no_blank(refs: list[str], where: str) -> None:
+    if any(not r.strip() for r in refs):
+        raise ValueError(f"{where}: evidence_refs 에 빈 값")
 
 
 class KnowledgeRef(_Strict):
@@ -397,10 +420,12 @@ class Reflection(_Strict):
     observed_version: str | None   # 그때 읽은 원본 판
     observed: str | None       # 원본에서 본 값 (redact 뒤, 표시용)
     new_item_id: str | None = Field(pattern=ITEM_ID)   # new_item 이 반영됐을 때 원본에서 찾은 항목 ID
+    reason: str | None         # status=확인 필요 일 때만, 그때는 반드시 (ADR-007 3)
     decision: Decision | None  # status=반영하지 않음 일 때만, 그때는 반드시
 
     @model_validator(mode="after")
     def _rules(self) -> "Reflection":
+        _need_status_reason(self.status, self.reason, "reflection")
         if (self.status == "반영하지 않음") != (self.decision is not None):
             raise ValueError("decision 은 status=반영하지 않음 일 때만, 그때는 반드시")
         if self.checked_on is None and self.status not in {"남음", "반영하지 않음"}:
@@ -420,10 +445,13 @@ class RetroTarget(_Strict):
     item_id: str | None = Field(pattern=ITEM_ID)   # 새 항목이면 반영 전에는 null
     due: date | None           # 정해진 소급 기한. 없으면 null → status=확인 필요 (반영됨이면 null 이어도 된다)
     status: RetroStatus
+    reason: str | None         # status=확인 필요 일 때만, 그때는 반드시 (ADR-007 3)
     evidence_refs: list[str] = Field(min_length=1)
 
     @model_validator(mode="after")
     def _due(self) -> "RetroTarget":
+        _need_status_reason(self.status, self.reason, f"retro {self.case_id}/{self.item_id}")
+        _no_blank(self.evidence_refs, f"retro {self.case_id}/{self.item_id}")
         if self.due is None and self.status == "남음":
             raise ValueError(f"{self.case_id}/{self.item_id}: 소급 기한이 없으면 확인 필요 (ADR-007 3)")
         return self
@@ -462,9 +490,19 @@ class ChangeProposal(_Strict):
             raise ValueError(f"{pid}: remove 는 proposed=null · current 필수")
         if self.op == "modify" and not (self.current and self.proposed):
             raise ValueError(f"{pid}: modify 는 current · proposed 둘 다")
+        _no_blank(self.evidence_refs, pid)
+        anchor = pid.partition("/")[2].partition("/")[0]
+        if not ANCHOR.fullmatch(anchor) or pid != make_proposal_id(t.doc_id, self.source, anchor, self.op):
+            raise ValueError(f"{pid}: proposal_id 가 target · source · op 와 맞지 않음 (make_proposal_id 로 만든다)")
+        if t.item_id is not None and anchor != t.item_id:
+            raise ValueError(f"{pid}: 기존 항목 제안의 기준은 target.item_id")
+        if t.item_id is None and anchor.startswith("ON-"):
+            raise ValueError(f"{pid}: 항목이 없는 제안의 기준은 new-N 또는 part-N")
+        if anchor.startswith("new-") != (self.op == "add"):
+            raise ValueError(f"{pid}: new-N 은 add 에만, add 는 new-N 으로")
         if self.op != "add" and c.method == "new_item":
             raise ValueError(f"{pid}: new_item 은 add 에만")
-        if c.item_id is not None and t.item_id is not None and c.item_id != t.item_id:
+        if c.item_id is not None and c.item_id != t.item_id:
             raise ValueError(f"{pid}: check.item_id 와 target.item_id 가 다름")
         _need_reason(self.judgement, self.reason, pid)
         r = self.reflection
@@ -519,9 +557,28 @@ class FreshnessFile(_Strict):
         pids = [p.proposal_id for p in self.proposals]
         if pids != sorted(pids) or len(pids) != len(set(pids)):
             raise ValueError("proposals 는 proposal_id 순서, 겹치지 않게")
+        today = self.as_of.date()
+        for s in self.signals:
+            if s.ts > self.as_of:
+                raise ValueError(f"{s.signal_id}: as_of 뒤의 신호")
+        by_id = {s.signal_id: s for s in self.signals}
         for p in self.proposals:
-            if p.signal_id is not None and p.signal_id not in sids:
-                raise ValueError(f"{p.proposal_id}: signal_id {p.signal_id} 가 signals 에 없음")
+            pid, r = p.proposal_id, p.reflection
+            if p.signal_id is not None:
+                sig = by_id.get(p.signal_id)
+                if sig is None:
+                    raise ValueError(f"{pid}: signal_id {p.signal_id} 가 signals 에 없음")
+                # source 를 못 정한 신호는 제안을 만들지 않고 signal 에 확인 필요 + 이유만 남긴다 (07 9절)
+                if sig.knowledge is None:
+                    raise ValueError(f"{pid}: 지식 판을 못 찾은 신호에는 제안을 만들지 않는다")
+                if p.source != sig.knowledge:
+                    raise ValueError(f"{pid}: source 가 신호의 지식 판과 다름")
+            if p.source.effective_from > today:
+                raise ValueError(f"{pid}: as_of 에 아직 적용되지 않은 지식 판")
+            if r.checked_on is not None and r.checked_on > today:
+                raise ValueError(f"{pid}: as_of 뒤에 원본을 대조함")
+            if r.decision is not None and r.decision.at > self.as_of:
+                raise ValueError(f"{pid}: as_of 뒤의 결정")
         if self.summary != FreshnessFile.summarize(self.signals, self.proposals):
             raise ValueError("summary 가 signals · proposals 와 다름")
         return self

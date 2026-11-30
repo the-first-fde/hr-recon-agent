@@ -24,7 +24,7 @@
   ],
   "proposals": [
     {
-      "proposal_id": "onboarding-checklist@2026-11-18/ON-24/modify",
+      "proposal_id": "onboarding-checklist@ai-security-guide@2026-11-18/ON-24/modify",
       "signal_id": "05#8-08-1",
       "source": {
         "doc_id": "ai-security-guide",
@@ -68,11 +68,12 @@
         "observed_version": "v3.2",
         "observed": "비고: … 팀 페이지 권한은 그 업무를 하는 사람에게만 준다 (v3.2)",
         "new_item_id": null,
+        "reason": null,
         "decision": null
       }
     },
     {
-      "proposal_id": "onboarding-checklist@2026-11-18/ON-46/modify",
+      "proposal_id": "onboarding-checklist@ai-security-guide@2026-11-18/ON-46/modify",
       "signal_id": "05#8-08-1",
       "source": {
         "doc_id": "ai-security-guide",
@@ -118,11 +119,12 @@
         "observed_version": "v3.2",
         "observed": "안내 문서: … 복리후생 · 신규 입사자 보안 교육",
         "new_item_id": null,
+        "reason": null,
         "decision": null
       }
     },
     {
-      "proposal_id": "onboarding-checklist@2026-11-18/ON-47/modify",
+      "proposal_id": "onboarding-checklist@ai-security-guide@2026-11-18/ON-47/modify",
       "signal_id": "05#8-08-1",
       "source": {
         "doc_id": "ai-security-guide",
@@ -166,11 +168,12 @@
         "observed_version": "v3.2",
         "observed": "비고: 1회차에 회사가 승인한 AI 도구를 안내한다 (v3.2)",
         "new_item_id": null,
+        "reason": null,
         "decision": null
       }
     },
     {
-      "proposal_id": "onboarding-checklist@2026-11-18/new-1/add",
+      "proposal_id": "onboarding-checklist@ai-security-guide@2026-11-18/new-1/add",
       "signal_id": "05#8-08-1",
       "source": {
         "doc_id": "ai-security-guide",
@@ -216,6 +219,7 @@
           "item_id": "ON-30",
           "due": "2026-11-25",
           "status": "반영됨",
+          "reason": null,
           "evidence_refs": [
             "cases:E-15#template_history",
             "rules/evidence_rules.yaml#ON-30"
@@ -228,11 +232,12 @@
         "observed_version": "v3.2",
         "observed": "ON-30 공통 오리엔테이션: 보안 수칙 · AI 사용 기준",
         "new_item_id": "ON-30",
+        "reason": null,
         "decision": null
       }
     },
     {
-      "proposal_id": "onboarding-checklist@2026-11-18/new-2/add",
+      "proposal_id": "onboarding-checklist@ai-security-guide@2026-11-18/new-2/add",
       "signal_id": "05#8-08-1",
       "source": {
         "doc_id": "ai-security-guide",
@@ -278,6 +283,7 @@
           "item_id": "ON-32",
           "due": "2026-11-25",
           "status": "반영됨",
+          "reason": null,
           "evidence_refs": [
             "cases:E-15#template_history",
             "rules/evidence_rules.yaml#ON-32"
@@ -290,11 +296,12 @@
         "observed_version": "v3.2",
         "observed": "ON-32 전사 보안 수칙 공지 읽음 회신",
         "new_item_id": "ON-32",
+        "reason": null,
         "decision": null
       }
     },
     {
-      "proposal_id": "wiki-security@2026-11-18/new-1/add",
+      "proposal_id": "wiki-security@ai-security-guide@2026-11-18/new-1/add",
       "signal_id": "05#8-08-1",
       "source": {
         "doc_id": "ai-security-guide",
@@ -337,6 +344,7 @@
         "observed_version": null,
         "observed": "11-18 보안 수칙 문단 없음",
         "new_item_id": null,
+        "reason": null,
         "decision": null
       }
     }

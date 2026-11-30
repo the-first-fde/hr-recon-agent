@@ -24,7 +24,7 @@
   ],
   "proposals": [
     {
-      "proposal_id": "onboarding-checklist@2026-11-18/ON-24/modify",
+      "proposal_id": "onboarding-checklist@ai-security-guide@2026-11-18/ON-24/modify",
       "signal_id": "05#8-08-1",
       "source": {
         "doc_id": "ai-security-guide",
@@ -68,11 +68,12 @@
         "observed_version": "v3.1",
         "observed": "비고: 누가 초대할지 리더와 버디가 미리 정한다 (v3.1)",
         "new_item_id": null,
+        "reason": null,
         "decision": null
       }
     },
     {
-      "proposal_id": "onboarding-checklist@2026-11-18/ON-46/modify",
+      "proposal_id": "onboarding-checklist@ai-security-guide@2026-11-18/ON-46/modify",
       "signal_id": "05#8-08-1",
       "source": {
         "doc_id": "ai-security-guide",
@@ -118,11 +119,12 @@
         "observed_version": "v3.1",
         "observed": "안내 문서: 근태 규정 · 휴가 규정 · 복리후생",
         "new_item_id": null,
+        "reason": null,
         "decision": null
       }
     },
     {
-      "proposal_id": "onboarding-checklist@2026-11-18/ON-47/modify",
+      "proposal_id": "onboarding-checklist@ai-security-guide@2026-11-18/ON-47/modify",
       "signal_id": "05#8-08-1",
       "source": {
         "doc_id": "ai-security-guide",
@@ -166,11 +168,12 @@
         "observed_version": "v3.1",
         "observed": "비고: (없음)",
         "new_item_id": null,
+        "reason": null,
         "decision": null
       }
     },
     {
-      "proposal_id": "onboarding-checklist@2026-11-18/new-1/add",
+      "proposal_id": "onboarding-checklist@ai-security-guide@2026-11-18/new-1/add",
       "signal_id": "05#8-08-1",
       "source": {
         "doc_id": "ai-security-guide",
@@ -216,6 +219,7 @@
           "item_id": null,
           "due": null,
           "status": "확인 필요",
+          "reason": "새 항목이라 소급 기한 규칙이 없음 — 담당자가 기한을 정해야 함",
           "evidence_refs": [
             "cases:E-15#start_on",
             "cases:E-15#template_history"
@@ -228,11 +232,12 @@
         "observed_version": "v3.1",
         "observed": "「첫날 오전 · 공통」에 해당 항목 없음",
         "new_item_id": null,
+        "reason": null,
         "decision": null
       }
     },
     {
-      "proposal_id": "onboarding-checklist@2026-11-18/new-2/add",
+      "proposal_id": "onboarding-checklist@ai-security-guide@2026-11-18/new-2/add",
       "signal_id": "05#8-08-1",
       "source": {
         "doc_id": "ai-security-guide",
@@ -278,6 +283,7 @@
           "item_id": null,
           "due": null,
           "status": "확인 필요",
+          "reason": "새 항목이라 소급 기한 규칙이 없음 — 담당자가 기한을 정해야 함",
           "evidence_refs": [
             "cases:E-15#start_on",
             "cases:E-15#template_history"
@@ -290,11 +296,12 @@
         "observed_version": "v3.1",
         "observed": "「첫날 오전 · 공통」에 해당 항목 없음",
         "new_item_id": null,
+        "reason": null,
         "decision": null
       }
     },
     {
-      "proposal_id": "wiki-security@2026-11-18/new-1/add",
+      "proposal_id": "wiki-security@ai-security-guide@2026-11-18/new-1/add",
       "signal_id": "05#8-08-1",
       "source": {
         "doc_id": "ai-security-guide",
@@ -337,6 +344,7 @@
         "observed_version": null,
         "observed": "11-18 보안 수칙 문단 없음",
         "new_item_id": null,
+        "reason": null,
         "decision": null
       }
     }

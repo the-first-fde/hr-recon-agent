@@ -430,6 +430,17 @@
           ],
           "title": "Observed Version"
         },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reason"
+        },
         "status": {
           "enum": [
             "반영됨",
@@ -447,6 +458,7 @@
         "observed_version",
         "observed",
         "new_item_id",
+        "reason",
         "decision"
       ],
       "title": "Reflection",
@@ -584,6 +596,17 @@
           "title": "Name",
           "type": "string"
         },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reason"
+        },
         "status": {
           "enum": [
             "반영됨",
@@ -600,6 +623,7 @@
         "item_id",
         "due",
         "status",
+        "reason",
         "evidence_refs"
       ],
       "title": "RetroTarget",
