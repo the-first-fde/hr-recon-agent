@@ -149,9 +149,10 @@ def _knowledge_rows(
     rows = []
     for candidate in candidates:
         _guard_answer_markers(candidate.ref, candidate.source)
-        parts = candidate.ref.split("@")
-        if (len(parts) != 2 or parts != [candidate.doc_id, candidate.version]
-                or any(not part or any(char.isspace() for char in part) for part in parts)):
+        parts = [candidate.doc_id, candidate.version]
+        if (candidate.ref != f"kms:{candidate.doc_id}@{candidate.version}"
+                or any(not part or "@" in part or any(char.isspace() for char in part)
+                       for part in parts)):
             raise ContextError("knowledge ref must use id@version")
         rows.append(_redact_fields({
             "ref": candidate.ref, "source": candidate.source, "version": candidate.version,

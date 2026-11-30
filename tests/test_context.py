@@ -99,7 +99,7 @@ def test_order_determinism_provenance_and_render(inputs):
         user.index(slot(first, id_).text) for id_ in ("S2", "S3", "S4", "S5"))
     assert slot(first, "S5").refs == ("current",)
     assert slot(first, "S4").refs == ("old", "recent")
-    assert set(slot(first, "S3").refs) == {"alpha@v1", "checklist@v3.2", "omega@v1"}
+    assert set(slot(first, "S3").refs) == {"kms:alpha@v1", "kms:checklist@v3.2", "kms:omega@v1"}
     assert first.total_chars == sum(map(len, first.render()))
     assert all(s.chars == len(s.text) for s in first.slots)
     assert "LEADER_SENTINEL" not in user and "BUDDY_SENTINEL" not in user
@@ -183,7 +183,7 @@ def test_version_boundaries_and_empty_knowledge(inputs):
             "as_of": date.fromisoformat(day), "event": event(ts=day + "T12:00:00"),
             "history": [], "query": RetrievalQuery(doc_ids=("checklist",)),
         }))
-        assert slot(bundle, "S3").refs == ("checklist@" + expected,)
+        assert slot(bundle, "S3").refs == ("kms:checklist@" + expected,)
     bundle = build_context(**(inputs | {"kb": KnowledgeBase(())}))
     assert slot(bundle, "S3").refs == ()
     assert "후보 없음" in slot(bundle, "S3").text
@@ -282,7 +282,7 @@ def test_original_refs_are_rendered_even_with_at_sign(inputs):
         rows = payload if isinstance(payload, list) else [payload]
         assert tuple(row["ref"] for row in rows) == section.refs
         assert all(ref in bundle.render()[1] for ref in section.refs)
-    assert "checklist@v3.2" in slot(bundle, "S3").text
+    assert "kms:checklist@v3.2" in slot(bundle, "S3").text
 
 
 @pytest.mark.parametrize("update", [{"id": "bad@id"}, {"version": ""},
@@ -326,3 +326,30 @@ def test_empty_knowledge_distinguishes_no_match_from_budget_omission(inputs):
     assert slot(reduced, "S3").text == marker
     assert slot(reduced, "S4").refs == slot(full, "S4").refs
     assert set(reduced.dropped_refs) == set(slot(full, "S3").refs)
+
+
+@pytest.mark.parametrize("ref", [
+    "alpha@v1", "other:alpha@v1", "KMS:alpha@v1", "kms:omega@v1",
+    "kms:alpha@v2", "kms:alpha@v1@extra", "kms:@v1", "kms:alpha@",
+    " kms:alpha@v1", "kms:alpha@v1 ",
+])
+def test_candidate_ref_must_match_kms_doc_id_and_version(inputs, monkeypatch, ref):
+    candidate = context.retrieve(
+        inputs["kb"], RetrievalQuery(doc_ids=("alpha",)), as_of=DAY,
+    )[0]
+    monkeypatch.setattr(context, "retrieve", lambda *args, **kwargs: (
+        candidate.model_copy(update={"ref": ref}),
+    ))
+    with pytest.raises(ContextError, match="^knowledge ref must use id@version$"):
+        build_context(**inputs)
+
+
+def test_kms_refs_preserved_in_s3_and_current_event_ref_unchanged(inputs):
+    bundle = build_context(**inputs)
+    knowledge = slot(bundle, "S3")
+    expected = ("kms:alpha@v1", "kms:checklist@v3.2", "kms:omega@v1")
+    assert knowledge.refs == expected
+    assert tuple(row["ref"] for row in json.loads(knowledge.text)) == expected
+    assert all(ref in bundle.render()[1] for ref in expected)
+    assert slot(bundle, "S5").refs == (inputs["event"].ref,)
+    assert json.loads(slot(bundle, "S5").text)["ref"] == inputs["event"].ref

@@ -230,6 +230,25 @@ def version_rules():
         {"retro_due": "2026-11-25"} if n in (30, 32) else {})) for n in range(1, 57)))
 
 
+@pytest.mark.parametrize("with_knowledge", [True, False])
+def test_version_transition_uses_kst_day_for_utc_as_of(version_knowledge, with_knowledge):
+    collector = SyntheticCollector(cases=[evolving_case()])
+    rules = version_rules()
+    knowledge = version_knowledge if with_knowledge else None
+    utc_as_of = datetime(2026, 11, 18, 23, 30, tzinfo=timezone.utc)
+    kst_as_of = utc_as_of.astimezone(KST)
+
+    kst_result = pipeline.run(collector, rules, kst_as_of, knowledge=knowledge)
+    kst_case = kst_result.cases[0]
+    assert kst_case.template_version == "v3.2"
+    assert [item.item_id for item in kst_case.items] == [f"ON-{n:02d}" for n in range(1, 57)]
+    assert all(item.due == date(2026, 11, 25) for item in kst_case.items
+               if item.item_id in ("ON-30", "ON-32"))
+
+    utc_result = pipeline.run(collector, rules, utc_as_of, knowledge=knowledge)
+    assert utc_result.cases == kst_result.cases
+
+
 @pytest.mark.parametrize(("day", "count"), [
     (date(2026, 8, 31), 53), (date(2026, 9, 3), 54),
     (date(2026, 11, 18), 54), (date(2026, 11, 19), 56),

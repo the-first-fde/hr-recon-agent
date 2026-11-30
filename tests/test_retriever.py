@@ -60,6 +60,19 @@ def test_effective_versions(versions, day, expected):
     assert [c.version for c in result] == ([] if expected is None else [expected])
 
 
+@pytest.mark.parametrize("day,version,effective_to", [
+    (date(2026, 9, 2), "v3", date(2026, 9, 3)),
+    (date(2026, 11, 18), "v3.1", date(2026, 11, 19)),
+    (DAY, "v3.2", None),
+])
+def test_candidate_preserves_effective_to_and_kms_ref(versions, day, version, effective_to):
+    candidate, = retrieve(versions, RetrievalQuery(doc_ids=("checklist",)), as_of=day)
+    assert candidate.version == version
+    assert candidate.effective_to == effective_to
+    assert candidate.model_dump()["effective_to"] == effective_to
+    assert candidate.ref == f"kms:checklist@{version}"
+
+
 def test_scores_metadata_and_provenance(knowledge_factory):
     kb = knowledge_factory([{
         "id": "sample", "title": "ALPHA beta", "body": "alpha alpha\nBETA details",
@@ -72,8 +85,8 @@ def test_scores_metadata_and_provenance(knowledge_factory):
     assert result[0].model_dump() == {
         "doc_id": "sample", "kind": "policy", "title": "ALPHA beta",
         "source": "synthetic/policy.md", "version": "v1", "effective_from": date(2026, 1, 1),
-        "matched_item_ids": ("ON-01", "ON-02"), "score": 16,
-        "ref": "sample@v1", "quote": "alpha alpha",
+        "effective_to": None, "matched_item_ids": ("ON-01", "ON-02"), "score": 16,
+        "ref": "kms:sample@v1", "quote": "alpha alpha",
     }
     assert retrieve(kb, RetrievalQuery(keywords=("missing",)), as_of=DAY) == ()
 
@@ -202,7 +215,7 @@ def test_models_are_frozen_and_candidates_have_no_judgment_fields(versions):
     query = RetrievalQuery(item_ids=("ON-01",))
     candidate = retrieve(versions, query, as_of=DAY)[0]
     assert set(Candidate.model_fields) == {
-        "doc_id", "kind", "title", "source", "version", "effective_from",
+        "doc_id", "kind", "title", "source", "version", "effective_from", "effective_to",
         "matched_item_ids", "score", "ref", "quote",
     }
     with pytest.raises(ValidationError):
