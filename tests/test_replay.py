@@ -100,6 +100,11 @@ def test_unimplemented_pipeline_stops_instead_of_falling_back(monkeypatch, capsy
     from eval import replay as replay_mod
     if not (ROOT / "data" / "mock" / "cases.json").exists():
         pytest.skip("data/mock 없음")
+
+    def unimplemented_runner(*args, **kwargs):
+        raise NotImplementedError("E3-06")
+
+    monkeypatch.setitem(replay_mod.RUNNERS, "pipeline", unimplemented_runner)
     assert replay_mod.main(["--from", "2026-09-01", "--to", "2026-09-01"]) == 2
     assert "--runner baseline" in capsys.readouterr().err
 

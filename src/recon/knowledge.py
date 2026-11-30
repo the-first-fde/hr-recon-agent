@@ -10,12 +10,16 @@ from typing import Literal, get_args
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, ValidationInfo, field_validator
 
+from recon.collectors import template_version_on
+from recon.models import Case
+
 
 KnowledgeKind = Literal["policy", "procedure", "rule", "template", "history", "glossary"]
 AccessScope = Literal["llm_allowed", "code_only"]
 KIND_VALUES = get_args(KnowledgeKind)
 ACCESS_SCOPES = get_args(AccessScope)
 ITEM_ID_RANGE = tuple(f"ON-{number:02d}" for number in range(1, 57))
+CHECKLIST_DOC_ID = "onboarding-checklist"
 DATE_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
@@ -152,6 +156,21 @@ class KnowledgeBase:
             raise KeyError(knowledge_id)
         return docs
 
+    def effective(self, doc_id: str, day: date) -> KnowledgeDoc:
+        """그날 유효한 판을 고른다. 기간 끝은 포함하지 않는다."""
+        for doc in self.docs:
+            if (doc.id == doc_id and doc.effective_from <= day
+                    and (doc.effective_to is None or day < doc.effective_to)):
+                return doc
+        raise KnowledgeError(f"{doc_id}: {day.isoformat()}: no effective version")
+
+    def version(self, doc_id: str, version: str, day: date) -> KnowledgeDoc:
+        """이름으로 관측 가능한 판을 찾는다. 과거 판의 종료일은 제한하지 않는다."""
+        for doc in self.docs:
+            if doc.id == doc_id and doc.version == version and doc.effective_from <= day:
+                return doc
+        raise KnowledgeError(f"{doc_id}: {day.isoformat()}: version {version} unavailable")
+
     def for_item(self, item_id: str) -> tuple[KnowledgeDoc, ...]:
         return tuple(sorted(
             (doc for doc in self.docs if item_id in doc.item_ids),
@@ -189,3 +208,29 @@ def load_knowledge(root: Path) -> KnowledgeBase:
     ))
     _check_versions(docs)
     return KnowledgeBase(docs)
+
+
+def active_items(kb: KnowledgeBase, case: Case, day: date) -> frozenset[str]:
+    """케이스의 당일 양식 판에 있는 항목만 활성화한다."""
+    doc = kb.version(CHECKLIST_DOC_ID, template_version_on(case, day), day)
+    history = sorted(case.template_history, key=lambda entry: entry["from"])
+    if history:
+        # template_version_on처럼 첫 이력 이전에는 첫 판을 선택한다.
+        started = date.fromisoformat(history[0]["from"])
+        for entry in history:
+            entry_day = date.fromisoformat(entry["from"])
+            if entry_day <= day:
+                started = entry_day
+        if started < doc.effective_from:
+            raise KnowledgeError(
+                f"{CHECKLIST_DOC_ID}: {doc.version}: {started.isoformat()}: "
+                f"{doc.effective_from.isoformat()}"
+            )
+    return frozenset(doc.item_ids)
+
+
+def is_retroactive(kb: KnowledgeBase, case: Case, item_id: str, day: date) -> bool:
+    """첫 양식 판에는 없고 당일 양식 판에는 있는 항목인지 판별한다."""
+    current = active_items(kb, case, day)
+    first = kb.version(CHECKLIST_DOC_ID, template_version_on(case, date.min), day)
+    return item_id in current and item_id not in first.item_ids

@@ -51,6 +51,7 @@
 - [ ] **E3-05** 출력 — `status.json` (`recon.output.StatusFile`, docs/07) + 사람용 현황 표 · 다이제스트(Markdown) → `out/`
 - [ ] **E3-06** `pipeline.run` — ①~⑥을 엮는 하루 실행 진입점. 리플레이 · 운영이 같은 함수를 부른다 (`src/recon/pipeline.py`)
 - [ ] **E3-07** KMS 지식 로더 `src/recon/knowledge.py` — Markdown + front matter 지식 파일(ID · 출처 · 버전 · 유효 기간 · 항목 ID) 검증 · 조회. 실제 지식 파일은 `data/knowledge/` (로컬 전용)
+- [ ] **E3-08** 시점별 양식 판 · 활성 항목 · 소급 기한 (이슈 #20) — `as_of` 에 유효한 판만 고르고(미래 판 0), 케이스 판에 따라 활성 항목(그날 판에 없는 항목은 판정 · 출력에서 뺌)과 `retro_due`(판이 바뀌며 추가된 항목에만)를 정한다. `src/recon/knowledge.py` · `pipeline.py`. 기준선 연결은 E5-04
 
 ## E4 LLM 매핑 (이종은 · 12-01)
 
