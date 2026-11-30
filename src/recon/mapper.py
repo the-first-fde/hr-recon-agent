@@ -137,14 +137,16 @@ def _parse(raw: str) -> MappingResult:
 
 
 def _validate(result: MappingResult, *, case_names: Collection[str],
-              item_ids: Collection[str], redacted_text: str) -> str | None:
+              item_ids: Collection[str], redacted_title: str, redacted_text: str) -> str | None:
     if result.item_id is not None and result.item_id not in item_ids:
         return "item_not_allowed"
     if result.case is not None and result.case not in case_names:
         return "case_not_allowed"
     if result.item_id is None or result.case is None or result.signal == "unrelated":
         return "no_candidate"
-    if not result.quote.strip() or result.quote not in redacted_text:
+    if not result.quote.strip() or not any(
+        result.quote in value for value in (redacted_title, redacted_text)
+    ):
         return "quote_not_in_input"
     return None
 
@@ -191,7 +193,9 @@ class Mapper:
             return finish("rejected", "context_error", 0)
         system, user = bundle.render()
         current = next(slot for slot in bundle.slots if slot.id == "S5")
-        redacted_text = json.loads(current.text)["text"] or ""
+        redacted_input = json.loads(current.text)
+        redacted_title = redacted_input["title"] or ""
+        redacted_text = redacted_input["text"] or ""
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
                 raw = self.client.complete(system, user)
@@ -208,6 +212,7 @@ class Mapper:
                 else:
                     reason = _validate(result, case_names={case.name for case in allowed},
                                        item_ids={item.item_id for item in candidates},
+                                       redacted_title=redacted_title,
                                        redacted_text=redacted_text)
                     if reason:
                         return finish("rejected", reason, attempt)

@@ -442,3 +442,68 @@ def test_invalid_candidate_fields_precede_no_candidate(mapping_inputs, changes, 
     assert outcome.status == "rejected" and outcome.result is None
     assert outcome.reason_code == reason
     assert outcome.attempts == len(client.calls) == 1
+
+
+@pytest.mark.parametrize(("quote", "status"), [
+    ("합성 제목 완료", "accepted"),
+    ("합성 준비 완료", "accepted"),
+    ("없는 합성 인용", "rejected"),
+    ("완료합성 준비", "rejected"),
+    ("완료 합성 준비", "rejected"),
+    ("완료\n합성 준비", "rejected"),
+    ("", "rejected"),
+    (" \t\n", "rejected"),
+])
+def test_r2_quote_matches_each_s5_field_separately(mapping_inputs, quote, status):
+    event = mapping_inputs["event"].model_copy(update={"title": "합성 제목 완료"})
+    client = FakeClient(response(quote=quote))
+    outcome = mapper_for(client).map(**(mapping_inputs | {"event": event}))
+    assert outcome.status == status
+    assert outcome.attempts == len(client.calls) == 1
+    if status == "accepted":
+        assert outcome.result.quote == quote
+    else:
+        assert outcome.reason_code == "quote_not_in_input" and outcome.result is None
+
+
+@pytest.mark.parametrize("text", [None, ""])
+@pytest.mark.parametrize(("quote", "status"), [
+    ("S5 합성 제목 완료", "accepted"),
+    ("합성 준비 완료", "rejected"),
+])
+def test_r2_title_only_s5_is_quote_source(mapping_inputs, monkeypatch, text, quote, status):
+    original = context.build_context
+
+    def title_only_context(**kwargs):
+        event = kwargs["event"].model_copy(update={"title": "S5 합성 제목 완료", "text": text})
+        return original(**(kwargs | {"event": event}))
+
+    monkeypatch.setattr(context, "build_context", title_only_context)
+    client = FakeClient(response(quote=quote))
+    outcome = mapper_for(client).map(**mapping_inputs)
+    assert outcome.status == status
+    assert outcome.attempts == len(client.calls) == 1
+    assert "S5 합성 제목 완료" in client.calls[0][1]
+    if status == "accepted":
+        assert outcome.result.quote == quote
+    else:
+        assert outcome.reason_code == "quote_not_in_input" and outcome.result is None
+
+
+@pytest.mark.parametrize("field", ["title", "text"])
+@pytest.mark.parametrize("use_redacted", [True, False])
+def test_r2_quote_uses_redacted_s5_values(mapping_inputs, field, use_redacted):
+    private = "synthetic@example.com"
+    value = "합성 연락 " + private
+    event = mapping_inputs["event"].model_copy(update={field: value})
+    quote = redact(value) if use_redacted else value
+    client = FakeClient(response(quote=quote))
+    outcome = mapper_for(client).map(**(mapping_inputs | {"event": event}))
+    assert outcome.attempts == len(client.calls) == 1
+    assert private not in "".join(client.calls[0])
+    assert private not in outcome.model_dump_json()
+    if use_redacted:
+        assert outcome.status == "accepted" and outcome.result.quote == quote
+    else:
+        assert outcome.status == "rejected" and outcome.result is None
+        assert outcome.reason_code == "quote_not_in_input"
