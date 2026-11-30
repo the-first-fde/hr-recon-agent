@@ -40,6 +40,7 @@
 - [ ] **E3-03** 증거 매칭 — YAML 규칙 해석, 등급 A 증거 생성 (`title_contains` · `field_filled` · `event_ended` · `file_exists`)
 - [ ] **E3-04** 상태 판정 + 이력 + 불일치 4종 (docs/02_status_model.md 2 · 3절)
 - [ ] **E3-05** 출력 — 현황 표(Markdown · CSV), 다이제스트, 입사자 타임라인 → `out/`
+- [ ] **E3-07** KMS 지식 로더 `src/recon/knowledge.py` — Markdown + front matter 지식 파일(ID · 출처 · 버전 · 유효 기간 · 항목 ID) 검증 · 조회. 실제 지식 파일은 `data/knowledge/` (로컬 전용)
 
 ## E4 LLM 매핑 (이종은 · 12-01)
 
