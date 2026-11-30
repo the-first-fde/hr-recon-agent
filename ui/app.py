@@ -15,11 +15,14 @@ for p in (ROOT, ROOT / "src"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
+import json  # noqa: E402
+
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
+from pydantic import ValidationError  # noqa: E402
 
 from ui.viewer_data import (ACTION_LABELS, MISMATCH_COLORS, OUT_MISMATCHES, OUT_STATUSES,  # noqa: E402
-                            STATUS_COLORS, Source, available_files, checkbox_label, digest_items, evidence_rows,
+                            RUNNER_LABELS, STATUS_COLORS, Source, available_files, checkbox_label, digest_items, evidence_rows,
                             filter_items, fmt_date, history_rows, item_rows, load, options)
 
 
@@ -52,9 +55,15 @@ with st.sidebar:
         st.stop()
     pick = st.selectbox("파일", range(len(files)), format_func=lambda k: _rel(files[k]))
     chosen = files[pick]
-    src = _load(str(chosen), chosen.stat().st_mtime)
-    if src.is_sample:
-        st.warning("샘플 데이터입니다 (docs/samples). 엔진 결과가 아닙니다.")
+    try:
+        src = _load(str(chosen), chosen.stat().st_mtime)
+    except (OSError, json.JSONDecodeError, ValidationError, ValueError) as e:
+        # 파일이 깨졌거나 출력 계약(docs/07)과 맞지 않을 때: 화면을 멈추고 이유만 보여 준다
+        st.error(f"파일을 열 수 없습니다: {_rel(chosen)}")
+        st.caption(f"{type(e).__name__}: {str(e).splitlines()[0][:200]}")
+        st.stop()
+    if src.runner != "pipeline":
+        st.warning(f"{RUNNER_LABELS[src.runner]} — 엔진 결과가 아닙니다.")
 
     dates = src.dates
     if len(dates) > 1:
@@ -65,6 +74,9 @@ with st.sidebar:
     status_file = src.days[day]
 
     cases = {c.case_id: c for c in status_file.cases}
+    if not cases:
+        st.info("이 날짜에 진행 중인 온보딩 케이스가 없습니다.")
+        st.stop()
     case_id = st.selectbox("입사자", list(cases), format_func=lambda k: f"{cases[k].name} ({k})") \
         if len(cases) > 1 else next(iter(cases))
     case = cases[case_id]
@@ -115,15 +127,16 @@ with tab_digest:
     for i in shown:
         with st.container(border=True):
             st.markdown(f"**{i.item_id} · {i.title}**  {_badges(i.mismatch)}")
-            st.write(i.suggestion.text)
-            meta = [ACTION_LABELS[i.suggestion.action]]
-            if i.suggestion.target:
-                meta.append(f"대상: {i.suggestion.target}")
-            if i.suggestion.template:
-                meta.append(f"템플릿: `{i.suggestion.template}`")
+            for sug in i.suggestions:
+                st.write(sug.text)
+                meta = [ACTION_LABELS[sug.action]]
+                if sug.target:
+                    meta.append(f"대상: {sug.target}")
+                if sug.template:
+                    meta.append(f"템플릿: `{sug.template}`")
+                st.caption(" · ".join(meta))
             if i.days_wrong:
-                meta.append(f"체크박스 {i.days_wrong}일째 틀림")
-            st.caption(" · ".join(meta))
+                st.caption(f"체크박스 누적 불일치 {i.days_wrong}일")
 
 with tab_detail:
     if not items:
@@ -144,8 +157,8 @@ with tab_detail:
         c4.metric("체크박스", checkbox_label(it))
         st.caption(f"{it.phase} · 담당 {it.owner}" + (f" (+{' · '.join(it.together)})" if it.together else "")
                    + f" · 증거 경로 {it.tier}" + ("" if it.applies else " · 이 입사자에게 해당 없음"))
-        if it.suggestion:
-            st.info(it.suggestion.text)
+        for sug in it.suggestions:
+            st.info(sug.text)
 
         st.markdown("**근거**")
         if it.evidence:
