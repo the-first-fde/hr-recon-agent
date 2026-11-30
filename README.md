@@ -2,7 +2,7 @@
 
 > **파파라치 에이전트.** 규칙이 바뀌면 그 규칙이 들어간 온보딩 문서와 지금 온보딩 중인 사람을 근거와 함께 찾아 수정 초안을 내고, 사람이 고친 뒤에는 제대로 반영됐는지 끝까지 확인하는 **대사(reconciliation) 에이전트**. 체크박스 대신 메일 · 챗 스페이스 · 캘린더 · 노션 · 드라이브의 실제 흔적을 본다.
 
-포워드톤 HR AX 과제 팀 레포입니다. 처음 왔다면 이 파일 → [`docs/00_overview.md`](docs/00_overview.md) → [`BACKLOG`](backlog/BACKLOG.md) 순서로 읽으세요.
+코드프레소 HR AX 과제 팀 레포입니다. 처음 왔다면 이 파일 → [`docs/00_overview.md`](docs/00_overview.md) → [`BACKLOG`](backlog/BACKLOG.md) 순서로 읽으세요.
 
 **2차 인터뷰(2026-11-30) 뒤 방향:** 담당자는 업무를 거의 빠뜨리지 않고 확인은 하루 5분이면 된다. 시간이 드는 곳은 **바뀐 규칙을 여러 문서에 손으로 옮기는 최신화**다. 그래서 중심을 「업무 누락 탐지」에서 「자료 최신화 대사」로 옮겼다. 판정 엔진(증거 대사)은 그대로 쓰고, 기대 상태를 「최신 규칙」, 실제 상태를 「지금 문서」로 바꿔 본다 (ADR-006 · ADR-007 · BACKLOG E8).
 
@@ -54,7 +54,7 @@ flowchart LR
 | 보안 가드레일 | [`docs/04_security.md`](docs/04_security.md) |
 | 리플레이 평가와 지표 | [`docs/05_evaluation.md`](docs/05_evaluation.md) |
 | 인사 담당자 인터뷰에서 얻은 것 (1차 · 2차) | [`docs/06_interview_insights.md`](docs/06_interview_insights.md) |
-| 백엔드 ↔ 프론트 출력 형식 (status.json) | [`docs/07_output_contract.md`](docs/07_output_contract.md) |
+| 백엔드 ↔ 프론트 출력 형식 (status.json · 최신화 freshness.json) | [`docs/07_output_contract.md`](docs/07_output_contract.md) |
 | 각자 만든 것을 붙이는 지점 · 첫 결합 | [`docs/08_integration.md`](docs/08_integration.md) |
 | 이미 내린 결정과 이유 | [`docs/decisions/`](docs/decisions/) |
 | 폴더 · 파일 규칙 | [`conventions/directory_rules.md`](conventions/directory_rules.md) |
@@ -84,8 +84,8 @@ pip install -e ".[ui]" && streamlit run ui/app.py   # 리플레이 뷰어 (ui/RE
 
 | 이름 | 맡은 에픽 |
 |---|---|
-| 박정현 | 프론트 · 시연: E7 뷰어 · E8 최신화 계약 · 화면 · 채점 · 지식 데이터, E1 데이터 · E2 증거 규칙 · E5 평가, 시연 시나리오 · 콘티 |
-| 이종은 | 백엔드: E3 판정 엔진 · E4 LLM 매핑 · E8 최신화 엔진 · KMS · RAG · 노션 리마인딩 |
+| 박정현 | 프론트 · 시연: E7 뷰어 · E8 최신화 계약 · 화면 · 채점, E1 데이터 · E2 증거 규칙 · E5 평가, 시연 시나리오 · 콘티 |
+| 이종은 | 백엔드: E3 판정 엔진 · E4 LLM 매핑 · E8 최신화 엔진 · 지식 데이터 · KMS · RAG · 노션 리마인딩 |
 | 윤예빈 | 가짜 노션 환경 · 담당자 자료 요청 · 원페이지 · PPT · 시연 영상 제작 (E6) |
 | 함께 | E0 레포 기반 · E6 제출물 |
 

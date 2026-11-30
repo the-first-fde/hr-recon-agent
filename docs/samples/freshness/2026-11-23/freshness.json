@@ -1,0 +1,370 @@
+{
+  "schema_version": "1.0",
+  "as_of": "2026-11-23T18:00:00+09:00",
+  "runner": "sample",
+  "rules_version": "evidence_rules v1 · template v3.2",
+  "knowledge_version": "onboarding-checklist v3.2 · ai-security-guide 2026-11-18",
+  "signals": [
+    {
+      "signal_id": "05#8-08-1",
+      "channel": "gmail",
+      "kind": "received",
+      "ts": "2026-11-18T12:00:00+09:00",
+      "title": "전사 보안 수칙 공지",
+      "actor": "경영관리 담당",
+      "knowledge": {
+        "doc_id": "ai-security-guide",
+        "version": "2026-11-18",
+        "effective_from": "2026-11-18",
+        "effective_to": null
+      },
+      "judgement": "확정",
+      "reason": null
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_id": "onboarding-checklist@ai-security-guide@2026-11-18/ON-24/modify",
+      "signal_id": "05#8-08-1",
+      "source": {
+        "doc_id": "ai-security-guide",
+        "version": "2026-11-18",
+        "effective_from": "2026-11-18",
+        "effective_to": null
+      },
+      "target": {
+        "doc_id": "onboarding-checklist",
+        "title": "온보딩 체크리스트 양식",
+        "version": "v3.1",
+        "item_id": "ON-24",
+        "section": null,
+        "owner": "인사 담당자"
+      },
+      "op": "modify",
+      "current": "비고: 누가 초대할지 리더와 버디가 미리 정한다 (v3.1)",
+      "proposed": "비고에 더함: 팀 페이지 권한은 그 업무를 하는 사람에게만 준다",
+      "check": {
+        "method": "field_contains",
+        "item_id": "ON-24",
+        "expect_present": null,
+        "keywords": [],
+        "fields": {
+          "비고": "팀 페이지 권한은 그 업무를 하는 사람에게만 준다"
+        },
+        "version": null,
+        "text": null
+      },
+      "evidence_refs": [
+        "05#8-08-1",
+        "kms:ai-security-guide@2026-11-18#1부-수칙1"
+      ],
+      "quote": "개인정보와 고객사 자료는 업무에 필요한 사람에게만 공유한다",
+      "judgement": "확정",
+      "reason": null,
+      "retro": [],
+      "reflection": {
+        "status": "반영됨",
+        "checked_on": "2026-11-23",
+        "observed_version": "v3.2",
+        "observed": "비고: … 팀 페이지 권한은 그 업무를 하는 사람에게만 준다 (v3.2)",
+        "new_item_id": null,
+        "reason": null,
+        "decision": null
+      }
+    },
+    {
+      "proposal_id": "onboarding-checklist@ai-security-guide@2026-11-18/ON-46/modify",
+      "signal_id": "05#8-08-1",
+      "source": {
+        "doc_id": "ai-security-guide",
+        "version": "2026-11-18",
+        "effective_from": "2026-11-18",
+        "effective_to": null
+      },
+      "target": {
+        "doc_id": "onboarding-checklist",
+        "title": "온보딩 체크리스트 양식",
+        "version": "v3.1",
+        "item_id": "ON-46",
+        "section": null,
+        "owner": "인사 담당자"
+      },
+      "op": "modify",
+      "current": "항목: 사내 규정 읽기 (근태 · 휴가 · 복리후생) · 안내 문서: 근태 규정 · 휴가 규정 · 복리후생",
+      "proposed": "항목 이름에 「보안」 추가 · 안내 문서에 「신규 입사자 보안 교육」 추가",
+      "check": {
+        "method": "field_contains",
+        "item_id": "ON-46",
+        "expect_present": null,
+        "keywords": [],
+        "fields": {
+          "항목": "보안",
+          "안내 문서": "신규 입사자 보안 교육"
+        },
+        "version": null,
+        "text": null
+      },
+      "evidence_refs": [
+        "05#8-08-1",
+        "kms:ai-security-guide@2026-11-18#1부-수칙1",
+        "kms:ai-security-guide@2026-11-18#1부-수칙4"
+      ],
+      "quote": null,
+      "judgement": "확정",
+      "reason": null,
+      "retro": [],
+      "reflection": {
+        "status": "반영됨",
+        "checked_on": "2026-11-23",
+        "observed_version": "v3.2",
+        "observed": "안내 문서: … 복리후생 · 신규 입사자 보안 교육",
+        "new_item_id": null,
+        "reason": null,
+        "decision": null
+      }
+    },
+    {
+      "proposal_id": "onboarding-checklist@ai-security-guide@2026-11-18/ON-47/modify",
+      "signal_id": "05#8-08-1",
+      "source": {
+        "doc_id": "ai-security-guide",
+        "version": "2026-11-18",
+        "effective_from": "2026-11-18",
+        "effective_to": null
+      },
+      "target": {
+        "doc_id": "onboarding-checklist",
+        "title": "온보딩 체크리스트 양식",
+        "version": "v3.1",
+        "item_id": "ON-47",
+        "section": null,
+        "owner": "인사 담당자"
+      },
+      "op": "modify",
+      "current": "비고: (없음)",
+      "proposed": "비고: 1회차에 회사가 승인한 AI 도구를 안내한다",
+      "check": {
+        "method": "field_contains",
+        "item_id": "ON-47",
+        "expect_present": null,
+        "keywords": [],
+        "fields": {
+          "비고": "회사가 승인한 AI 도구를 안내한다"
+        },
+        "version": null,
+        "text": null
+      },
+      "evidence_refs": [
+        "05#8-08-1",
+        "kms:ai-security-guide@2026-11-18#1부-수칙4"
+      ],
+      "quote": "회사가 승인하지 않은 AI · 외부 도구에 회사 정보를 넣지 않는다",
+      "judgement": "확정",
+      "reason": null,
+      "retro": [],
+      "reflection": {
+        "status": "반영됨",
+        "checked_on": "2026-11-23",
+        "observed_version": "v3.2",
+        "observed": "비고: 1회차에 회사가 승인한 AI 도구를 안내한다 (v3.2)",
+        "new_item_id": null,
+        "reason": null,
+        "decision": null
+      }
+    },
+    {
+      "proposal_id": "onboarding-checklist@ai-security-guide@2026-11-18/new-1/add",
+      "signal_id": "05#8-08-1",
+      "source": {
+        "doc_id": "ai-security-guide",
+        "version": "2026-11-18",
+        "effective_from": "2026-11-18",
+        "effective_to": null
+      },
+      "target": {
+        "doc_id": "onboarding-checklist",
+        "title": "온보딩 체크리스트 양식",
+        "version": "v3.1",
+        "item_id": null,
+        "section": "첫날 오전 · 공통",
+        "owner": "인사 담당자"
+      },
+      "op": "add",
+      "current": null,
+      "proposed": "새 항목 · 담당 인사 (+입사자) · D+0: 공통 오리엔테이션에서 보안 수칙 · AI 사용 기준 안내",
+      "check": {
+        "method": "new_item",
+        "item_id": null,
+        "expect_present": null,
+        "keywords": [
+          "보안 수칙",
+          "AI 사용"
+        ],
+        "fields": {},
+        "version": null,
+        "text": null
+      },
+      "evidence_refs": [
+        "05#8-08-1",
+        "kms:ai-security-guide@2026-11-18#1부-수칙1",
+        "kms:ai-security-guide@2026-11-18#1부-수칙4"
+      ],
+      "quote": "회사가 승인하지 않은 AI · 외부 도구에 회사 정보를 넣지 않는다",
+      "judgement": "확정",
+      "reason": null,
+      "retro": [
+        {
+          "case_id": "E-15",
+          "name": "채다온",
+          "item_id": "ON-30",
+          "due": "2026-11-25",
+          "status": "반영됨",
+          "reason": null,
+          "evidence_refs": [
+            "cases:E-15#template_history",
+            "rules/evidence_rules.yaml#ON-30"
+          ]
+        }
+      ],
+      "reflection": {
+        "status": "반영됨",
+        "checked_on": "2026-11-23",
+        "observed_version": "v3.2",
+        "observed": "ON-30 공통 오리엔테이션: 보안 수칙 · AI 사용 기준",
+        "new_item_id": "ON-30",
+        "reason": null,
+        "decision": null
+      }
+    },
+    {
+      "proposal_id": "onboarding-checklist@ai-security-guide@2026-11-18/new-2/add",
+      "signal_id": "05#8-08-1",
+      "source": {
+        "doc_id": "ai-security-guide",
+        "version": "2026-11-18",
+        "effective_from": "2026-11-18",
+        "effective_to": null
+      },
+      "target": {
+        "doc_id": "onboarding-checklist",
+        "title": "온보딩 체크리스트 양식",
+        "version": "v3.1",
+        "item_id": null,
+        "section": "첫날 오전 · 공통",
+        "owner": "인사 담당자"
+      },
+      "op": "add",
+      "current": null,
+      "proposed": "새 항목 · 담당 입사자 (+인사) · D+0: 전사 보안 수칙 공지를 읽고 온보딩 스페이스에 회신",
+      "check": {
+        "method": "new_item",
+        "item_id": null,
+        "expect_present": null,
+        "keywords": [
+          "보안 수칙",
+          "회신"
+        ],
+        "fields": {},
+        "version": null,
+        "text": null
+      },
+      "evidence_refs": [
+        "05#8-08-1",
+        "kms:ai-security-guide@2026-11-18#1부-수칙1",
+        "kms:ai-security-guide@2026-11-18#1부-수칙4"
+      ],
+      "quote": "개인정보와 고객사 자료는 업무에 필요한 사람에게만 공유한다",
+      "judgement": "확정",
+      "reason": null,
+      "retro": [
+        {
+          "case_id": "E-15",
+          "name": "채다온",
+          "item_id": "ON-32",
+          "due": "2026-11-25",
+          "status": "반영됨",
+          "reason": null,
+          "evidence_refs": [
+            "cases:E-15#template_history",
+            "rules/evidence_rules.yaml#ON-32"
+          ]
+        }
+      ],
+      "reflection": {
+        "status": "반영됨",
+        "checked_on": "2026-11-23",
+        "observed_version": "v3.2",
+        "observed": "ON-32 전사 보안 수칙 공지 읽음 회신",
+        "new_item_id": "ON-32",
+        "reason": null,
+        "decision": null
+      }
+    },
+    {
+      "proposal_id": "wiki-security@ai-security-guide@2026-11-18/new-1/add",
+      "signal_id": "05#8-08-1",
+      "source": {
+        "doc_id": "ai-security-guide",
+        "version": "2026-11-18",
+        "effective_from": "2026-11-18",
+        "effective_to": null
+      },
+      "target": {
+        "doc_id": "wiki-security",
+        "title": "전사 위키 · 정보보안",
+        "version": null,
+        "item_id": null,
+        "section": "보안 수칙",
+        "owner": "경영관리 담당"
+      },
+      "op": "add",
+      "current": null,
+      "proposed": "「전사 보안 수칙 (2026-11-18)」 문단 추가: 수칙 1 ~ 4 와 새 도구 신청 절차",
+      "check": {
+        "method": "text",
+        "item_id": null,
+        "expect_present": null,
+        "keywords": [],
+        "fields": {},
+        "version": null,
+        "text": "회사가 승인하지 않은 AI · 외부 도구에 회사 정보를 넣지 않는다"
+      },
+      "evidence_refs": [
+        "05#8-08-1",
+        "kms:ai-security-guide@2026-11-18#1부-수칙1",
+        "kms:ai-security-guide@2026-11-18#1부-수칙4"
+      ],
+      "quote": "회사가 승인하지 않은 AI · 외부 도구에 회사 정보를 넣지 않는다",
+      "judgement": "확정",
+      "reason": null,
+      "retro": [],
+      "reflection": {
+        "status": "남음",
+        "checked_on": "2026-11-23",
+        "observed_version": null,
+        "observed": "11-18 보안 수칙 문단 없음",
+        "new_item_id": null,
+        "reason": null,
+        "decision": null
+      }
+    }
+  ],
+  "summary": {
+    "signals": 1,
+    "judgement": {
+      "확정": 6,
+      "확인 필요": 0
+    },
+    "reflection": {
+      "반영됨": 5,
+      "남음": 1,
+      "반영하지 않음": 0,
+      "확인 필요": 0
+    },
+    "retro": {
+      "반영됨": 2,
+      "남음": 0,
+      "확인 필요": 0
+    }
+  }
+}
