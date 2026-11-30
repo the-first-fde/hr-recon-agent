@@ -1,0 +1,754 @@
+{
+  "$defs": {
+    "ChangeProposal": {
+      "additionalProperties": false,
+      "description": "수정 초안 한 건. 원본은 사람이 고친다 (ADR-006). proposal_id 는 날마다 같아야 한다:\n{target.doc_id}@{source.version}/{기존 항목 item_id 또는 new-N}/{op}",
+      "properties": {
+        "check": {
+          "$ref": "#/$defs/ReflectionCheck"
+        },
+        "current": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Current"
+        },
+        "evidence_refs": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence Refs",
+          "type": "array"
+        },
+        "judgement": {
+          "enum": [
+            "확정",
+            "확인 필요"
+          ],
+          "title": "Judgement",
+          "type": "string"
+        },
+        "op": {
+          "enum": [
+            "add",
+            "modify",
+            "remove"
+          ],
+          "title": "Op",
+          "type": "string"
+        },
+        "proposal_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._@/-]*$",
+          "title": "Proposal Id",
+          "type": "string"
+        },
+        "proposed": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Proposed"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "maxLength": 60,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Quote"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reason"
+        },
+        "reflection": {
+          "$ref": "#/$defs/Reflection"
+        },
+        "retro": {
+          "items": {
+            "$ref": "#/$defs/RetroTarget"
+          },
+          "title": "Retro",
+          "type": "array"
+        },
+        "signal_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Signal Id"
+        },
+        "source": {
+          "$ref": "#/$defs/KnowledgeRef"
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        }
+      },
+      "required": [
+        "proposal_id",
+        "signal_id",
+        "source",
+        "target",
+        "op",
+        "current",
+        "proposed",
+        "check",
+        "evidence_refs",
+        "quote",
+        "judgement",
+        "reason",
+        "retro",
+        "reflection"
+      ],
+      "title": "ChangeProposal",
+      "type": "object"
+    },
+    "ChangeSignal": {
+      "additionalProperties": false,
+      "description": "변경 신호: 공지 메일 · 스페이스 공지 같은 업무 채널 이벤트. signal_id 는 이벤트 ref 그대로.",
+      "properties": {
+        "actor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Actor"
+        },
+        "channel": {
+          "enum": [
+            "gmail",
+            "chat",
+            "notion",
+            "drive"
+          ],
+          "title": "Channel",
+          "type": "string"
+        },
+        "judgement": {
+          "enum": [
+            "확정",
+            "확인 필요"
+          ],
+          "title": "Judgement",
+          "type": "string"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "knowledge": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KnowledgeRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reason"
+        },
+        "signal_id": {
+          "title": "Signal Id",
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Title"
+        },
+        "ts": {
+          "format": "date-time",
+          "title": "Ts",
+          "type": "string"
+        }
+      },
+      "required": [
+        "signal_id",
+        "channel",
+        "kind",
+        "ts",
+        "title",
+        "actor",
+        "knowledge",
+        "judgement",
+        "reason"
+      ],
+      "title": "ChangeSignal",
+      "type": "object"
+    },
+    "Decision": {
+      "additionalProperties": false,
+      "description": "「반영하지 않음」 결정. 담당자가 파파라치 전용 저장소에 남긴다 (리플레이: data/mock/decisions.jsonl).\n\n한 번 남긴 결정은 다시 묻지 않는다 (ADR-006 4). ref 는 그 기록의 위치 (노션 행 ID 또는 decisions.jsonl 줄).",
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        },
+        "by": {
+          "title": "By",
+          "type": "string"
+        },
+        "decision": {
+          "const": "반영하지 않음",
+          "title": "Decision",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Note"
+        },
+        "proposal_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._@/-]*$",
+          "title": "Proposal Id",
+          "type": "string"
+        },
+        "ref": {
+          "title": "Ref",
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposal_id",
+        "decision",
+        "by",
+        "at",
+        "note",
+        "ref"
+      ],
+      "title": "Decision",
+      "type": "object"
+    },
+    "FreshnessSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "judgement": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "propertyNames": {
+            "enum": [
+              "확정",
+              "확인 필요"
+            ]
+          },
+          "title": "Judgement",
+          "type": "object"
+        },
+        "reflection": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "propertyNames": {
+            "enum": [
+              "반영됨",
+              "남음",
+              "반영하지 않음",
+              "확인 필요"
+            ]
+          },
+          "title": "Reflection",
+          "type": "object"
+        },
+        "retro": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "propertyNames": {
+            "enum": [
+              "반영됨",
+              "남음",
+              "확인 필요"
+            ]
+          },
+          "title": "Retro",
+          "type": "object"
+        },
+        "signals": {
+          "minimum": 0,
+          "title": "Signals",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "signals",
+        "judgement",
+        "reflection",
+        "retro"
+      ],
+      "title": "FreshnessSummary",
+      "type": "object"
+    },
+    "KnowledgeRef": {
+      "additionalProperties": false,
+      "description": "근거가 된 지식 한 판을 가리키는 값. KnowledgeDoc(E3-07) 의 id · version · 기간을 그대로 옮긴다.\n\ndoc_id 는 KnowledgeDoc.id 와 **같은 값**이다 (이름만 출력 안에서 signal_id · proposal_id 와 구분하려고 doc_id).\n엔진은 손으로 채우지 말고 KnowledgeRef.of(doc) 로 만든다. effective_from ~ effective_to 가 판별 유효 범위.",
+      "properties": {
+        "doc_id": {
+          "title": "Doc Id",
+          "type": "string"
+        },
+        "effective_from": {
+          "format": "date",
+          "title": "Effective From",
+          "type": "string"
+        },
+        "effective_to": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Effective To"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "doc_id",
+        "version",
+        "effective_from",
+        "effective_to"
+      ],
+      "title": "KnowledgeRef",
+      "type": "object"
+    },
+    "Reflection": {
+      "additionalProperties": false,
+      "properties": {
+        "checked_on": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Checked On"
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "new_item_id": {
+          "anyOf": [
+            {
+              "pattern": "^ON-\\d{2}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "New Item Id"
+        },
+        "observed": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Observed"
+        },
+        "observed_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Observed Version"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reason"
+        },
+        "status": {
+          "enum": [
+            "반영됨",
+            "남음",
+            "반영하지 않음",
+            "확인 필요"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "checked_on",
+        "observed_version",
+        "observed",
+        "new_item_id",
+        "reason",
+        "decision"
+      ],
+      "title": "Reflection",
+      "type": "object"
+    },
+    "ReflectionCheck": {
+      "additionalProperties": false,
+      "description": "반영 확인 기준 (ADR-006 4 · 07 9절). 문자열은 normalize_text 뒤에 비교한다.",
+      "properties": {
+        "expect_present": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Expect Present"
+        },
+        "fields": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Fields",
+          "type": "object"
+        },
+        "item_id": {
+          "anyOf": [
+            {
+              "pattern": "^ON-\\d{2}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Item Id"
+        },
+        "keywords": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Keywords",
+          "type": "array"
+        },
+        "method": {
+          "enum": [
+            "item_presence",
+            "new_item",
+            "field_values",
+            "field_contains",
+            "template_version",
+            "text"
+          ],
+          "title": "Method",
+          "type": "string"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Text"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version"
+        }
+      },
+      "required": [
+        "method",
+        "item_id",
+        "expect_present",
+        "keywords",
+        "fields",
+        "version",
+        "text"
+      ],
+      "title": "ReflectionCheck",
+      "type": "object"
+    },
+    "RetroTarget": {
+      "additionalProperties": false,
+      "description": "소급 대상: 바뀐 내용이 생기기 전에 온보딩을 시작한 진행 중 입사자 (ADR-007 3).\n\nstatus 는 「그 사람 체크리스트에 반영됐나」다. 항목을 실제로 끝냈는지는 status.json 이 판정한다.",
+      "properties": {
+        "case_id": {
+          "title": "Case Id",
+          "type": "string"
+        },
+        "due": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Due"
+        },
+        "evidence_refs": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence Refs",
+          "type": "array"
+        },
+        "item_id": {
+          "anyOf": [
+            {
+              "pattern": "^ON-\\d{2}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Item Id"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reason"
+        },
+        "status": {
+          "enum": [
+            "반영됨",
+            "남음",
+            "확인 필요"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "case_id",
+        "name",
+        "item_id",
+        "due",
+        "status",
+        "reason",
+        "evidence_refs"
+      ],
+      "title": "RetroTarget",
+      "type": "object"
+    },
+    "Target": {
+      "additionalProperties": false,
+      "description": "고칠 위치와 고칠 사람. 기존 항목이면 item_id, 새로 넣거나 항목이 아닌 문단이면 section.",
+      "properties": {
+        "doc_id": {
+          "title": "Doc Id",
+          "type": "string"
+        },
+        "item_id": {
+          "anyOf": [
+            {
+              "pattern": "^ON-\\d{2}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Item Id"
+        },
+        "owner": {
+          "title": "Owner",
+          "type": "string"
+        },
+        "section": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Section"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version"
+        }
+      },
+      "required": [
+        "doc_id",
+        "title",
+        "version",
+        "item_id",
+        "section",
+        "owner"
+      ],
+      "title": "Target",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "as_of": {
+      "format": "date-time",
+      "title": "As Of",
+      "type": "string"
+    },
+    "knowledge_version": {
+      "title": "Knowledge Version",
+      "type": "string"
+    },
+    "proposals": {
+      "items": {
+        "$ref": "#/$defs/ChangeProposal"
+      },
+      "title": "Proposals",
+      "type": "array"
+    },
+    "rules_version": {
+      "title": "Rules Version",
+      "type": "string"
+    },
+    "runner": {
+      "enum": [
+        "pipeline",
+        "baseline",
+        "sample"
+      ],
+      "title": "Runner",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "signals": {
+      "items": {
+        "$ref": "#/$defs/ChangeSignal"
+      },
+      "title": "Signals",
+      "type": "array"
+    },
+    "summary": {
+      "$ref": "#/$defs/FreshnessSummary"
+    }
+  },
+  "required": [
+    "schema_version",
+    "as_of",
+    "runner",
+    "rules_version",
+    "knowledge_version",
+    "signals",
+    "proposals",
+    "summary"
+  ],
+  "title": "FreshnessFile",
+  "type": "object"
+}

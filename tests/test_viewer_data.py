@@ -99,6 +99,9 @@ def test_missing_score_is_none(tmp_path):
 def test_available_files_lists_sample_last():
     files = available_files()
     assert SAMPLE_PATH in files and files[-1].parent == SAMPLE_PATH.parent
+    assert all(f.name != "freshness.sample.json" for f in files)   # 다른 계약 파일은 상태 화면에 안 뜬다
+    for f in files:
+        load(f)                                                      # 목록의 모든 파일이 열린다
     assert all(f.suffix == ".json" for f in files)
 
 

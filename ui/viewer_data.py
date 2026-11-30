@@ -82,13 +82,14 @@ def safe_input_path(path: str | Path, allowed: tuple[Path, ...] = ALLOWED_DIRS) 
 def available_files() -> list[Path]:
     """뷰어가 열 수 있는 파일 목록. 사용자는 이 목록에서 고르기만 한다 (경로를 직접 입력하지 않음).
 
-    순서: 판정기별 bundle.json (엔진 → 기준선) → 판정기별 날짜 status.json (최근부터) → docs/samples/*.json
+    순서: 판정기별 bundle.json (엔진 → 기준선) → 판정기별 날짜 status.json (최근부터) → docs/samples/status*.json
+    (freshness.sample.json 은 형식이 달라 여기서 빼고, 최신화 탭 E8-07 이 따로 읽는다)
     """
     runs = [REPLAY_ROOT / r for r in RUNNER_ORDER if (REPLAY_ROOT / r).is_dir()]
     files: list[Path] = [r / "bundle.json" for r in runs if (r / "bundle.json").exists()]
     for r in runs:
         files += sorted(r.glob("*/status.json"), reverse=True)
-    files += sorted(SAMPLE_PATH.parent.glob("*.json"))
+    files += sorted(SAMPLE_PATH.parent.glob("status*.json"))
     return files
 
 

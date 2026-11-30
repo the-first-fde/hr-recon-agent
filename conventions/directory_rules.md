@@ -12,7 +12,7 @@ hr-recon-agent/
 ├─ .streamlit/                뷰어 설정. Deploy 버튼 · 사용 통계 끔 (ADR-005)
 ├─ docs/                      설계 문서. 번호 순서로 읽힌다
 │  ├─ decisions/              ADR. 한 번 결정하면 고치지 않고 새 ADR로 뒤집는다
-│  └─ samples/                계약 예시 파일 (손으로 만든 작은 JSON). 실행 결과는 넣지 않는다
+│  └─ samples/                계약 예시 파일 (작은 JSON). 실행 결과는 넣지 않는다. freshness/<날짜>/ 는 scripts/build_freshness_samples.py 로 만든다
 ├─ conventions/               팀 작업 규칙 (이 문서 포함)
 ├─ backlog/                   BACKLOG.md 하나
 ├─ rules/                     판정 엔진의 입력 규칙 (YAML)
