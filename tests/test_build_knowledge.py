@@ -1,0 +1,507 @@
+"""E8-10: 합성 원본으로 지식 생성과 실패 시 출력 격리를 검증한다."""
+import csv
+from datetime import date
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from recon.knowledge import load_knowledge
+from scripts import build_knowledge as build
+
+COLUMNS = ['단계', '항목ID', '기준일', '항목', '담당', '함께', '조건',
+           '완료 기준', '안내 문서', '비고', '완료', '완료일']
+CHANGELOG = '''# Synthetic history
+## 1. 판 요약
+| 판 | 적용일 |
+|---|---|
+| v3 | 2026-07 |
+| v3.1 | 2026-09-03 |
+| v3.2 | 2026-11-19 |
+## 2. 변경 목록
+| 날짜 | 판 | 근거 | 항목 ID | 변경 | 변경 전 | 변경 후 |
+|---|---|---|---|---|---|---|
+| 2026-09-03 | v3.1 | 총무 (2026-08-27) | ON-03 | 추가 | - | SYNTHETIC_GA_NEW |
+| 2026-09-03 | v3.1 | 총무 (2026-08-27) | ON-01 | 수정 | SYNTHETIC_OLDEST | SYNTHETIC_MIDDLE |
+| 2026-11-19 | v3.2 | 보안 (2026-11-18 공지) | ON-01 | 수정 | SYNTHETIC_MIDDLE | SYNTHETIC_LATEST |
+| 2026-11-19 | v3.2 | 보안 (2026-11-18 공지) | ON-04 | 추가 | - | SYNTHETIC_NEW_A |
+| 2026-11-19 | v3.2 | 보안 (2026-11-18 공지) | ON-05 | 추가 | - | SYNTHETIC_NEW_B |
+## 3. 합성 절차
+### 무엇이 바뀌었나
+SYNTHETIC_PROCEDURE
+| 구분 | 절차 |
+|---|---|
+| 가짜 유형 | 합성 절차 내용 |
+### 이후 설명
+SYNTHETIC_PROCEDURE_EXCLUDED
+## 4. 기타
+SYNTHETIC_OTHER_EXCLUDED
+'''
+GUIDE = '''# Synthetic guide
+## 1부. 전사 보안 수칙
+SYNTHETIC_POLICY
+### 합성 세부 절
+합성 가이드 세부 내용
+## 2부. 담당자 메모
+SYNTHETIC_MEMO_EXCLUDED
+'''
+
+
+@pytest.fixture
+def raw(tmp_path):
+    root = tmp_path / 'raw'
+    template = root / '02_온보딩' / '02_온보딩_체크리스트_양식.csv'
+    template.parent.mkdir(parents=True)
+    with template.open('w', encoding='utf-8-sig', newline='') as stream:
+        writer = csv.DictWriter(stream, fieldnames=COLUMNS)
+        writer.writeheader()
+        for number in range(1, 57):
+            row = dict.fromkeys(COLUMNS, '')
+            row.update({'단계': '가짜 단계', '항목ID': f'ON-{number:02d}',
+                        '기준일': 'D+0', '항목': f'SYNTHETIC_TASK_{number}',
+                        '담당': '가짜 역할', '완료 기준': '합성 완료 기준',
+                        '완료': 'PRIVATE_CHECK', '완료일': 'PRIVATE_DATE'})
+            if number in (1, 4, 5):
+                row['비고'] = 'v3.2 합성 주석'
+            if number == 3:
+                row['비고'] = 'v3.1 합성 주석'
+            if number == 1:
+                row['완료 기준'] = 'SYNTHETIC_LATEST'
+            writer.writerow(row)
+    (template.parent / '04_온보딩_체크리스트_변경기록.md').write_text(CHANGELOG)
+    (template.parent / '02_온보딩_체크리스트_양식.md').write_text(
+        '# 합성 설명\nSYNTHETIC_TEMPLATE_DESCRIPTION_EXCLUDED\n')
+    guide = root / '00_공통' / '05_AI_사용_보안_가이드.md'
+    guide.parent.mkdir()
+    guide.write_text(GUIDE)
+    # 선택 대상이 아닌 파일은 읽으면 디코딩부터 실패한다.
+    for path in [template.parent / '03_예시.md', root / 'labels.jsonl',
+                 root / 'ground_truth' / 'answer.md']:
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b'\xff')
+    return root
+
+
+def run(raw, out):
+    return build.main(['--raw', str(raw), '--out', str(out)])
+
+
+def test_five_documents_metadata_and_active_items(raw, tmp_path):
+    out = tmp_path / 'knowledge'
+    assert run(raw, out) == 0
+    base = load_knowledge(out)
+    assert len(base.docs) == 5
+    versions = base.get('onboarding-checklist')
+    assert [doc.version for doc in versions] == ['v3', 'v3.1', 'v3.2']
+    assert [doc.effective_from for doc in versions] == [
+        date(2026, 7, 1), date(2026, 9, 3), date(2026, 11, 19)]
+    assert [doc.effective_to for doc in versions] == [
+        date(2026, 9, 3), date(2026, 11, 19), None]
+    assert [len(doc.item_ids) for doc in versions] == [53, 54, 56]
+    assert set(versions[0].item_ids) == set(versions[2].item_ids) - {'ON-03', 'ON-04', 'ON-05'}
+    assert set(versions[1].item_ids) == set(versions[2].item_ids) - {'ON-04', 'ON-05'}
+    for doc in base.docs:
+        assert doc.access_scope == 'llm_allowed'
+        assert doc.body.splitlines()[0].startswith('<!-- build_knowledge.py: data/raw/')
+        assert doc.source in doc.body.splitlines()[0]
+    for identifier, kind, day in [('ai-security-guide', 'policy', date(2026, 11, 18)),
+                                   ('ga-procedure', 'procedure', date(2026, 8, 27))]:
+        doc, = base.get(identifier)
+        assert (doc.kind, doc.version, doc.effective_from, doc.effective_to) == (
+            kind, day.isoformat(), day, None)
+        assert doc.item_ids == ()
+        assert 'ON-' not in doc.body
+    assert all(doc.kind == 'template' for doc in versions)
+
+
+def test_reverse_history_and_section_boundaries(raw, tmp_path):
+    out = tmp_path / 'knowledge'
+    assert run(raw, out) == 0
+    base = load_knowledge(out)
+    oldest, middle, latest = base.get('onboarding-checklist')
+    assert 'SYNTHETIC_OLDEST' in oldest.body
+    assert 'SYNTHETIC_MIDDLE' in middle.body
+    assert 'SYNTHETIC_LATEST' in latest.body
+    for doc, expected_summary in ((oldest, 'SYNTHETIC_OLDEST'), (middle, 'SYNTHETIC_MIDDLE')):
+        assert 'SYNTHETIC_LATEST' not in doc.body
+        assert 'v3.2' not in doc.body
+        assert 'ON-04' not in doc.body and 'ON-05' not in doc.body
+        restored_row = next(line for line in doc.body.splitlines() if line.startswith('| ON-01 |'))
+        assert restored_row.split('|')[-2].strip() == expected_summary
+    assert 'v3.1' not in oldest.body and 'ON-03' not in oldest.body
+    assert 'SYNTHETIC_MIDDLE' not in oldest.body
+    for doc in (oldest, middle, latest):
+        assert 'PRIVATE_CHECK' not in doc.body and 'PRIVATE_DATE' not in doc.body
+        assert 'SYNTHETIC_TEMPLATE_DESCRIPTION_EXCLUDED' not in doc.body
+        assert doc.source == 'data/raw/02_온보딩/02_온보딩_체크리스트_양식.csv'
+    policy, = base.get('ai-security-guide')
+    procedure, = base.get('ga-procedure')
+    assert 'SYNTHETIC_POLICY' in policy.body
+    assert '합성 가이드 세부 내용' in policy.body
+    assert 'SYNTHETIC_MEMO_EXCLUDED' not in policy.body
+    assert 'SYNTHETIC_PROCEDURE' in procedure.body
+    assert 'SYNTHETIC_PROCEDURE_EXCLUDED' not in procedure.body
+    assert 'SYNTHETIC_OTHER_EXCLUDED' not in procedure.body
+
+
+@pytest.mark.parametrize('mutation', [
+    'missing_file', 'missing_section', 'missing_columns', 'unknown_item',
+    'invalid_date', 'missing_version', 'invalid_change_date', 'missing_change_column',
+    'missing_policy_date', 'policy_item_leak', 'future_label', 'duplicate_item',
+    'missing_procedure_section', 'empty_policy', 'missing_version_column',
+    'missing_procedure_table', 'missing_guide_section', 'future_label_adjacent',
+])
+def test_invalid_inputs_write_nothing_and_do_not_echo_content(raw, tmp_path, capsys, mutation):
+    template, = raw.glob('02_*/*.csv')
+    changelog, = raw.glob('02_*/04_*.md')
+    guide, = raw.glob('00_*/05_*.md')
+    if mutation == 'missing_file':
+        template.unlink()
+    elif mutation == 'missing_columns':
+        template.write_text('항목ID,SYNTHETIC_SECRET\nON-01,secret\n')
+    elif mutation == 'duplicate_item':
+        template.write_text(template.read_text(encoding='utf-8-sig').replace('ON-56', 'ON-55'))
+    elif mutation == 'missing_guide_section':
+        guide.write_text(GUIDE.replace('## 1부.', '## 9부.'))
+    elif mutation in ('policy_item_leak', 'empty_policy'):
+        guide.write_text(GUIDE.replace('SYNTHETIC_POLICY', 'ON-01 SYNTHETIC_SECRET')
+                         if mutation == 'policy_item_leak' else '## 1부.\n## 2부.\n')
+    else:
+        replacements = {
+            'missing_section': ('## 2. 변경 목록', '## 9. SYNTHETIC_SECRET'),
+            'unknown_item': ('ON-01', 'ON-99 SYNTHETIC_SECRET'),
+            'invalid_date': ('2026-07', '2026-99 SYNTHETIC_SECRET'),
+            'missing_version': ('| v3 | 2026-07 |', ''),
+            'invalid_change_date': ('2026-09-03 | v3.1', '2026-99-03 | v3.1'),
+            'missing_change_column': ('| 변경 |', '| SYNTHETIC_SECRET |'),
+            'missing_policy_date': ('2026-11-18 공지', 'SYNTHETIC_SECRET'),
+            'future_label': ('SYNTHETIC_MIDDLE | SYNTHETIC_LATEST', 'v3.2 SYNTHETIC_SECRET | SYNTHETIC_LATEST'),
+            'future_label_adjacent': ('SYNTHETIC_MIDDLE | SYNTHETIC_LATEST', 'v3.2에서 SYNTHETIC_SECRET | SYNTHETIC_LATEST'),
+            'missing_procedure_section': ('### 무엇이 바뀌었나', '### SYNTHETIC_SECRET'),
+            'missing_version_column': ('| 판 | 적용일 |', '| SYNTHETIC_SECRET | 적용일 |'),
+            'missing_procedure_table': ('| 구분 | 절차 |\n|---|---|\n| 가짜 유형 | 합성 절차 내용 |', ''),
+        }
+        before, after = replacements[mutation]
+        changelog.write_text(CHANGELOG.replace(before, after))
+    out = tmp_path / 'knowledge'
+    out.mkdir()
+    existing = out / 'unrelated.txt'
+    existing.write_text('keep')
+    assert run(raw, out) == 1
+    assert list(out.iterdir()) == [existing]
+    error = capsys.readouterr().err
+    assert error and 'SYNTHETIC_SECRET' not in error
+    assert 'SYNTHETIC_LATEST' not in error
+    assert str(raw) in error or 'data/raw/' in error
+
+
+def test_plain_procedure_marker_stops_after_table(raw, tmp_path):
+    changelog, = raw.glob('02_*/04_*.md')
+    changelog.write_text(CHANGELOG.replace('### 무엇이 바뀌었나', '**무엇이 바뀌었나**')
+                         .replace('### 이후 설명', '합성 뒷부분 설명'))
+    out = tmp_path / 'knowledge'
+    assert run(raw, out) == 0
+    doc, = load_knowledge(out).get('ga-procedure')
+    assert '합성 절차 내용' in doc.body
+    assert '합성 뒷부분 설명' not in doc.body
+    assert 'SYNTHETIC_PROCEDURE_EXCLUDED' not in doc.body
+
+
+def test_loader_validation_failure_preserves_existing_output(raw, tmp_path, monkeypatch, capsys):
+    out = tmp_path / 'knowledge'
+    assert run(raw, out) == 0
+    before = {path.name: path.read_bytes() for path in out.iterdir()}
+
+    def reject(_root):
+        raise build.KnowledgeError('SYNTHETIC_SECRET')
+
+    monkeypatch.setattr(build, 'load_knowledge', reject)
+    assert run(raw, out) == 1
+    assert {path.name: path.read_bytes() for path in out.iterdir()} == before
+    assert 'SYNTHETIC_SECRET' not in capsys.readouterr().err
+
+
+def test_deterministic_and_preserves_unrelated_files(raw, tmp_path):
+    out = tmp_path / 'knowledge'
+    out.mkdir()
+    other = out / 'handwritten.md'
+    other.write_text('untouched')
+    assert run(raw, out) == 0
+    first = {p.name: p.read_bytes() for p in out.iterdir()}
+    assert run(raw, out) == 0
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == first
+    assert other.read_text() == 'untouched'
+    assert set(first) == {'handwritten.md', 'onboarding-checklist_v3.md',
+                          'onboarding-checklist_v3.1.md', 'onboarding-checklist_v3.2.md',
+                          'ai-security-guide_2026-11-18.md', 'ga-procedure_2026-08-27.md'}
+
+
+def test_cli_entrypoint(raw, tmp_path):
+    result = subprocess.run([sys.executable, 'scripts/build_knowledge.py', '--raw', str(raw),
+                             '--out', str(tmp_path / 'cli')], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert len(load_knowledge(tmp_path / 'cli').docs) == 5
+
+
+SUMMARY_WITH_HISTORY = '''## 1. 판별 요약
+| 판 | 시기 | 무엇이 바뀌었나 | 관리한 곳 |
+|---|---|---|---|
+| v1 | 2023년 | SYNTHETIC_V1 | 합성 위치 |
+| v2 | 2024년 | SYNTHETIC_V2 | 합성 위치 |
+| v3 | 2026-07 | SYNTHETIC_V3 | 합성 위치 |
+| v3.1 | 2026-09-03 | SYNTHETIC_V31 | 합성 위치 |
+| v3.2 | 2026-11-19 | SYNTHETIC_V32 | 합성 위치 |
+'''
+
+
+def test_revision1_summary_skips_out_of_scope_year_only_rows(raw):
+    changelog, = raw.glob('02_*/04_*.md')
+    changelog.write_text(SUMMARY_WITH_HISTORY + '## 2. 합성 다음 절\n')
+    assert build.read_version_dates(changelog) == {
+        'v3': date(2026, 7, 1), 'v3.1': date(2026, 9, 3), 'v3.2': date(2026, 11, 19)}
+
+
+@pytest.mark.parametrize('missing', ['v3', 'v3.1', 'v3.2', 'all'])
+def test_revision1_summary_still_requires_every_supported_version(raw, tmp_path, capsys, missing):
+    changelog, = raw.glob('02_*/04_*.md')
+    summary = '\n'.join(line for line in SUMMARY_WITH_HISTORY.splitlines()
+                        if not any(line.startswith(f'| {version} |') for version in
+                                   (build.VERSIONS if missing == 'all' else (missing,))))
+    changelog.write_text(summary + '\n## 2.' + CHANGELOG.split('## 2.', 1)[1])
+    out = tmp_path / 'knowledge'
+    assert run(raw, out) == 1
+    assert not out.exists()
+    assert 'SYNTHETIC_' not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('version, expected', [('v3.1', date(2026, 8, 27)),
+                                               ('v3.2', date(2026, 11, 18))])
+def test_revision1_evidence_skips_undated_rows_and_accepts_both_date_forms(raw, version, expected):
+    changelog, = raw.glob('02_*/04_*.md')
+    text = CHANGELOG.replace('총무 (2026-08-27)', '합성 절차 (2026-08-27 공지)')
+    text = text.replace('보안 (2026-11-18 공지)', '합성 보안 공지 (2026-11-18)')
+    text = text.replace('| 합성 절차 (2026-08-27 공지) | ON-01',
+                        '| 합성 누락 (합성 문서) | ON-01')
+    text = text.replace('| 합성 보안 공지 (2026-11-18) | ON-05',
+                        '| 합성 누락 (합성 문서) | ON-05')
+    changelog.write_text(text)
+    assert build.evidence_date(build.read_changes(changelog), version, changelog) == expected
+
+
+@pytest.mark.parametrize('version, before, after', [
+    ('v3.1', '총무 (2026-08-27) | ON-01', '합성 절차 (2026-08-28 공지) | ON-01'),
+    ('v3.2', '보안 (2026-11-18 공지) | ON-05', '합성 보안 (2026-11-17) | ON-05'),
+])
+def test_revision1_conflicting_evidence_dates_write_nothing(raw, tmp_path, capsys, version, before, after):
+    changelog, = raw.glob('02_*/04_*.md')
+    changelog.write_text(CHANGELOG.replace(before, after))
+    out = tmp_path / 'knowledge'
+    assert run(raw, out) == 1
+    assert not out.exists()
+    assert capsys.readouterr().err.strip() == f'{changelog}: 2: 근거/날짜'
+
+
+def test_revision1_bold_procedure_paragraph_preserves_inline_body_only(raw, tmp_path):
+    changelog, = raw.glob('02_*/04_*.md')
+    text = CHANGELOG.replace('## 3. 합성 절차', '## 3. 사례 1: 합성 사례')
+    text = text.replace('### 무엇이 바뀌었나\nSYNTHETIC_PROCEDURE',
+                        '**무엇이 바뀌었나.** SYNTHETIC_INLINE_PROCEDURE\n\nSYNTHETIC_PROCEDURE')
+    text = text.replace('### 이후 설명', '**인사 담당자가 알게 된 경로.** SYNTHETIC_NEXT_PARAGRAPH')
+    changelog.write_text(text)
+    out = tmp_path / 'knowledge'
+    assert run(raw, out) == 0
+    doc, = load_knowledge(out).get('ga-procedure')
+    assert 'SYNTHETIC_INLINE_PROCEDURE' in doc.body
+    assert 'SYNTHETIC_PROCEDURE' in doc.body
+    assert '합성 절차 내용' in doc.body
+    assert 'SYNTHETIC_NEXT_PARAGRAPH' not in doc.body
+    assert 'SYNTHETIC_PROCEDURE_EXCLUDED' not in doc.body
+
+
+def test_revision1_dated_guide_heading_preserves_only_part_one(raw, tmp_path):
+    guide, = raw.glob('00_*/05_*.md')
+    guide.write_text(GUIDE.replace('## 1부. 전사 보안 수칙',
+                                  '## 1부. 전사 보안 수칙 (2026-11-18 공지 요지)'))
+    out = tmp_path / 'knowledge'
+    assert run(raw, out) == 0
+    doc, = load_knowledge(out).get('ai-security-guide')
+    assert 'SYNTHETIC_POLICY' in doc.body
+    assert '합성 가이드 세부 내용' in doc.body
+    assert 'SYNTHETIC_MEMO_EXCLUDED' not in doc.body
+
+
+def test_revision1_combined_described_formats_build_five_documents(raw, tmp_path):
+    changelog, = raw.glob('02_*/04_*.md')
+    text = SUMMARY_WITH_HISTORY + '## 2.' + CHANGELOG.split('## 2.', 1)[1]
+    text = text.replace('총무 (2026-08-27)', '합성 절차 (2026-08-27 공지)')
+    text = text.replace('보안 (2026-11-18 공지)', '합성 보안 공지 (2026-11-18)')
+    text = text.replace('합성 절차 (2026-08-27 공지) | ON-01', '합성 누락 (합성 문서) | ON-01')
+    text = text.replace('합성 보안 공지 (2026-11-18) | ON-05', '합성 누락 (합성 문서) | ON-05')
+    text = text.replace('## 3. 합성 절차', '## 3. 사례 1: 합성 사례')
+    text = text.replace('### 무엇이 바뀌었나', '**무엇이 바뀌었나.** SYNTHETIC_INLINE')
+    text = text.replace('### 이후 설명', '**인사 담당자가 알게 된 경로.** SYNTHETIC_EXCLUDED')
+    changelog.write_text(text)
+    guide, = raw.glob('00_*/05_*.md')
+    guide.write_text(GUIDE.replace('## 1부. 전사 보안 수칙',
+                                  '## 1부. 전사 보안 수칙 (2026-11-18 공지 요지)'))
+    out = tmp_path / 'knowledge'
+    assert run(raw, out) == 0
+    base = load_knowledge(out)
+    assert len(base.docs) == 5
+    assert [len(doc.item_ids) for doc in base.get('onboarding-checklist')] == [53, 54, 56]
+    assert base.get('ga-procedure')[0].effective_from == date(2026, 8, 27)
+    assert base.get('ai-security-guide')[0].effective_from == date(2026, 11, 18)
+    assert 'SYNTHETIC_INLINE' in base.get('ga-procedure')[0].body
+    assert 'SYNTHETIC_EXCLUDED' not in base.get('ga-procedure')[0].body
+
+
+@pytest.mark.parametrize('column', ['변경', '추가/수정', '구분', '유형'])
+def test_revision2_change_column_and_existing_aliases(raw, tmp_path, column):
+    changelog, = raw.glob('02_*/04_*.md')
+    changelog.write_text(CHANGELOG.replace('| 변경 |', f'| {column} |'))
+    changes = build.read_changes(changelog)
+    assert [(change.item_id, change.operation) for change in changes] == [
+        ('ON-03', '추가'), ('ON-01', '수정'), ('ON-01', '수정'),
+        ('ON-04', '추가'), ('ON-05', '추가')]
+    out = tmp_path / 'knowledge'
+    assert run(raw, out) == 0
+    base = load_knowledge(out)
+    assert len(base.docs) == 5
+    assert [len(doc.item_ids) for doc in base.get('onboarding-checklist')] == [53, 54, 56]
+
+
+@pytest.mark.parametrize('older, newer, expected_changed', [
+    ('v3', 'v3.1', {'ON-01', 'ON-03'}),
+    ('v3.1', 'v3.2', {'ON-01', 'ON-04', 'ON-05'}),
+])
+def test_revision3_only_changelog_items_have_different_row_bytes(
+        raw, tmp_path, older, newer, expected_changed):
+    out = tmp_path / 'knowledge'
+    assert run(raw, out) == 0
+    docs = {doc.version: doc for doc in load_knowledge(out).get('onboarding-checklist')}
+
+    def rows_by_id(doc):
+        return {line.split(b'|')[1].strip().decode('ascii'): line
+                for line in doc.path.read_bytes().splitlines(keepends=True)
+                if line.startswith(b'| ON-')}
+
+    old_rows, new_rows = rows_by_id(docs[older]), rows_by_id(docs[newer])
+    changed = {item for item in old_rows.keys() | new_rows.keys()
+               if old_rows.get(item) != new_rows.get(item)}
+    changelog, = raw.glob('02_*/04_*.md')
+    declared = {change.item_id for change in build.read_changes(changelog)
+                if change.version == newer}
+    assert declared == expected_changed
+    assert changed == declared
+
+
+def test_revision3_all_versions_have_summary_column_and_empty_unrestored_cells(raw, tmp_path):
+    out = tmp_path / 'knowledge'
+    assert run(raw, out) == 0
+    docs = load_knowledge(out).get('onboarding-checklist')
+    expected_header = '| ' + ' | '.join(build.FIELDS + (build.SUMMARY,)) + ' |'
+    for doc in docs:
+        lines = doc.body.splitlines()
+        assert [line for line in lines if line.startswith('| 항목ID |')] == [expected_header]
+        for line in lines:
+            if not line.startswith('| ON-'):
+                continue
+            cells = [cell.strip() for cell in line.split('|')[1:-1]]
+            assert len(cells) == 10
+            if doc.version == 'v3.2' or cells[0] != 'ON-01':
+                assert cells[-1] == ''
+            else:
+                assert cells[-1] == ('SYNTHETIC_OLDEST' if doc.version == 'v3'
+                                     else 'SYNTHETIC_MIDDLE')
+
+
+@pytest.mark.parametrize('failure', ['write', 'replace'])
+@pytest.mark.parametrize('position', [1, 3, 5])
+@pytest.mark.parametrize('existing', [False, True])
+def test_review1_output_failure_restores_directory(raw, tmp_path, monkeypatch, capsys,
+                                                 failure, position, existing):
+    import os
+
+    out = tmp_path / 'knowledge'
+    out.mkdir()
+    docs = build.build_all(raw)
+    if existing:
+        for name in docs:
+            (out / name).write_bytes(f'OLD:{name}'.encode())
+    (out / 'unrelated.md').write_bytes(b'untouched')
+    before = {path.name: path.read_bytes() for path in out.iterdir()}
+    calls = 0
+    original_write = Path.write_text
+    original_replace = os.replace
+
+    def write(path, *args, **kwargs):
+        nonlocal calls
+        if failure == 'write' and path.parent == out:
+            calls += 1
+            if calls == position:
+                # 일부만 쓴 임시 파일도 남기지 않아야 한다.
+                path.write_bytes(b'PARTIAL')
+                raise OSError('SYNTHETIC_SECRET')
+        return original_write(path, *args, **kwargs)
+
+    def replace(source, target):
+        nonlocal calls
+        if failure == 'replace':
+            calls += 1
+            if calls == position:
+                raise OSError('SYNTHETIC_SECRET')
+        return original_replace(source, target)
+
+    monkeypatch.setattr(Path, 'write_text', write)
+    monkeypatch.setattr(os, 'replace', replace)
+    assert run(raw, out) == 1
+    assert {path.name: path.read_bytes() for path in out.iterdir()} == before
+    assert 'SYNTHETIC_SECRET' not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('source', ['template', 'changelog'])
+def test_review1_future_label_in_source_filename_fails_before_output(raw, tmp_path, source):
+    pattern = '02_*/02_*.csv' if source == 'template' else '02_*/04_*.md'
+    path, = raw.glob(pattern)
+    path.rename(path.with_name(path.stem + '_v3.2' + path.suffix))
+    out = tmp_path / 'knowledge'
+    assert run(raw, out) == 1
+    assert not out.exists()
+
+
+def test_review1_all_five_files_are_staged_before_replacement(raw, tmp_path, monkeypatch):
+    import os
+
+    out = tmp_path / 'knowledge'
+    docs = build.build_all(raw)
+    original_replace = os.replace
+    replaced = []
+
+    def replace(source, target):
+        assert Path(source).parent == out
+        assert Path(target).parent == out
+        if not replaced:
+            staged = [path.read_bytes() for path in out.iterdir()]
+            assert sorted(staged) == sorted(content.encode('utf-8') for content in docs.values())
+        replaced.append(Path(target).name)
+        return original_replace(source, target)
+
+    monkeypatch.setattr(os, 'replace', replace)
+    assert run(raw, out) == 0
+    assert set(replaced) == set(docs)
+    assert {path.name: path.read_text() for path in out.iterdir()} == docs
+
+
+def test_review1_failed_write_removes_new_output_directory(raw, tmp_path, monkeypatch):
+    out = tmp_path / 'knowledge'
+    original_write = Path.write_text
+
+    def write(path, *args, **kwargs):
+        if path.parent == out:
+            raise OSError('SYNTHETIC_SECRET')
+        return original_write(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'write_text', write)
+    assert run(raw, out) == 1
+    assert not out.exists()
