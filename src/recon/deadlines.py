@@ -1,6 +1,6 @@
 """② 기한 계산. 규칙: docs/02_status_model.md 1절. 백로그: E3-01 · E3-02 (이종은).
 
-완료 기준: 채다온 56개 항목 기한이 데이터팩 03 기한과 모두 같다.
+완료 기준: E3-01 54개 항목 기한 일치, retro_due 2개는 E3-08에서 처리한다.
 """
 from __future__ import annotations
 
@@ -8,6 +8,9 @@ import re
 from datetime import date, timedelta
 
 from recon.models import Case
+
+_CAREER_CONDITION = "career"
+_LAPTOP_CONDITION = "laptop"
 
 
 def due_date(due_expr: str, case: Case, holidays: set[date] | None = None) -> date:
@@ -46,4 +49,24 @@ def _previous_business_day(day: date, holidays: frozenset[date]) -> date:
 
 def applies(condition: str | None, case: Case) -> bool:
     """`career` · `laptop` 조건 항목이 케이스에 해당하는지. 아니면 「해당 없음」."""
-    raise NotImplementedError("E3-02")
+    if condition is None:
+        return True
+    if not isinstance(condition, str):
+        raise ValueError(f"Unknown condition: {condition!r}")
+    if condition == _CAREER_CONDITION:
+        return case.career
+    if condition == _LAPTOP_CONDITION:
+        return case.laptop
+    raise ValueError(f"Unknown condition: {condition!r}")
+
+
+def item_due(
+    condition: str | None,
+    due_expr: str,
+    case: Case,
+    holidays: set[date] | None = None,
+) -> date | None:
+    """불해당 항목은 기한을 해석하지 않고, 해당 항목만 기한을 계산한다."""
+    if not applies(condition, case):
+        return None
+    return due_date(due_expr, case, holidays)
