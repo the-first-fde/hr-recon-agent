@@ -30,7 +30,7 @@ def redact(text: str) -> str:
 
 
 def should_map(event: Event, case: Case, general_affairs: Collection[str]) -> bool:
-    """매핑 대상 사전 필터: 채널 · 상대 · 기간 · 입사자 이름 포함 (E4-02)."""
+    """매핑 대상 사전 필터: 채널 · 기간 · 스페이스 작성자 또는 이름 (E4-02)."""
     if not case.name.strip():
         return False
     if isinstance(general_affairs, str):
@@ -44,13 +44,10 @@ def should_map(event: Event, case: Case, general_affairs: Collection[str]) -> bo
     if timestamp.astimezone(_KST).date() < case.confirmed_on:
         return False
 
-    named = case.name in event.text
     if event.kind == "dm":
-        counterparts = set(general_affairs) | {case.leader, case.buddy}
-        counterparts.discard(None)
-        return named and (event.actor in counterparts or event.target in counterparts)
+        return False  # S4 개인 메시지는 읽지 않는다 (#10)
     if event.kind in _SPACE_KINDS:
-        return event.actor == case.name or named
+        return event.actor == case.name or case.name in event.text
     return False
 
 

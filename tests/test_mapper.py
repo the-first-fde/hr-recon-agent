@@ -58,13 +58,14 @@ def test_general_affairs_rejects_bare_string(case, event, kind, caplog, capsys):
 
 
 def test_general_affairs_accepts_single_element_list_without_splitting(case, event):
-    assert should_map(event, case, ["가상총무"]) is True
+    assert should_map(event, case, ["가상총무"]) is False
     event.actor = "가"
     assert should_map(event, case, ["가상총무"]) is False
 
 
 @pytest.mark.parametrize("channel", ["gmail", "chat", "calendar", "notion", "form", "drive"])
 def test_only_chat_is_allowed(case, event, channel):
+    event.kind = "space_post"
     event.channel = channel
     assert should_map(event, case, ["가상총무"]) is (channel == "chat")
 
@@ -78,19 +79,19 @@ def test_only_chat_is_allowed(case, event, channel):
     ("2026-09-01T00:00:00+10:00", False),
 ])
 def test_confirmed_date_uses_kst(case, event, timestamp, expected):
+    event.kind = "space_post"
     event.ts = datetime.fromisoformat(timestamp)
     assert should_map(event, case, ["가상총무"]) is expected
 
 
-@pytest.mark.parametrize("counterpart", ["가상총무", "가상리더", "가상버디", "가상타인", "인사 담당자"])
+@pytest.mark.parametrize("counterpart", ["가상총무", "가상리더", "가상버디", "가상타인", "인사 담당자", "가상새봄", None])
 @pytest.mark.parametrize("direction", ["actor", "target"])
 @pytest.mark.parametrize("named", [True, False])
-def test_dm_requires_allowed_counterpart_and_case_name(case, event, counterpart, direction, named):
+def test_dm_is_rejected_regardless_of_counterpart_and_case_name(case, event, counterpart, direction, named):
     event.actor, event.target = "인사 담당자", "인사 담당자"
     setattr(event, direction, counterpart)
     event.text = "가상새봄 신고 완료" if named else "신고 완료"
-    allowed = counterpart in {"가상총무", case.leader, case.buddy}
-    assert should_map(event, case, ["가상총무"]) is (allowed and named)
+    assert should_map(event, case, ["가상총무"]) is False
 
 
 @pytest.mark.parametrize("kind", ["space_post", "space_reply"])
@@ -114,8 +115,8 @@ def test_other_kinds_are_rejected(case, event, kind):
 
 @pytest.mark.parametrize(("actor", "target", "expected"), [
     (None, None, False), (None, "가상타인", False),
-    ("가상타인", None, False), (None, "가상리더", True),
-    ("가상총무", None, True),
+    ("가상타인", None, False), (None, "가상리더", False),
+    ("가상총무", None, False),
 ])
 def test_absent_buddy_does_not_authorize_none(case, event, actor, target, expected):
     case.buddy = None
@@ -125,13 +126,16 @@ def test_absent_buddy_does_not_authorize_none(case, event, actor, target, expect
 
 @pytest.mark.parametrize("affairs_type", [list, tuple, set, frozenset])
 @pytest.mark.parametrize("named", [True, False])
-def test_filter_is_pure_and_silent(case, event, affairs_type, named, caplog, capsys):
+@pytest.mark.parametrize("kind", ["dm", "space_post", "space_reply"])
+def test_filter_is_pure_and_silent(case, event, affairs_type, named, kind, caplog, capsys):
     general_affairs = affairs_type(["가상총무"])
+    event.kind = kind
     event.text = "가상새봄 합성본문표식" if named else "합성본문표식"
     before = (event.model_dump(), case.model_dump(), general_affairs.copy()
               if hasattr(general_affairs, "copy") else general_affairs)
-    assert should_map(event, case, general_affairs) is named
-    assert should_map(event, case, general_affairs) is named
+    expected = named and kind != "dm"
+    assert should_map(event, case, general_affairs) is expected
+    assert should_map(event, case, general_affairs) is expected
     assert (event.model_dump(), case.model_dump(), general_affairs) == before
     assert caplog.text == ""
     captured = capsys.readouterr()
