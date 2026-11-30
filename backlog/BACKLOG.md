@@ -22,7 +22,7 @@
 - [ ] **E0-03** 데이터팩을 `data/raw/` 에 넣고 `scripts/build_ground_truth.py` 실행 — 56행 CSV 생성 확인
 - [ ] **E0-04** 출력 계약 `docs/07_output_contract.md` 합의 — 이종은 리뷰 후 「확정」 (PR #2)
 - [ ] **E0-05** 계약을 코드로: `src/recon/output.py` · `schemas/` · `tests/test_output_contract.py` · `models.KINDS` · ADR-005 · docs/08
-- [ ] **E0-06** 걷는 뼈대 (11-29) — ON-38 한 항목으로 mock → `pipeline.run` → `status.json` → 뷰어까지 (docs/08 4절)
+- [ ] **E0-06** 걷는 뼈대 (11-29) — ON-01 한 항목으로 mock → `pipeline.run` → `status.json` → 뷰어까지 (docs/08 4절). ON-38 은 S4 이후 관측 불가
 
 ## E1 리플레이 데이터 (박정현 · 11-29)
 
