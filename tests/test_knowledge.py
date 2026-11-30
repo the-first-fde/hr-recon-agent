@@ -256,4 +256,145 @@ def test_module_has_only_local_parsing_dependencies():
             imports.add(node.module)
     assert imports <= {
         "__future__", "re", "dataclasses", "datetime", "pathlib", "typing", "yaml", "pydantic",
+        "recon.collectors", "recon.models",
     }
+
+
+@pytest.mark.parametrize(("day", "expected"), [
+    ("2026-01-01", "v1"), ("2026-01-31", "v1"),
+    ("2026-02-01", "v2"), ("2026-04-01", "v3"), ("2027-01-01", "v3"),
+])
+def test_effective_version_boundaries(tmp_path, day, expected):
+    for version, start, end in [
+        ("v1", "2026-01-01", "2026-02-01"),
+        ("v2", "2026-02-01", "2026-03-01"), ("v3", "2026-04-01", None),
+    ]:
+        write_doc(tmp_path, f"{version}.md", version=version,
+                  effective_from=start, effective_to=end)
+    assert load_knowledge(tmp_path).effective("sample-policy", date.fromisoformat(day)).version == expected
+
+
+@pytest.mark.parametrize(("doc_id", "day"), [
+    ("sample-policy", "2025-12-31"), ("sample-policy", "2026-02-01"),
+    ("missing", "2026-01-01"),
+])
+def test_effective_missing_is_safe_error(tmp_path, doc_id, day, capsys, caplog):
+    write_doc(tmp_path)
+    with pytest.raises(KnowledgeError) as caught:
+        load_knowledge(tmp_path).effective(doc_id, date.fromisoformat(day))
+    assert doc_id in str(caught.value) and day in str(caught.value)
+    assert BODY.splitlines()[0] not in str(caught.value)
+    assert capsys.readouterr() == ("", "") and caplog.text == ""
+
+
+@pytest.fixture
+def checklist_knowledge(tmp_path):
+    for version, start, end, omitted in [
+        ("v3", "2026-07-01", "2026-09-03", {"ON-15", "ON-30", "ON-32"}),
+        ("v3.1", "2026-09-03", "2026-11-19", {"ON-30", "ON-32"}),
+        ("v3.2", "2026-11-19", None, set()),
+    ]:
+        write_doc(tmp_path, f"{version}.md", id="onboarding-checklist", kind="template",
+                  version=version, effective_from=start, effective_to=end,
+                  item_ids=sorted(set(ITEM_ID_RANGE) - omitted))
+    return load_knowledge(tmp_path)
+
+
+def versioned_case(**fields):
+    from recon.models import Case
+    return Case(**({
+        "case_id": "synthetic", "name": "가상 입사자", "confirmed_on": date(2026, 8, 10),
+        "start_on": date(2026, 9, 1), "first_office_day": date(2026, 9, 3),
+        "career": False, "laptop": True, "leader": "가상 리더", "template_version": "v3.2",
+        "template_history": [{"from": "2026-08-25", "version": "v3"},
+                             {"from": "2026-09-03", "version": "v3.1"},
+                             {"from": "2026-11-19", "version": "v3.2"}],
+    } | fields))
+
+
+@pytest.mark.parametrize(("day", "count"), [
+    ("2026-08-31", 53), ("2026-09-03", 54),
+    ("2026-11-18", 54), ("2026-11-19", 56),
+])
+def test_active_checklist_versions(checklist_knowledge, day, count):
+    items = knowledge.active_items(checklist_knowledge, versioned_case(), date.fromisoformat(day))
+    assert isinstance(items, frozenset) and len(items) == count
+    assert ("ON-15" in items) == (count >= 54)
+    assert ("ON-30" in items) == (count == 56)
+    assert ("ON-32" in items) == (count == 56)
+
+
+@pytest.mark.parametrize(("version", "day", "valid"), [
+    ("v3.2", "2026-11-18", False), ("v3.2", "2026-11-19", True),
+    ("v3", "2026-11-19", True), ("unknown", "2026-11-19", False),
+    ("v3", "2026-06-30", False),
+])
+def test_named_version_visibility(checklist_knowledge, version, day, valid):
+    kb = checklist_knowledge
+    if valid:
+        assert kb.version("onboarding-checklist", version, date.fromisoformat(day)).version == version
+    else:
+        with pytest.raises(KnowledgeError) as caught:
+            kb.version("onboarding-checklist", version, date.fromisoformat(day))
+        assert all(value in str(caught.value) for value in ("onboarding-checklist", version, day))
+        assert BODY.splitlines()[0] not in str(caught.value)
+
+
+@pytest.mark.parametrize("version", ["unknown", "v3.2"])
+def test_active_items_reject_unavailable_case_version(checklist_knowledge, version):
+    with pytest.raises(KnowledgeError):
+        knowledge.active_items(checklist_knowledge, versioned_case(
+            template_history=[], template_version=version), date(2026, 11, 18))
+
+
+def test_retroactive_uses_first_history_version(checklist_knowledge):
+    case = versioned_case()
+    case.template_history.reverse()
+    day = date(2026, 11, 19)
+    for item in ("ON-15", "ON-30", "ON-32"):
+        assert knowledge.is_retroactive(checklist_knowledge, case, item, day)
+    assert not knowledge.is_retroactive(checklist_knowledge, case, "ON-01", day)
+    assert not knowledge.is_retroactive(checklist_knowledge, case, "ON-30", date(2026, 11, 18))
+    new_case = versioned_case(template_version="v3.2", template_history=[])
+    assert not knowledge.is_retroactive(checklist_knowledge, new_case, "ON-30", day)
+    assert not knowledge.is_retroactive(checklist_knowledge, new_case, "ON-32", day)
+
+
+@pytest.mark.parametrize(("version", "started", "day"), [
+    ("v3", "2026-06-30", "2026-08-31"),
+    ("v3.1", "2026-09-02", "2026-11-18"),
+])
+def test_active_items_reject_history_start_before_knowledge(
+        checklist_knowledge, version, started, day, capsys, caplog):
+    case = versioned_case(template_history=[
+        {"from": "2026-11-19", "version": "v3.2"},
+        {"from": started, "version": version},
+    ])
+    doc = checklist_knowledge.version("onboarding-checklist", version, date.fromisoformat(day))
+    with pytest.raises(KnowledgeError) as caught:
+        knowledge.active_items(checklist_knowledge, case, date.fromisoformat(day))
+    assert str(caught.value) == (
+        f"onboarding-checklist: {version}: {started}: {doc.effective_from.isoformat()}"
+    )
+    assert capsys.readouterr() == ("", "") and caplog.text == ""
+
+
+@pytest.mark.parametrize("started", ["2026-09-03", "2026-09-04"])
+def test_active_items_accept_history_start_on_or_after_knowledge(checklist_knowledge, started):
+    case = versioned_case(template_history=[{"from": started, "version": "v3.1"}])
+    assert len(knowledge.active_items(checklist_knowledge, case, date(2026, 11, 18))) == 54
+
+
+def test_retroactive_rejects_future_first_version_directly(tmp_path):
+    write_doc(tmp_path, "current.md", id="onboarding-checklist", version="v3.2",
+              effective_from="2026-11-19", effective_to="2027-01-01", item_ids=["ON-30"])
+    write_doc(tmp_path, "first.md", id="onboarding-checklist", version="v3",
+              effective_from="2027-01-01", effective_to=None, item_ids=[])
+    kb = load_knowledge(tmp_path)
+    case = versioned_case()
+    day = date(2026, 11, 19)
+    assert knowledge.active_items(kb, case, day) == frozenset({"ON-30"})
+    with pytest.raises(KnowledgeError) as caught:
+        knowledge.is_retroactive(kb, case, "ON-30", day)
+    assert str(caught.value) == "onboarding-checklist: 2026-11-19: version v3 unavailable"
+    assert BODY.splitlines()[0] not in str(caught.value)

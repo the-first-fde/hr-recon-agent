@@ -198,3 +198,120 @@ def test_local_on01_integration():
         item = next(i for i in case.items if i.item_id == "ON-01")
         assert (item.status, item.completed_on) == ("완료", date(2026, 8, 12))
         assert item.evidence and {e.grade for e in item.evidence} == {"A"}
+
+
+@pytest.fixture
+def version_knowledge(tmp_path):
+    from recon.knowledge import load_knowledge
+    for version, start, end, omitted in [
+        ("v3", "2026-07-01", "2026-09-03", {"ON-15", "ON-30", "ON-32"}),
+        ("v3.1", "2026-09-03", "2026-11-19", {"ON-30", "ON-32"}),
+        ("v3.2", "2026-11-19", None, set()),
+    ]:
+        meta = {"id": "onboarding-checklist", "kind": "template", "title": "Synthetic checklist",
+                "source": "synthetic/checklist", "version": version, "effective_from": start,
+                "effective_to": end, "item_ids": [f"ON-{n:02d}" for n in range(1, 57)
+                                                if f"ON-{n:02d}" not in omitted],
+                "access_scope": "code_only"}
+        (tmp_path / f"{version}.md").write_text(
+            "---\n" + yaml.safe_dump(meta) + "---\nSYNTHETIC_PRIVATE_BODY", encoding="utf-8")
+    return load_knowledge(tmp_path)
+
+
+def evolving_case(**fields):
+    return make_case(template_history=[
+        {"from": "2026-08-25", "version": "v3"},
+        {"from": "2026-09-03", "version": "v3.1"},
+        {"from": "2026-11-19", "version": "v3.2"}], **fields)
+
+
+def version_rules():
+    return make_rules(*(make_rule(f"ON-{n:02d}", due="D+0", **(
+        {"retro_due": "2026-11-25"} if n in (30, 32) else {})) for n in range(1, 57)))
+
+
+@pytest.mark.parametrize(("day", "count"), [
+    (date(2026, 8, 31), 53), (date(2026, 9, 3), 54),
+    (date(2026, 11, 18), 54), (date(2026, 11, 19), 56),
+])
+def test_knowledge_filters_before_matching_and_judging(version_knowledge, monkeypatch, day, count):
+    seen_match, seen_judge = [], []
+    original_match, original_judge = pipeline.evaluate_rule, pipeline.judge_item
+
+    def match(rule, *args, **kwargs):
+        seen_match.append(rule["id"])
+        return original_match(rule, *args, **kwargs)
+
+    def judge(rule, **kwargs):
+        seen_judge.append(rule["id"])
+        return original_judge(rule, **kwargs)
+
+    monkeypatch.setattr(pipeline, "evaluate_rule", match)
+    monkeypatch.setattr(pipeline, "judge_item", judge)
+    collector = SyntheticCollector(cases=[evolving_case()], events=[make_event()])
+    result = pipeline.run(collector, version_rules(), datetime.combine(day, stamp().timetz()),
+                          knowledge=version_knowledge).cases[0]
+    ids = [item.item_id for item in result.items]
+    assert len(ids) == count
+    assert ids == seen_match == seen_judge
+    assert result.summary == CaseStatus.summarize(result.items)
+    assert sum(result.summary.status.values()) == count
+    assert ("ON-30" in ids) == (count == 56)
+    assert ("ON-32" in ids) == (count == 56)
+
+
+def test_retro_due_only_for_added_items_of_existing_case(version_knowledge):
+    old = evolving_case()
+    new = make_case("synthetic-new", start_on=date(2026, 11, 19),
+                    template_version="v3.2", template_history=[])
+    rules = version_rules()
+    collector = SyntheticCollector(cases=[old, new])
+    before = deepcopy((rules, old, new, version_knowledge))
+    result = pipeline.run(collector, rules, datetime(2026, 11, 19, 18, tzinfo=KST),
+                          knowledge=version_knowledge)
+    for case, due in zip(result.cases, (date(2026, 11, 25), date(2026, 11, 19))):
+        items = {item.item_id: item for item in case.items}
+        assert items["ON-30"].due == items["ON-32"].due == due
+        assert items["ON-15"].due == case.start_on  # 추가 항목도 retro_due 없으면 평소 기한
+        assert items["ON-01"].due == case.start_on
+    assert (rules, old, new, version_knowledge) == before
+
+
+def test_retro_due_on_original_item_is_ignored(version_knowledge):
+    rules = make_rules(make_rule("ON-01", due="D+0", retro_due="2026-11-25"))
+    item = pipeline.run(SyntheticCollector(cases=[evolving_case()]), rules,
+                        datetime(2026, 11, 19, 18, tzinfo=KST),
+                        knowledge=version_knowledge).cases[0].items[0]
+    assert item.due == date(2026, 9, 1)
+
+
+def test_explicit_none_preserves_legacy_56_items_and_retro_due():
+    collector, rules = SyntheticCollector(cases=[evolving_case()]), version_rules()
+    implicit = pipeline.run(collector, rules, stamp())
+    explicit = pipeline.run(collector, rules, stamp(), knowledge=None)
+    assert implicit == explicit
+    assert len(explicit.cases[0].items) == 56
+    assert all(item.due == date(2026, 11, 25) for item in explicit.cases[0].items
+               if item.item_id in ("ON-30", "ON-32"))
+
+
+def test_unavailable_knowledge_stops_pipeline(version_knowledge, capsys, caplog):
+    from recon.knowledge import KnowledgeError
+    collector = SyntheticCollector(cases=[make_case(template_history=[], template_version="unknown")])
+    with pytest.raises(KnowledgeError) as caught:
+        pipeline.run(collector, version_rules(), stamp(), knowledge=version_knowledge)
+    message = str(caught.value)
+    assert all(value in message for value in ("onboarding-checklist", "unknown", "2026-09-03"))
+    assert "SYNTHETIC_PRIVATE_BODY" not in message
+    assert capsys.readouterr() == ("", "") and caplog.text == ""
+
+
+def test_on15_retro_due_depends_on_first_case_version(version_knowledge):
+    old = evolving_case()
+    new = make_case("synthetic-v3.1", template_version="v3.1", template_history=[],
+                    start_on=date(2026, 9, 3))
+    rules = make_rules(make_rule("ON-15", due="D+0", retro_due="2026-11-25"))
+    result = pipeline.run(SyntheticCollector(cases=[old, new]), rules,
+                          datetime(2026, 9, 3, 18, tzinfo=KST), knowledge=version_knowledge)
+    assert [case.items[0].item_id for case in result.cases] == ["ON-15", "ON-15"]
+    assert [case.items[0].due for case in result.cases] == [date(2026, 11, 25), date(2026, 9, 3)]
