@@ -17,10 +17,16 @@ from typing import NoReturn
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+OUT_BASE = ROOT / 'data'
 sys.path.insert(0, str(ROOT / 'src'))
 from recon.knowledge import ITEM_ID_RANGE, KnowledgeError, load_knowledge  # noqa: E402
 
 VERSIONS = ('v3', 'v3.1', 'v3.2')
+DOCUMENT_NAMES = frozenset({
+    'onboarding-checklist_v3.md', 'onboarding-checklist_v3.1.md',
+    'onboarding-checklist_v3.2.md', 'ai-security-guide_2026-11-18.md',
+    'ga-procedure_2026-08-27.md',
+})
 REFERENCE_EVIDENCE_VERSIONS = {'ai-security-guide': 'v3.2', 'ga-procedure': 'v3.1'}
 FIELDS = ('항목ID', '기준일', '항목', '담당', '함께', '조건', '완료 기준', '안내 문서', '비고')
 SUMMARY = '이 판 내용(변경기록 요약)'
@@ -72,8 +78,16 @@ def read_text(path: Path) -> str:
 
 
 def heading(line: str) -> tuple[int, str] | None:
-    match = re.match(r'^(#{1,6})\s+(.+?)\s*#*$', line)
-    return (len(match[1]), match[2]) if match else None
+    level = len(line) - len(line.lstrip('#'))
+    if not 1 <= level <= 6 or len(line) <= level or not line[level].isspace():
+        return None
+    remainder = line[level:]
+    body = remainder.lstrip()
+    if not body:
+        return (level, remainder[-1]) if len(remainder) > 1 else None
+    # 기존 패턴처럼 먼저 끝 #을, 다음 공백을 제거하되 한 글자는 남긴다.
+    end = len(body.rstrip('#').rstrip())
+    return level, body[:max(1, end)]
 
 
 def extract_section(path: Path, heading_prefix: str, stop_at: str | None) -> str:
@@ -371,8 +385,22 @@ def build_all(raw: Path) -> dict[str, str]:
     return docs
 
 
+def checked_output(out: Path) -> Path:
+    """출력 경로를 정규화하고 허용 기준 밖의 경로를 쓰기 전에 거부한다."""
+    try:
+        resolved = out.resolve()
+        if not resolved.is_relative_to(OUT_BASE.resolve()):
+            fail(out, 'output', 'path')
+    except (OSError, RuntimeError):
+        fail(out, 'output', 'path')
+    return resolved
+
+
 def write_all(out: Path, docs: dict[str, str]) -> None:
     """같은 출력 폴더에 전부 준비하고 교체 실패 시 기존 파일을 복구한다."""
+    out = checked_output(out)
+    if any(name not in DOCUMENT_NAMES or '/' in name or '\\' in name or '..' in name for name in docs):
+        fail(out, 'output', 'path')
     existed = out.exists()
     out.mkdir(parents=True, exist_ok=True)
     temporary: list[Path] = []
@@ -418,8 +446,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--out', type=Path, default=ROOT / 'data/knowledge')
     args = parser.parse_args(argv)
     try:
+        out = checked_output(args.out)
         docs = build_all(args.raw)
-        write_all(args.out, docs)
+        write_all(out, docs)
     except BuildError as error:
         print(str(error), file=sys.stderr)
         return 1

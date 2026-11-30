@@ -238,7 +238,16 @@ def test_deterministic_and_preserves_unrelated_files(raw, tmp_path):
 
 
 def test_cli_entrypoint(raw, tmp_path):
-    result = subprocess.run([sys.executable, 'scripts/build_knowledge.py', '--raw', str(raw),
+    help_result = subprocess.run([sys.executable, 'scripts/build_knowledge.py', '--help'],
+                                 capture_output=True, text=True)
+    assert help_result.returncode == 0, help_result.stderr
+    assert '--raw' in help_result.stdout and '--out' in help_result.stdout
+    # 별도 프로세스에서도 허용 기준만 합성 테스트 폴더로 바꾼다.
+    bootstrap = ('from pathlib import Path; import sys; '
+                 'from scripts import build_knowledge as build; '
+                 'build.OUT_BASE = Path(sys.argv[1]); '
+                 'raise SystemExit(build.main(sys.argv[2:]))')
+    result = subprocess.run([sys.executable, '-c', bootstrap, str(tmp_path), '--raw', str(raw),
                              '--out', str(tmp_path / 'cli')], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert len(load_knowledge(tmp_path / 'cli').docs) == 5
@@ -505,3 +514,68 @@ def test_review1_failed_write_removes_new_output_directory(raw, tmp_path, monkey
     monkeypatch.setattr(Path, 'write_text', write)
     assert run(raw, out) == 1
     assert not out.exists()
+
+
+@pytest.fixture(autouse=True)
+def isolated_output_base(tmp_path, monkeypatch):
+    monkeypatch.setattr(build, 'OUT_BASE', tmp_path)
+
+
+@pytest.mark.parametrize('entry', ['main', 'write_all'])
+@pytest.mark.parametrize('escape', ['outside', 'parent', 'symlink'])
+def test_s1_rejects_output_escape_before_any_work(raw, tmp_path, monkeypatch, capsys, entry, escape):
+    base = tmp_path / 'allowed'
+    base.mkdir()
+    monkeypatch.setattr(build, 'OUT_BASE', base)
+    outside = tmp_path / 'outside'
+    if escape == 'outside':
+        out = outside
+    elif escape == 'parent':
+        out = base / '..' / 'outside'
+    else:
+        (base / 'linked').symlink_to(outside, target_is_directory=True)
+        out = base / 'linked' / 'knowledge'
+    (base / 'unrelated.txt').write_bytes(b'keep')
+    before = sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob('*'))
+
+    def forbidden_build(_raw):
+        pytest.fail('rejected output must not build or read sources')
+
+    monkeypatch.setattr(build, 'build_all', forbidden_build)
+    if entry == 'main':
+        assert run(raw, out) == 1
+        assert 'path' in capsys.readouterr().err
+    else:
+        with pytest.raises(build.BuildError, match='path'):
+            build.write_all(out, {'onboarding-checklist_v3.md': 'synthetic'})
+    assert sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob('*')) == before
+    assert not outside.exists()
+    assert (base / 'unrelated.txt').read_bytes() == b'keep'
+
+
+@pytest.mark.parametrize('name', ['../escape.md', 'nested/escape.md', r'nested\escape.md',
+                                 'name..md', 'unknown.md', 'absolute'])
+def test_s1_rejects_unfixed_document_names_before_writing(tmp_path, name):
+    out = tmp_path / 'knowledge'
+    if name == 'absolute':
+        name = str(tmp_path / 'absolute.md')
+    with pytest.raises(build.BuildError, match='path'):
+        build.write_all(out, {'onboarding-checklist_v3.md': 'synthetic', name: 'invalid'})
+    assert not out.exists()
+
+
+@pytest.mark.parametrize('line, expected', [
+    ('# Title', (1, 'Title')), ('###### Title ###', (6, 'Title')),
+    ('##\tSynthetic  ###', (2, 'Synthetic')), ('### A#B##', (3, 'A#B')),
+    ('# Title   ', (1, 'Title')), ('## Title ###   ', (2, 'Title ###')),
+    ('# ###', (1, '#')), ('#  ', (1, ' ')),
+    ('# ', None), ('#', None), ('####### Title', None),
+    (' ## Title', None), ('##Title', None), ('plain text', None), ('', None),
+])
+def test_s1_heading_preserves_existing_parsing(line, expected):
+    assert build.heading(line) == expected
+
+
+def test_s1_heading_long_input():
+    text = 'SYNTHETIC' + ' ' * 100_000 + '#' * 100_000
+    assert build.heading('###### ' + text) == (6, 'SYNTHETIC')
