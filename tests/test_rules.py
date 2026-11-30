@@ -55,3 +55,24 @@ def test_tested_rules_have_done_or_blocker_evidence(items):
 
 def test_rule_status_values(items):
     assert {i["rule_status"] for i in items} <= {"todo", "draft", "tested"}
+
+
+def test_phase_follows_template_order(items):
+    # 화면 · status.json 의 phase (docs/07 4절 값). YAML 의 단계 머리글 순서와 같아야 한다
+    from recon.output import Phase
+    order = list(Phase.__args__)
+    phases = [i["phase"] for i in items]
+    assert set(phases) <= set(order)
+    assert [order.index(p) for p in phases] == sorted(order.index(p) for p in phases)
+
+def test_check_rules_rejects_unknown_condition_key():
+    # #3 리뷰: 정의되지 않은 조건 키를 조용히 무시하지 않는다
+    import sys
+    from types import SimpleNamespace
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import check_rules as cr
+    ctx = SimpleNamespace(fill=lambda x: x, who=lambda x: x)
+    event = {"channel": "gmail", "kind": "sent", "title": "x"}
+    assert cr.match({"channel": "gmail", "title_contains": ["x"]}, event, ctx)
+    with pytest.raises(ValueError, match="정의되지 않은 조건 키"):
+        cr.match({"channel": "gmail", "titel_contains": ["x"]}, event, ctx)
