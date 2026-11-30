@@ -39,6 +39,7 @@ python scripts/build_mock_events.py     # 03 · 05 원본 필요
 | `labels.jsonl` | 이벤트 ref → 관련 항목 ID | **아니요.** 평가 · 디버깅 전용 |
 | `unobservable.jsonl` | 흔적이 남지 않는 05 줄과 이유 · 개인 메시지(S4) | 아니요. 한계 보고용 |
 | `blocked_dm.jsonl` | 챗 개인 메시지. 수집 · 매핑 차단 검증용 fixture (docs/04 S4) | **아니요.** 수집기가 읽지 않는다 |
+| `decisions.jsonl` | 「반영하지 않음」 결정 (docs/07 9절 `Decision`). 손으로 쓴다, 없으면 결정 없음 | 예 (E8-06 반영 확인) |
 
 스키마는 `docs/05_evaluation.md` 1절.
 

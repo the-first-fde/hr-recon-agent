@@ -11,6 +11,7 @@
 | ③ 하루 실행 진입점 `pipeline.run` | 이종은 (E3-06) | 리플레이 (E5-01) | `src/recon/pipeline.py` 시그니처 | 걷는 뼈대 (4절) |
 | ④ 출력 `out/replay/<runner>/*/status.json` | 엔진 (E3-05 · E3-06) | 뷰어 (E7) · 채점 (E5-02) | docs/07 · `src/recon/output.py` | `tests/test_output_contract.py` · `schemas/` |
 | ⑤ 채점 `out/score.json` | 박정현 (E5-02) | 뷰어 (E7) | docs/07 6절 · `output.ScoreFile` | 같음 |
+| ⑥ 최신화 `out/replay/<runner>/*/freshness.json` | 엔진 (E8-03 · E8-05 · E8-06) | 뷰어 최신화 탭 (E8-07) · 채점 (E8-08) | docs/07 9절 · `output.FreshnessFile` · 이 문서 6절 | `tests/test_freshness_contract.py` · `schemas/` |
 
 데이터 파일(①의 결과)은 커밋하지 않는다. 대신 **같은 스크립트로 같은 파일을 만든다**: 두 사람 모두 `data/raw` 를 넣고 `python scripts/build_mock_events.py` 를 돌린다. `data/mock` 을 손으로 고치지 않는다.
 
@@ -75,3 +76,13 @@
 | 실제 노션 연동 | 없음. `McpCollector` 는 다음 단계, 읽기 전용 | — | 화면 연출 |
 
 시연 v3.2 의 기준값 (세 곳이 같아야 한다): 신호 2026-11-18 전사 보안 수칙 메일 · 반영 판 v3.2 (2026-11-19) · 고칠 곳 5 (ON-30 추가 · ON-32 추가 · ON-24 · ON-46 · ON-47 수정) · 소급 대상 채다온 (ON-30 · ON-32, 기한 2026-11-25).
+
+문서 ID (E8-02 에서 정함, E8-10 지식 데이터 · 가짜 노션 「문서 ID」가 같은 값을 쓴다):
+
+| `doc_id` | 무엇 | 판 (`version` · `effective_from`) |
+|---|---|---|
+| `onboarding-checklist` | 02 온보딩 체크리스트 양식 (template) | `v3` 2026-07-01 (04 변경기록 「2026-07」, 날짜는 1일로 둔다) · `v3.1` 2026-09-03 · `v3.2` 2026-11-19 |
+| `ai-security-guide` | 00/05 AI 사용과 보안 가이드 · 전사 보안 수칙 공지 (policy) | `2026-11-18` 2026-11-18 |
+| `ga-procedure` | 총무 절차 변경 공지 (procedure, v3.1 사례) | `2026-08-27` 2026-08-27 |
+
+엔진 출력 형식은 07 9절 `freshness.json`. 변경 제안 ID 는 `{target doc_id}@{source version}/{item_id}/{op}` (예: `onboarding-checklist@2026-11-18/ON-30/add`).
