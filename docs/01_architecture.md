@@ -73,3 +73,28 @@ class Collector(Protocol):
 | `Evidence` | `item_id` · `grade` (A/B) · `ref` · `ts` · `role` (done/start/blocker) · `note` |
 | `ItemState` | `item_id` · `due` · `status` · `checked` · `completed_on` · `evidence` · `mismatch` · `history` |
 | `MappingResult` | `case` · `item_id` · `signal` (done/blocker/question/unrelated) · `confidence` · `quote` · `reason` |
+
+## 7. 최신화 대사 흐름 (E8 · 2차 인터뷰 뒤 중심)
+
+위 ①~⑥은 상태 대사다. 최신화 대사는 같은 수집기 · 출력 · 뷰어를 쓰고, 「기대 상태」를 최신 규칙으로 바꿔 본다. 결정은 ADR-006(원본에 쓰지 않음) · ADR-007(RAG는 찾고 판정은 코드), 입력 계약은 docs/08 6절.
+
+```mermaid
+flowchart TD
+  SIG["변경 신호<br/>공지 메일 · 스페이스 공지 (Event)"] --> K["그날 유효한 판<br/>KMS · E3-07 · E3-08"]
+  K --> R["관련 문서 · 문단 후보<br/>RAG · LLM 은 찾기만 (E8-04)"]
+  R --> J["고쳐야 하나 · 소급 대상<br/>코드 판정 · 정보 없으면 확인 필요 (E8-03)"]
+  J --> D["수정 초안 + 근거<br/>파파라치 전용 출력 (E8-05)"]
+  D --> V[로컬 뷰어 · 읽기만 (E8-07)]
+  D --> HR((인사 담당자가 원본 수정))
+  HR --> C["다음 실행: 반영 확인<br/>항목 ID · 구조화 값 · 판 (E8-06)"]
+  C --> V
+```
+
+| 단계 | 코드/LLM | 원본에 쓰나 |
+|---|---|---|
+| 변경 신호 · 판 선택 | 코드 | 읽기만 |
+| 관련 문서 후보 | **LLM**(RAG) | 읽기만 (`access_scope: llm_allowed` 문서만) |
+| 고쳐야 하나 · 소급 대상 | 코드 | — |
+| 수정 초안 | 코드 + 초안 문구만 LLM | 파파라치 전용 출력에만 |
+| 반영 확인 | 코드 | 읽기만 |
+

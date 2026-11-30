@@ -15,6 +15,7 @@
 
 - **05 파싱:** 3~8절 표의 줄마다 `채널` 칸으로 채널을 정하고, 「」(메일 제목 · 메시지)와 \`\`(캘린더 제목)에서 제목을 뽑는다. 11-23 18:00 이후와 「예정」 줄은 뺀다.
 - **흔적 없는 줄은 이벤트로 만들지 않는다:** 대면 · 전화 · 인사 담당자가 없는 스페이스(경영관리팀) · "처리되지 않음" 기록 → `unobservable.jsonl`. 채다온은 6줄이고, 모두 ON-15 · 24 · 40 · 41 · 42 와 관련된다. 사람 확인 항목과 겹친다.
+- **개인 메시지(DM)는 에이전트 입력에 넣지 않는다 (docs/04 S4):** 12건을 `blocked_dm.jsonl`(차단 검증 fixture)로 따로 내고, `unobservable.jsonl` 에 「개인 메시지 (S4)」로 적는다. 수집기는 이 파일을 읽지 않는다.
 - **보충:** 05에 없는 노션 칸 · 드라이브 파일 · 챗 원문은 01 · 07 샘플에서 보충하고 `source` 에 출처를 적는다. 문구를 지어낸 것은 `(문구 추정)`, 날짜를 추정한 것은 `(날짜 추정)`.
 - **정답 파생 (`source = "03-derived"`):** 다른 출처가 없어 정답 표의 완료일로 만든 이벤트. 지금은 ON-44 한 건. 이 항목은 M1에서 "발견"이 아니라 "엔진 동작" 확인으로만 센다.
 - **정답 라벨 분리:** 이벤트에는 항목 ID · `case_hint` 를 넣지 않는다. 05의 체크리스트 칸은 `labels.jsonl` 로만 낸다.
@@ -22,17 +23,19 @@
 ### 이벤트 스키마
 
 ```json
-{"ts":"2026-09-03T18:20:00+09:00","channel":"chat","kind":"dm",
- "actor":"남궁별","target":"인사 담당자","title":null,
- "text":"신고 완료했습니다","ref":"chat:dm:0903-01","case_hint":"채다온","source":"05#6"}
+{"ts":"2026-09-01T17:40:00+09:00","channel":"chat","kind":"space_post",
+ "actor":"채다온","target":"입사자 온보딩","title":null,
+ "text":"팀 업무 페이지가 열리지 않습니다","ref":"sup#39","case_hint":null,"source":"05#5 · 03#3"}
 ```
+
+`case_hint` 는 리플레이 입력에서 늘 `null` 이다 (정답 라벨 분리, 위 원칙).
 
 전체 kind 목록과 `title` 표기는 `src/recon/models.py` `KINDS` · [`08_integration.md`](08_integration.md) 2절이 기준이다. 아래는 예시.
 
 | `channel` | `kind` 예 | 비고 |
 |---|---|---|
 | `gmail` | `sent` · `reply` · `esign_notice` | `title` = 제목, `ref` = 메시지 ID |
-| `chat` | `dm` · `space_post` · `space_reply` · `space_member_added` | `target` = 상대 또는 스페이스 이름 |
+| `chat` | `space_post` · `space_reply` · `space_member_added` (`dm` 은 형식만 있고 수집하지 않음, S4) | `target` = 스페이스 이름 |
 | `calendar` | `event_created` · `event_ended` | `title` = 일정 제목, 참석자는 `text` 에 |
 | `notion` | `db_field_set` · `page_created` · `page_checkbox` · `page_block_filled` | `title` = `DB.속성` 또는 페이지 이름 |
 | `form` | `response` | 응답 수만 |
