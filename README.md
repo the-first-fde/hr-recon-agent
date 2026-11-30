@@ -73,7 +73,7 @@ git config core.hooksPath .githooks         # 커밋 전 개인정보 · 데이�
 python scripts/build_ground_truth.py         # 정답 CSV → data/ground_truth/
 python -m eval.replay --runner baseline      # 리플레이 (엔진이 붙으면 --runner 없이) → out/replay/<runner>/
 python scripts/export_schemas.py             # 출력 계약을 바꿨을 때만: schemas/ 다시 만들기
-pip install -e ".[ui]" && streamlit run ui/app.py   # 리플레이 뷰어 (ui/README.md)
+pip install -e ".[ui]" && streamlit run ui/app.py   # 뷰어: 자료 최신화 · 온보딩 상태 (ui/README.md)
 ```
 
 ## 데이터 주의 (public 레포)

@@ -1,4 +1,4 @@
-# ui/ — 로컬 리플레이 뷰어 (E7, 박정현)
+# ui/ — 로컬 리플레이 뷰어 (E7 · E8-07, 박정현)
 
 원칙: 로컬에서만 열고 **읽기만** 한다 (ADR-005). 판정 · 집계 · 노션 쓰기 없음 (CLAUDE.md 9).
 
@@ -6,10 +6,12 @@
 
 ```bash
 pip install -e ".[ui]"                          # 처음 한 번 (streamlit · pandas)
-streamlit run ui/app.py                         # 사이드바 「파일」에서 고른다
+streamlit run ui/app.py                         # 왼쪽 메뉴: 자료 최신화(기본) · 온보딩 상태
 ```
 
-파일 목록은 코드가 `out/replay/<runner>/` · `docs/samples/` 에서 찾는다: 판정기별 `bundle.json`(엔진 → 기준선) → 날짜별 `status.json`(최근부터) → 샘플. 엔진 결과가 아니면 사이드바에 경고가 뜬다. 경로를 직접 입력받지 않는다 (경로 조작 방지, SonarQube S8707).
+**자료 최신화** (E8-07): `out/replay/<runner>/` 가운데 `*/freshness.json` 이 있는 판정기 폴더(엔진 → 기준선) → 샘플 폴더 `docs/samples/freshness/` 순으로 고른다. 날짜 막대로 11-18(초안 6곳 남음) → 11-19(체크리스트 반영됨, 새 항목 ON-30 · ON-32 찾음) → 11-23(전사 위키 남음)을 넘겨 본다. 요약은 「남은 일」(남음 · 확인 필요 · 소급 확인)과 「끝난 일」 두 줄. 소급 대상에는 같은 폴더 · 같은 날 `status.json` 의 항목 상태를 붙인다(있을 때만, 값 그대로). 형식은 docs/07 9절.
+
+**온보딩 상태** (E7): 파일 목록은 코드가 `out/replay/<runner>/` · `docs/samples/` 에서 찾는다: 판정기별 `bundle.json`(엔진 → 기준선) → 날짜별 `status.json`(최근부터) → 샘플. 엔진 결과가 아니면 사이드바에 경고가 뜬다. 경로를 직접 입력받지 않는다 (경로 조작 방지, SonarQube S8707).
 
 Windows: `.\.venv\Scripts\python -m streamlit run ui\app.py`
 
@@ -17,8 +19,11 @@ Windows: `.\.venv\Scripts\python -m streamlit run ui\app.py`
 
 | 파일 | 하는 일 |
 |---|---|
-| `app.py` | 화면 (Streamlit). 사이드바: 파일 · 날짜 · 입사자 · 걸러 보기 / 본문: 상태 요약 · 현황 표 · 제안 · 항목 상세 |
-| `viewer_data.py` | 파일 읽기(계약 모델로 검증) · 걸러 보기 · 정렬 · 표시용 행. 화면 없이 테스트 (`tests/test_viewer_data.py`) |
+| `app.py` | 진입점. 페이지 둘을 메뉴로 묶는다 (`st.navigation`) |
+| `freshness_page.py` | 자료 최신화 화면. 사이드바: 결과 · 날짜 · 걸러 보기 / 본문: 변경 신호 · 반영 확인 요약 · 고칠 곳 · 초안 상세(지금 / 바꿀 내용 / 근거 / 반영 확인) · 소급 대상 |
+| `freshness_data.py` | freshness.json 읽기(계약 모델로 검증) · 걸러 보기 · 정렬 · 표시용 행. `tests/test_freshness_view.py` |
+| `status_page.py` | 온보딩 상태 화면. 사이드바: 파일 · 날짜 · 입사자 · 걸러 보기 / 본문: 상태 요약 · 현황 표 · 제안 · 항목 상세 |
+| `viewer_data.py` | status.json · bundle.json 읽기(계약 모델로 검증) · 걸러 보기 · 정렬 · 표시용 행. `tests/test_viewer_data.py` |
 
 - 입력 형식: `docs/07_output_contract.md`, 타입: `schemas/*.schema.json`
 - 엔진이 없을 때는 샘플로 뜨고, 사이드바에 「샘플 데이터」 경고가 보인다
