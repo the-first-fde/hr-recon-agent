@@ -123,17 +123,17 @@
               "source": "05#5"
             },
             {
-              "grade": "B",
+              "grade": "H",
               "role": "done",
-              "channel": "chat",
-              "kind": "dm",
-              "ref": "chat:dm:0902-01",
-              "ts": "2026-09-02T10:40:00+09:00",
+              "channel": "checklist",
+              "kind": "checked",
+              "ref": "checklist:ON-24",
+              "ts": "2026-09-02T17:00:00+09:00",
               "title": null,
-              "quote": "팀 권한 드렸습니다",
-              "actor": "오태경",
-              "confidence": 0.8,
-              "source": "05#6"
+              "quote": null,
+              "actor": "인사 담당자",
+              "confidence": null,
+              "source": "03#4"
             }
           ],
           "history": [
@@ -166,7 +166,7 @@
           "together": [
             "총무"
           ],
-          "tier": "auto",
+          "tier": "partial",
           "applies": true,
           "due": "2026-09-04",
           "status": "완료",
@@ -194,17 +194,17 @@
               "source": "05#6"
             },
             {
-              "grade": "B",
+              "grade": "A",
               "role": "done",
-              "channel": "chat",
-              "kind": "dm",
-              "ref": "chat:dm:0903-01",
+              "channel": "gmail",
+              "kind": "received",
+              "ref": "gmail:msg:0903-4ins-re",
               "ts": "2026-09-03T15:10:00+09:00",
-              "title": null,
-              "quote": "신고 완료했습니다",
+              "title": "Re: [4대보험] 9/1 입사자 취득 신고 정보 전달",
+              "quote": null,
               "actor": "남궁별",
-              "confidence": 0.9,
-              "source": "05#6"
+              "confidence": null,
+              "source": "synthetic"
             }
           ],
           "history": [
@@ -233,7 +233,7 @@
             {
               "action": "check",
               "target": null,
-              "text": "ON-38 완료로 보입니다. 근거: 09-02 보낸 메일 「[4대보험] 9/1 입사자 취득 신고 정보 전달」, 09-03 남궁별 챗 「신고 완료했습니다」. 체크할까요?",
+              "text": "ON-38 완료로 보입니다. 근거: 09-02 보낸 메일 「[4대보험] 9/1 입사자 취득 신고 정보 전달」, 09-03 총무 회신 메일 「Re: [4대보험] 9/1 입사자 취득 신고 정보 전달」. 체크할까요?",
               "template": null
             }
           ]

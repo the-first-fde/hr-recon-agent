@@ -23,7 +23,7 @@
 - [ ] **E0-03** 데이터팩을 `data/raw/` 에 넣고 `scripts/build_ground_truth.py` 실행 — 56행 CSV 생성 확인
 - [ ] **E0-04** 출력 계약 `docs/07_output_contract.md` 합의 — 이종은 리뷰 후 「확정」 (PR #2)
 - [ ] **E0-05** 계약을 코드로: `src/recon/output.py` · `schemas/` · `tests/test_output_contract.py` · `models.KINDS` · ADR-005 · docs/08
-- [ ] **E0-06** 걷는 뼈대 (11-29) — ON-38 한 항목으로 mock → `pipeline.run` → `status.json` → 뷰어까지 (docs/08 4절)
+- [ ] **E0-06** 걷는 뼈대 (11-29) — ON-01 한 항목으로 mock → `pipeline.run` → `status.json` → 뷰어까지 (docs/08 4절). ON-38 은 S4 이후 관측 불가
 
 ## E1 리플레이 데이터 (박정현 · 11-29)
 
@@ -50,12 +50,13 @@
 - [ ] **E3-04** 상태 판정 + 이력 + 불일치 4종 (docs/02_status_model.md 2 · 3절)
 - [ ] **E3-05** 출력 — `status.json` (`recon.output.StatusFile`, docs/07) + 사람용 현황 표 · 다이제스트(Markdown) → `out/`
 - [ ] **E3-06** `pipeline.run` — ①~⑥을 엮는 하루 실행 진입점. 리플레이 · 운영이 같은 함수를 부른다 (`src/recon/pipeline.py`)
+- [ ] **E3-07** KMS 지식 로더 `src/recon/knowledge.py` — Markdown + front matter 지식 파일(ID · 출처 · 버전 · 유효 기간 · 항목 ID) 검증 · 조회. 실제 지식 파일은 `data/knowledge/` (로컬 전용)
 
 ## E4 LLM 매핑 (이종은 · 12-01)
 
 - [ ] **E4-01** `prompts/map_message.v1.md` 확정 + `MappingResult` 검증 · 재시도
 - [ ] **E4-02** 매핑 대상 사전 필터 (채널 · 상대 · 기간 · 이름 포함) + `redact()`
-- [ ] **E4-03** 핵심 3건 통과 — 총무 DM 「신고 완료」→ ON-38 done, 「팀 업무 페이지가 열리지 않음」→ ON-24 blocker, 「PC 보안 초대 메일을 받지 못했습니다」→ ON-31 blocker
+- [ ] **E4-03** 핵심 3건 통과 — 총무 DM 「신고 완료」는 `should_map` 에서 걸러짐(S4, ON-38 자동 탐지 안 됨), 「팀 업무 페이지가 열리지 않음」→ ON-24 blocker, 「PC 보안 초대 메일을 받지 못했습니다」→ ON-31 blocker
 - [ ] **E4-04** distractors 오탐 0건
 
 ## E5 평가 (박정현 · 12-02)

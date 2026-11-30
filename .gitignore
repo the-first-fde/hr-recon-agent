@@ -2,8 +2,10 @@
 data/raw/*
 data/mock/*
 data/ground_truth/*
+data/knowledge/*
 !data/README.md
 !data/**/.gitkeep
+FF_HR과제_데이터팩_*/
 
 # 실행 결과
 out/
@@ -19,6 +21,8 @@ __pycache__/
 .venv/
 *.egg-info/
 .pytest_cache/
+# 팀 설치는 pip install -e (README). uv 는 개인 환경용
+uv.lock
 
 # 개인 설정
 .claude/settings.local.json

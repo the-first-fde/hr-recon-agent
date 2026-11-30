@@ -1,7 +1,7 @@
 # 증거 규칙 — 온보딩 체크리스트 v3.2, 56개 항목
 # 작성법 · 조건 키: conventions/agent_authoring.md 2절 · 기한 표기: docs/02_status_model.md 1절
 # owner/with/due/condition 은 데이터팩 온보딩 02(양식 v3.2) 와 같아야 한다 (tests/test_rules.py)
-# tier: auto 38 · partial 7 · manual 11 (docs/03_evidence_map.md)
+# tier: auto 37 · partial 8 · manual 11 (docs/03_evidence_map.md) · 챗 DM 은 읽지 않는다 (docs/04 S4)
 # rule_status: todo → draft → tested (scripts/check_rules.py 로 채다온 완료일과 맞춰 봄)
 #
 # 자리 표시: {name} 입사자 · {leader} 리더 · {buddy} 버디 · {start_md} 입사일 M/D (예: 9/1)
@@ -60,12 +60,12 @@ items:
     due: confirm+2
     condition: null
     tier: auto
-    hint: 요청(챗 · 메일) → 계정 · 장비 요청 DB 진행현황이 「처리 전」이 아닌 값 (총무 접수 표시)
+    hint: 요청 메일 → 계정 · 장비 요청 DB 진행현황이 「처리 전」이 아닌 값 (총무 접수 표시). 챗 DM 요청은 읽지 않는다 (S4)
     evidence:
       - role: start
-        any_of:
-          - {channel: chat, kind: dm, from: 인사, to: 총무, text_contains: ["계정 · 장비 요청"]}
-          - {channel: gmail, kind: sent, title_contains: ["[계정 · 장비 요청]", "{name}"]}
+        channel: gmail
+        kind: sent
+        title_contains: ["[계정 · 장비 요청]", "{name}"]
       - role: done
         channel: notion
         kind: db_field_set
@@ -424,7 +424,7 @@ items:
     due: D+0
     condition: null
     tier: partial
-    hint: D-3 권한 요청 스레드 담당 지정(start) · 입사자 막힘 신호(blocker) · 리더 회신(done, LLM). 없으면 체크박스(H)
+    hint: D-3 권한 요청 스레드 담당 지정(start) · 입사자 막힘 신호(blocker). 리더 회신은 개인 메시지라 읽지 않으므로(S4) 완료는 체크박스(H)
     evidence:
       - role: start
         channel: chat
@@ -436,12 +436,6 @@ items:
         from: "{name}"
         target_contains: 온보딩
         llm_signal: blocker
-      - role: done
-        channel: chat
-        kind: dm
-        from: "{leader}"
-        to: 인사
-        llm_signal: done
     ask_if_missing: ask_leader_team_access
     rule_status: tested
 
@@ -696,8 +690,8 @@ items:
     with: [총무]
     due: week1_fri
     condition: null
-    tier: auto
-    hint: 보낸 메일 「[4대보험] {start_md} 입사자 취득 신고 정보 전달」(start) + 그 뒤 총무 회신(done, 메일 또는 챗 DM)
+    tier: partial
+    hint: 보낸 메일 「[4대보험] {start_md} 입사자 취득 신고 정보 전달」(start) + 그 뒤 총무 메일 회신(done). 챗 DM 회신은 읽지 않으므로(S4) 메일 회신이 없으면 체크박스(H)
     evidence:
       - role: start
         channel: gmail
@@ -706,9 +700,10 @@ items:
         title_contains: ["[4대보험]", "{start_md} 입사자", "취득 신고"]
       - role: done
         after: start
-        any_of:
-          - {channel: gmail, kind: received, from: 총무, title_contains: ["[4대보험]", "{start_md} 입사자"]}
-          - {channel: chat, kind: dm, from: 총무, to: 인사, llm_signal: done}
+        channel: gmail
+        kind: received
+        from: 총무
+        title_contains: ["[4대보험]", "{start_md} 입사자"]
     rule_status: tested
 
   - id: ON-39

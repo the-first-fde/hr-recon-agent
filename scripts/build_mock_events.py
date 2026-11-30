@@ -12,7 +12,8 @@ python scripts/build_mock_events.py
   distractors.jsonl   헷갈리는 가짜 이벤트 (오탐 M5 측정용)
   checklist.jsonl     원래 체크박스가 실제로 체크된 날
   labels.jsonl        이벤트 ref → 관련 항목 ID. ⚠ 평가 · 디버깅 전용. 엔진 입력으로 쓰지 않는다
-  unobservable.jsonl  흔적이 남지 않는 05 줄 (대면 · 전화 · 인사 담당자가 없는 스페이스 등)
+  unobservable.jsonl  흔적이 남지 않는 05 줄 (대면 · 전화 · 인사 담당자가 없는 스페이스 등) + 개인 메시지(S4)
+  blocked_dm.jsonl    챗 개인 메시지. 수집 · 매핑 차단 검증용 fixture (docs/04 S4). 에이전트 입력이 아니다
 
 원칙:
 - 이벤트에는 정답 라벨(항목 ID · case_hint)을 넣지 않는다. 엔진이 이름 · 문맥으로 찾아야 한다.
@@ -361,7 +362,18 @@ def main() -> int:
         labels.append({"ref": ref, "items": s["items"]})
 
     distractors = [to_event(s, f"dis#{k:02d}") for k, s in enumerate(DISTRACTORS, 1)]
+
+    # docs/04 S4: 개인 메시지는 에이전트 입력에서 빼고, 차단 검증용 fixture 로만 남긴다
+    blocked = [e for e in events + distractors if e.kind == "dm"]
+    blocked_refs = {e.ref for e in blocked}
+    label_of = {l["ref"]: l["items"] for l in labels}
+    events = [e for e in events if e.ref not in blocked_refs]
+    distractors = [e for e in distractors if e.ref not in blocked_refs]
+    labels = [l for l in labels if l["ref"] not in blocked_refs]
+    unobs += [{"source": e.ref, "row": None, "when": e.ts.isoformat(), "what": e.text, "channel": "chat",
+               "reason": "개인 메시지 (S4)", "items": label_of.get(e.ref, [])} for e in blocked]
     events.sort(key=lambda e: (e.ts, e.ref))
+    blocked.sort(key=lambda e: (e.ts, e.ref))
 
     truth_text = truth_md.read_text(encoding="utf-8")
     case = parse_case(truth_text)
@@ -375,6 +387,7 @@ def main() -> int:
     dump_jsonl(OUT / "checklist.jsonl", checklist)
     dump_jsonl(OUT / "labels.jsonl", labels)
     dump_jsonl(OUT / "unobservable.jsonl", unobs)
+    dump_jsonl(OUT / "blocked_dm.jsonl", blocked)
 
     by_ch: dict[str, int] = {}
     for e in events:
@@ -384,7 +397,8 @@ def main() -> int:
     print(f"  └ 보충           {len(SUPPLEMENTS)} (그중 03-derived {sum(s['source'] == '03-derived' for s in SUPPLEMENTS)})")
     print(f"distractors.jsonl  {len(distractors)}")
     print(f"checklist.jsonl    {len(checklist)} 체크")
-    print(f"unobservable.jsonl {len(unobs)} 줄 (흔적 없음)")
+    print(f"unobservable.jsonl {len(unobs)} 줄 (흔적 없음 · 개인 메시지)")
+    print(f"blocked_dm.jsonl   {len(blocked)} 개인 메시지 (S4 차단 검증용, 에이전트 입력 아님)")
     return 0
 
 
