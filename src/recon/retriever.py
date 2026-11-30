@@ -54,6 +54,7 @@ class Candidate(BaseModel):
     source: str
     version: str
     effective_from: date
+    effective_to: date | None
     matched_item_ids: tuple[str, ...]
     score: int
     ref: str
@@ -124,8 +125,9 @@ def retrieve(
         candidates.append(Candidate(
             doc_id=doc.id, kind=doc.kind, title=doc.title, source=doc.source,
             version=doc.version, effective_from=doc.effective_from,
+            effective_to=doc.effective_to,
             matched_item_ids=tuple(sorted(set(doc.item_ids) & set(query.item_ids))),
-            score=score, ref=f"{doc.id}@{doc.version}", quote=_quote(doc.body, query.keywords),
+            score=score, ref=f"kms:{doc.id}@{doc.version}", quote=_quote(doc.body, query.keywords),
         ))
     candidates.sort(key=lambda candidate: (
         -candidate.score, KIND_PRIORITY.index(candidate.kind), candidate.doc_id,
