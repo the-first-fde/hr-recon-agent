@@ -2,7 +2,7 @@
 
 원칙 (ADR-005 · docs/07 1절): 판정 · 집계 · 문구 생성을 하지 않는다.
 여기서 하는 일은 읽기 · 검증(계약 모델) · 걸러 보기 · 정렬 · 표시용 문자열 만들기뿐이다.
-상태 · 불일치 · summary · days_wrong · suggestion 은 파일에 있는 값을 그대로 쓴다.
+상태 · 불일치 · summary · days_wrong · suggestions 는 파일에 있는 값을 그대로 쓴다.
 """
 from __future__ import annotations
 
@@ -36,6 +36,9 @@ ACTION_LABELS: dict[str, str] = {
     "check": "체크할까요?", "ask": "담당에게 물을까요?", "fix_date": "완료일을 고칠까요?", "review": "근거를 확인할까요?",
 }
 GRADE_LABELS: dict[str, str] = {"A": "A 규칙 일치", "B": "B LLM 해석", "H": "H 사람 확인"}
+RUNNER_LABELS: dict[str, str] = {
+    "pipeline": "엔진 결과", "baseline": "기준선 (체크박스만 믿음)", "sample": "샘플 데이터 (docs/samples)",
+}
 
 
 @dataclass(frozen=True)
@@ -49,8 +52,13 @@ class Source:
         return sorted(self.days)
 
     @property
+    def runner(self) -> str:
+        """파일이 말하는 생성 주체 (07 3절 runner). 뷰어는 이 값으로만 엔진 · 기준선 · 샘플을 구분한다."""
+        return self.days[self.dates[0]].runner
+
+    @property
     def is_sample(self) -> bool:
-        return self.kind == "sample"
+        return self.runner == "sample"
 
 
 def safe_input_path(path: str | Path, allowed: tuple[Path, ...] = ALLOWED_DIRS) -> Path:
@@ -105,8 +113,10 @@ def load(path: str | Path | None = None, allowed: tuple[Path, ...] = ALLOWED_DIR
     return Source(kind, path, {status.as_of.date(): status})
 
 
-def load_score(path: Path = SCORE_PATH) -> ScoreFile | None:
-    return ScoreFile.model_validate(_read(path)) if path.exists() else None
+def load_score(path: Path = SCORE_PATH, allowed: tuple[Path, ...] = ALLOWED_DIRS) -> ScoreFile | None:
+    if not path.exists():
+        return None
+    return ScoreFile.model_validate(_read(safe_input_path(path, allowed)))
 
 
 def fmt_date(d: date | None) -> str:
@@ -158,7 +168,7 @@ def digest_items(items: list[ItemStatus]) -> list[ItemStatus]:
     def key(i: ItemStatus):
         first = min((OUT_MISMATCHES.index(m) for m in i.mismatch), default=len(OUT_MISMATCHES))
         return first, -i.days_wrong, i.item_id
-    return sorted((i for i in items if i.suggestion), key=key)
+    return sorted((i for i in items if i.suggestions), key=key)
 
 
 def evidence_rows(item: ItemStatus) -> list[dict]:
@@ -171,12 +181,14 @@ def evidence_rows(item: ItemStatus) -> list[dict]:
         "인용": e.quote or "",
         "누가": e.actor or "",
         "확신도": e.confidence,
+        "참조": e.ref,
         "출처": e.source or "",
     } for e in item.evidence]
 
 
 def history_rows(item: ItemStatus) -> list[dict]:
-    return [{"날짜": fmt_date(h.date), "상태": h.status} for h in item.history]
+    return [{"날짜": fmt_date(h.date), "상태": h.status, "불일치": " · ".join(h.mismatch),
+             "체크박스": "☑" if h.checked else "☐"} for h in item.history]
 
 
 def options(case: CaseStatus) -> dict[str, list[str]]:

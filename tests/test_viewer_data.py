@@ -5,8 +5,8 @@ from datetime import datetime, timedelta
 import pytest
 
 from recon.output import Bundle, Manifest, StatusFile
-from ui.viewer_data import (ROOT, SAMPLE_PATH, available_files, digest_items, evidence_rows, filter_items, item_rows, load,
-                            load_score, options, safe_input_path)
+from ui.viewer_data import (ROOT, SAMPLE_PATH, available_files, digest_items, evidence_rows, filter_items,
+                            history_rows, item_rows, load, load_score, options, safe_input_path)
 
 
 @pytest.fixture(scope="module")
@@ -20,7 +20,7 @@ def case(sample):
 
 
 def test_sample_loads_as_sample(sample):
-    assert sample.kind == "sample" and sample.is_sample
+    assert sample.kind == "sample" and sample.is_sample and sample.runner == "sample"
     assert len(sample.dates) == 1
 
 
@@ -42,7 +42,7 @@ def test_filters(case):
 def test_digest_puts_mismatch_first(case):
     ids = [i.item_id for i in digest_items(case.items)]
     assert ids[0] == "ON-38"
-    assert set(ids) == {i.item_id for i in case.items if i.suggestion}
+    assert set(ids) == {i.item_id for i in case.items if i.suggestions}
 
 
 def test_options_follow_contract_order(case):
@@ -66,7 +66,8 @@ def test_bundle_loads_many_days(tmp_path):
         "schema_version": "1.0", "generated_at": datetime.now().astimezone().isoformat(),
         "from": dates[0].isoformat(), "to": dates[1].isoformat(), "at": "18:00",
         "cases": [{"case_id": c.case_id, "name": c.name} for c in day1.cases],
-        "dates": [d.isoformat() for d in dates], "rules_version": day1.rules_version})
+        "dates": [d.isoformat() for d in dates], "runner": "sample", "mapper": None,
+        "rules_version": day1.rules_version})
     path = tmp_path / "bundle.json"
     path.write_text(Bundle(manifest=manifest, days={dates[0]: day0, dates[1]: day1})
                     .model_dump_json(by_alias=True), encoding="utf-8")
@@ -97,3 +98,17 @@ def test_available_files_lists_sample_last():
     files = available_files()
     assert SAMPLE_PATH in files and files[-1].parent == SAMPLE_PATH.parent
     assert all(f.suffix == ".json" for f in files)
+
+
+def test_evidence_and_history_rows_show_ref_and_checkbox(case):
+    on38 = next(i for i in case.items if i.item_id == "ON-38")
+    assert [r["참조"] for r in evidence_rows(on38)] == [e.ref for e in on38.evidence]   # #4 리뷰: 원본 참조 ID
+    last = history_rows(on38)[-1]
+    assert (last["불일치"], last["체크박스"]) == ("체크 제안", "☐")
+
+
+def test_load_score_rejects_outside_dirs(tmp_path):
+    outside = tmp_path / "score.json"
+    outside.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="밖의 파일"):
+        load_score(outside)
