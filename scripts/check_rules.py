@@ -54,7 +54,16 @@ class Ctx:
         return self.roles.get(s, s)
 
 
+# conventions/agent_authoring.md 2절 「조건 키」 표. 이 밖의 키는 오류로 멈춘다 (#3 리뷰: 모르는 조건을 조용히 무시하지 않기)
+LEAF_KEYS = frozenset({"channel", "kind", "title_contains", "title_prefix", "title_regex", "title_not",
+                       "text_contains", "text_not", "from", "to", "target_contains"})
+NODE_KEYS = frozenset({"role", "any_of", "all_of", "after", "count_at_least", "llm_signal"})
+
+
 def match(cond: dict, e: dict, ctx: Ctx) -> bool:
+    unknown = set(cond) - LEAF_KEYS - NODE_KEYS
+    if unknown:
+        raise ValueError(f"정의되지 않은 조건 키: {sorted(unknown)} (conventions/agent_authoring.md 2절)")
     title, text = e.get("title") or "", e.get("text") or ""
     if "channel" in cond and e["channel"] != cond["channel"]:
         return False

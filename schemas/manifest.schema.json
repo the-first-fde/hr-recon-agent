@@ -52,8 +52,28 @@
       "title": "Generated At",
       "type": "string"
     },
+    "mapper": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Mapper"
+    },
     "rules_version": {
       "title": "Rules Version",
+      "type": "string"
+    },
+    "runner": {
+      "enum": [
+        "pipeline",
+        "baseline",
+        "sample"
+      ],
+      "title": "Runner",
       "type": "string"
     },
     "schema_version": {
@@ -75,6 +95,8 @@
     "at",
     "cases",
     "dates",
+    "runner",
+    "mapper",
     "rules_version"
   ],
   "title": "Manifest",

@@ -193,11 +193,29 @@
     },
     "HistoryOut": {
       "additionalProperties": false,
+      "description": "상태 · 불일치 · 체크박스 중 하나라도 바뀐 날만 한 줄 (07 3절). 「다시 확인 후 완료」를 화면에 보여 주는 근거.",
       "properties": {
+        "checked": {
+          "title": "Checked",
+          "type": "boolean"
+        },
         "date": {
           "format": "date",
           "title": "Date",
           "type": "string"
+        },
+        "mismatch": {
+          "items": {
+            "enum": [
+              "체크 제안",
+              "근거 확인",
+              "날짜 차이",
+              "막힘 신호"
+            ],
+            "type": "string"
+          },
+          "title": "Mismatch",
+          "type": "array"
         },
         "status": {
           "enum": [
@@ -214,7 +232,9 @@
       },
       "required": [
         "date",
-        "status"
+        "status",
+        "mismatch",
+        "checked"
       ],
       "title": "HistoryOut",
       "type": "object"
@@ -330,15 +350,12 @@
           "title": "Status",
           "type": "string"
         },
-        "suggestion": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Suggestion"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "suggestions": {
+          "items": {
+            "$ref": "#/$defs/Suggestion"
+          },
+          "title": "Suggestions",
+          "type": "array"
         },
         "tier": {
           "enum": [
@@ -385,7 +402,7 @@
         "days_wrong",
         "evidence",
         "history",
-        "suggestion"
+        "suggestions"
       ],
       "title": "ItemStatus",
       "type": "object"
@@ -423,8 +440,28 @@
           "title": "Generated At",
           "type": "string"
         },
+        "mapper": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Mapper"
+        },
         "rules_version": {
           "title": "Rules Version",
+          "type": "string"
+        },
+        "runner": {
+          "enum": [
+            "pipeline",
+            "baseline",
+            "sample"
+          ],
+          "title": "Runner",
           "type": "string"
         },
         "schema_version": {
@@ -446,6 +483,8 @@
         "at",
         "cases",
         "dates",
+        "runner",
+        "mapper",
         "rules_version"
       ],
       "title": "Manifest",
@@ -489,6 +528,15 @@
           "title": "Rules Version",
           "type": "string"
         },
+        "runner": {
+          "enum": [
+            "pipeline",
+            "baseline",
+            "sample"
+          ],
+          "title": "Runner",
+          "type": "string"
+        },
         "schema_version": {
           "const": "1.0",
           "title": "Schema Version",
@@ -498,6 +546,7 @@
       "required": [
         "schema_version",
         "as_of",
+        "runner",
         "rules_version",
         "cases"
       ],

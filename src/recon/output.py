@@ -66,8 +66,12 @@ class EvidenceOut(_Strict):
 
 
 class HistoryOut(_Strict):
+    """상태 · 불일치 · 체크박스 중 하나라도 바뀐 날만 한 줄 (07 3절). 「다시 확인 후 완료」를 화면에 보여 주는 근거."""
+
     date: date
     status: OutStatus
+    mismatch: list[OutMismatch]
+    checked: bool
 
 
 class Suggestion(_Strict):
@@ -93,7 +97,7 @@ class ItemStatus(_Strict):
     days_wrong: int = Field(ge=0)
     evidence: list[EvidenceOut]
     history: list[HistoryOut]
-    suggestion: Suggestion | None
+    suggestions: list[Suggestion]   # 인사 담당자에게 올릴 제안. 없으면 [] (07 8절 합의: 배열)
 
     @model_validator(mode="after")
     def _consistent(self) -> "ItemStatus":
@@ -108,8 +112,9 @@ class ItemStatus(_Strict):
             done = [e for e in self.evidence if e.role == "done"]
             if not done:
                 raise ValueError(f"{sid}: 완료 상태인데 done 증거가 없음 (CLAUDE.md 5)")
-            if min(e.ts for e in done).date() != self.completed_on:
-                raise ValueError(f"{sid}: completed_on 은 가장 이른 done 증거의 날짜 (02 2절)")
+            if self.completed_on not in {e.ts.date() for e in done}:
+                # all_of 매치는 마지막 조건이 만족된 시각이 증거 시각이라, 「가장 이른 done 증거」가 아닐 수 있다 (07 3절)
+                raise ValueError(f"{sid}: completed_on 은 done 증거 가운데 하나의 날짜여야 한다 (02 2절)")
             if self.due and (self.completed_on > self.due) != (self.status == "늦게 완료"):
                 raise ValueError(f"{sid}: 완료일 > 기한 이면 늦게 완료, 아니면 완료 (02 2절)")
         if [e.ts for e in self.evidence] != sorted(e.ts for e in self.evidence):
@@ -117,8 +122,10 @@ class ItemStatus(_Strict):
         days = [h.date for h in self.history]
         if days != sorted(days) or len(days) != len(set(days)):
             raise ValueError(f"{sid}: history 는 날짜 순 · 하루 한 줄")
-        if self.history and self.history[-1].status != self.status:
-            raise ValueError(f"{sid}: history 마지막 상태가 지금 status 와 다름")
+        if self.history:
+            last = self.history[-1]
+            if (last.status, last.mismatch, last.checked) != (self.status, self.mismatch, self.checkbox.checked):
+                raise ValueError(f"{sid}: history 마지막 줄이 지금 status · mismatch · checkbox 와 다름")
         if len(set(self.mismatch)) != len(self.mismatch):
             raise ValueError(f"{sid}: mismatch 가 겹침")
         return self
@@ -164,9 +171,13 @@ class CaseStatus(_Strict):
                        mismatch={m: sum(m in i.mismatch for i in items) for m in OUT_MISMATCHES})
 
 
+Runner = Literal["pipeline", "baseline", "sample"]
+
+
 class StatusFile(_Strict):
     schema_version: Literal["1.0"]
     as_of: datetime
+    runner: Runner           # 누가 만들었나: 엔진(pipeline) · 체크박스 기준선(baseline) · 손으로 만든 샘플
     rules_version: str
     cases: list[CaseStatus]
 
@@ -184,6 +195,8 @@ class Manifest(_Strict):
     at: str = Field(pattern=r"^\d{2}:\d{2}$")
     cases: list[ManifestCase]
     dates: list[date]
+    runner: Runner
+    mapper: str | None        # 등급 B 매핑에 쓴 매퍼 (예: "claude-sonnet-5-5 · prompts/mapping_v1"). 없으면 null
     rules_version: str
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
