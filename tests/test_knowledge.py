@@ -1,4 +1,4 @@
-"""E3-07: 합성 지식 문서로 로더와 정답 격리를 검증한다."""
+"""E3-07/E3-08: 합성 지식 로더·정답 격리와 로컬 지식 메타데이터를 검증한다."""
 import ast
 from dataclasses import FrozenInstanceError
 from datetime import date
@@ -21,6 +21,7 @@ META = {
     "effective_from": "2026-01-01", "effective_to": "2026-02-01",
     "item_ids": ["ON-01", "ON-56"], "access_scope": "llm_allowed",
 }
+LOCAL_KNOWLEDGE = Path(__file__).resolve().parents[1] / "data/knowledge"
 
 
 def write_doc(root, name="sample.md", *, omit=(), **changes):
@@ -398,3 +399,32 @@ def test_retroactive_rejects_future_first_version_directly(tmp_path):
         knowledge.is_retroactive(kb, case, "ON-30", day)
     assert str(caught.value) == "onboarding-checklist: 2026-11-19: version v3 unavailable"
     assert BODY.splitlines()[0] not in str(caught.value)
+
+
+@pytest.fixture(scope="module")
+def local_knowledge_metadata():
+    return tuple(
+        (doc.id, doc.version, doc.kind, len(doc.item_ids))
+        for doc in load_knowledge(LOCAL_KNOWLEDGE).docs
+    )
+
+
+@pytest.mark.skipif(not LOCAL_KNOWLEDGE.is_dir(), reason="local data/knowledge unavailable")
+@pytest.mark.parametrize(("version", "expected_count"), [
+    ("v3", 53), ("v3.1", 54), ("v3.2", 56),
+])
+def test_local_checklist_version_item_counts(local_knowledge_metadata, version, expected_count):
+    counts = [
+        count for doc_id, doc_version, kind, count in local_knowledge_metadata
+        if doc_id == "onboarding-checklist" and doc_version == version
+    ]
+    assert counts == [expected_count]
+
+
+@pytest.mark.skipif(not LOCAL_KNOWLEDGE.is_dir(), reason="local data/knowledge unavailable")
+def test_local_policy_and_procedure_have_no_items(local_knowledge_metadata):
+    counts = [
+        count for doc_id, version, kind, count in local_knowledge_metadata
+        if kind in {"policy", "procedure"}
+    ]
+    assert all(count == 0 for count in counts)

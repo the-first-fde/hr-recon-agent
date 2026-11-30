@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from recon.collectors import Collector, template_version_on
 from recon.deadlines import applies, due_date
 from recon.evidence import evaluate_rule
-from recon.judge import judge_item
+from recon.judge import KST, judge_item
 from recon.knowledge import KnowledgeBase, active_items, is_retroactive
 from recon.models import Case, CheckState, Event, MappingResult
 from recon.output import SCHEMA_VERSION, CaseStatus, ItemStatus, StatusFile
@@ -60,13 +60,14 @@ def _judge_case(case: Case, rules: dict, events: list[Event],
                 prev_items: dict[tuple[str, str], ItemStatus],
                 knowledge: KnowledgeBase | None) -> CaseStatus:
     """당일 활성 규칙을 항목 ID 순으로 판정하고 계약의 요약을 붙인다."""
-    active = active_items(knowledge, case, as_of.date()) if knowledge is not None else None
+    today = as_of.astimezone(KST).date()
+    active = active_items(knowledge, case, today) if knowledge is not None else None
     items = []
     for rule in sorted(rules["items"], key=lambda r: r["id"]):
         if active is not None and rule["id"] not in active:
             continue
         retroactive = (knowledge is None
-                       or is_retroactive(knowledge, case, rule["id"], as_of.date()))
+                       or is_retroactive(knowledge, case, rule["id"], today))
         due = _item_due(rule, case, retroactive=retroactive)
         applicable = due is not None
         match = evaluate_rule(rule, rules["roles"], case, events, as_of) if applicable else None
@@ -75,7 +76,7 @@ def _judge_case(case: Case, rules: dict, events: list[Event],
             as_of=as_of, prev=prev_items.get((case.case_id, rule["id"]))))
     return CaseStatus(
         case_id=case.case_id, name=case.name, start_on=case.start_on,
-        template_version=template_version_on(case, as_of.date()),
+        template_version=template_version_on(case, today),
         summary=CaseStatus.summarize(items), items=items)
 
 
