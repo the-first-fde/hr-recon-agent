@@ -9,20 +9,25 @@ hr-recon-agent/
 ├─ README.md · CLAUDE.md      입구. 길어지면 docs로 옮긴다
 ├─ .claude/                   Claude Code 스킬 · 훅 · 설정
 ├─ .githooks/                 git 훅 (pre-commit)
+├─ .streamlit/                뷰어 설정. Deploy 버튼 · 사용 통계 끔 (ADR-005)
 ├─ docs/                      설계 문서. 번호 순서로 읽힌다
-│  └─ decisions/              ADR. 한 번 결정하면 고치지 않고 새 ADR로 뒤집는다
+│  ├─ decisions/              ADR. 한 번 결정하면 고치지 않고 새 ADR로 뒤집는다
+│  └─ samples/                계약 예시 파일 (손으로 만든 작은 JSON). 실행 결과는 넣지 않는다
 ├─ conventions/               팀 작업 규칙 (이 문서 포함)
 ├─ backlog/                   BACKLOG.md 하나
 ├─ rules/                     판정 엔진의 입력 규칙 (YAML)
 ├─ prompts/                   LLM 프롬프트. 파일 하나 = 프롬프트 한 버전
 ├─ src/recon/                 에이전트 코드 (패키지)
+├─ schemas/                   출력 계약 JSON Schema. 생성물 (scripts/export_schemas.py), 직접 고치지 않음
+├─ ui/                        로컬 리플레이 뷰어 (E7). out/ JSON을 읽기만 한다 (ADR-005)
 ├─ eval/                      리플레이 · 채점 코드
 ├─ scripts/                   일회성 · 보조 스크립트 (데이터 생성, 검사)
 ├─ tests/                     pytest
 ├─ data/                      ⚠ 로컬 전용. README.md만 커밋
 │  ├─ raw/                    데이터팩 원본 (읽기 전용)
 │  ├─ mock/                   리플레이 입력 이벤트
-│  └─ ground_truth/           정답 CSV
+│  ├─ ground_truth/           정답 CSV
+│  └─ knowledge/              업무 지식 (정책 · 절차 · 양식 판). 데이터팩 파생
 ├─ out/                       ⚠ 로컬 전용. 실행 결과
 └─ submission/                제출물 초안 · 최종본 (데이터 원문 금지)
 ```
@@ -34,6 +39,8 @@ hr-recon-agent/
 | `data/raw/` 수정 | 원본이 바뀌면 정답 비교가 무너진다 (Claude 훅이 막음) |
 | `data/` · `out/` 아래 파일 커밋 | public 레포 (pre-commit 훅이 막음) |
 | `src/` 밖에서 판정 로직 작성 | 테스트 대상이 흩어진다 |
+| `ui/` 에서 상태 · 불일치 · 집계 계산 | 판정이 두 곳에 생긴다. 화면은 보여 주기만 (07 1절) |
+| `schemas/` 손으로 수정 | 모델과 어긋난다. 모델을 고치고 스크립트로 다시 만든다 |
 | 프롬프트를 코드 문자열로 박기 | `prompts/` 파일로 두고 버전을 남긴다 |
 | 문서 내용을 두 곳에 복사 | 한 곳에 쓰고 링크한다. 기준 문서는 레포 |
 

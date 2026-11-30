@@ -2,6 +2,7 @@
 data/raw/*
 data/mock/*
 data/ground_truth/*
+data/knowledge/*
 !data/README.md
 !data/**/.gitkeep
 FF_HR과제_데이터팩_*/
@@ -26,3 +27,7 @@ uv.lock
 # 개인 설정
 .claude/settings.local.json
 .DS_Store
+
+# 뷰어 (ui/)
+ui/node_modules/
+ui/dist/

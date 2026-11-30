@@ -1,0 +1,11 @@
+# 리플레이 뷰어(ui/app.py) 설정. 레포 루트에서 streamlit run 할 때 읽힌다.
+# ADR-005: 로컬에서만 연다 — 배포 버튼을 숨기고, 외부로 사용 통계를 보내지 않는다.
+
+[client]
+toolbarMode = "minimal"      # 오른쪽 위 Deploy 버튼 · 개발자 메뉴 숨김
+
+[browser]
+gatherUsageStats = false     # Streamlit 사용 통계 전송 끔 (인사 데이터 화면)
+
+[server]
+address = "localhost"        # 같은 네트워크의 다른 PC에서 접속하지 못하게

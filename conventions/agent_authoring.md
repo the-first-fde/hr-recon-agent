@@ -21,19 +21,47 @@
   with: [총무]           # 함께
   due: week1_fri         # docs/02_status_model.md 1절 표기
   condition: null        # career | laptop | null
-  tier: auto             # auto | partial | manual
-  hint: 보낸 메일 + 총무 회신(메일 스레드 또는 챗 DM)
+  tier: partial          # auto | partial | manual
+  hint: 보낸 메일(start) + 그 뒤 총무 메일 회신(done). 챗 DM 은 읽지 않는다 (docs/04 S4)
   evidence:
     - role: start        # start | done | blocker
       channel: gmail
       kind: sent
-      title_contains: ["[4대보험]", "입사자 취득 신고 정보 전달"]
+      to: 총무
+      title_contains: ["[4대보험]", "{start_md} 입사자", "취득 신고"]
     - role: done
-      any_of:
-        - {channel: gmail, kind: reply, from: 총무, same_thread_as: start}
-        - {channel: chat, kind: dm, from: 총무, to: 인사 담당자, llm_signal: done}
+      after: start       # start 증거보다 뒤의 이벤트만
+      channel: gmail
+      kind: received
+      from: 총무
+      title_contains: ["[4대보험]", "{start_md} 입사자"]
   ask_if_missing: null   # manual 항목의 확인 문구 템플릿 ID
   rule_status: tested    # todo | draft | tested
+```
+
+### 조건 키
+
+한 조건(dict) 안의 키는 모두 만족해야 한다(AND). 여러 조건은 `any_of`(하나라도) · `all_of`(모두, 가장 늦게 만족된 시각이 증거 시각)로 묶는다.
+
+| 키 | 뜻 | 예 |
+|---|---|---|
+| `channel` · `kind` | 이벤트 채널 · 종류 (docs/05 1절) | `calendar` · `event_ended` |
+| `title_contains` | 제목에 모두 들어 있음 | `["[계정 안내]"]` |
+| `title_prefix` · `title_regex` · `title_not` | 제목 시작 · 정규식 · 들어 있으면 안 됨 | `"[1:1] {leader} · {name}"` |
+| `text_contains` · `text_not` | 본문(메시지 · 칸 값)에 있음 · 없음 | `text_not: ["처리 전"]` |
+| `from` · `to` | 보낸 사람 · 받는 곳. 역할(`인사` · `총무`)이나 자리 표시 | `from: "{name}"` |
+| `target_contains` | 받는 곳(스페이스 이름 등)에 들어 있음 | `온보딩` |
+| `count_at_least` | 맞는 이벤트가 n개 이상일 때, n번째 시각 | `8` (AI 교육) |
+| `after: start` | 같은 항목 start 증거보다 뒤 | ON-35 · 38 |
+| `llm_signal` | 규칙은 후보만 고르고, LLM이 done/blocker 로 판단해야 인정 (등급 B) | `done` |
+
+자리 표시: `{name}` 입사자 · `{leader}` 리더 · `{buddy}` 버디 · `{start_md}` 입사일 M/D. 역할 이름은 YAML 맨 위 `roles` 와 케이스 정보로 바꾼다.
+
+### 점검
+
+```bash
+python scripts/check_rules.py           # 56개 항목: 규칙이 찾은 완료일 vs 정답
+python scripts/check_rules.py ON-38     # 한 항목의 근거 · LLM이 걸러야 할 후보
 ```
 
 ### 작성 체크리스트
