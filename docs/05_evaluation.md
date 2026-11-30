@@ -11,6 +11,14 @@
 | `data/mock/distractors.jsonl` | 다른 입사자 · 다른 업무에 관한 헷갈리는 메시지 (오탐 측정용) | E1-03 |
 | `data/ground_truth/chae_daon_2026-11-23.csv` | `scripts/build_ground_truth.py` 가 03의 4절 표를 옮김 | E1-05 |
 
+### 만드는 방식 (scripts/build_mock_events.py)
+
+- **05 파싱:** 3~8절 표의 줄마다 `채널` 칸으로 채널을 정하고, 「」(메일 제목 · 메시지)와 \`\`(캘린더 제목)에서 제목을 뽑는다. 11-23 18:00 이후와 「예정」 줄은 뺀다.
+- **흔적 없는 줄은 이벤트로 만들지 않는다:** 대면 · 전화 · 인사 담당자가 없는 스페이스(경영관리팀) · "처리되지 않음" 기록 → `unobservable.jsonl`. 채다온은 6줄이고, 모두 ON-15 · 24 · 40 · 41 · 42 와 관련된다. 사람 확인 항목과 겹친다.
+- **보충:** 05에 없는 노션 칸 · 드라이브 파일 · 챗 원문은 01 · 07 샘플에서 보충하고 `source` 에 출처를 적는다. 문구를 지어낸 것은 `(문구 추정)`, 날짜를 추정한 것은 `(날짜 추정)`.
+- **정답 파생 (`source = "03-derived"`):** 다른 출처가 없어 정답 표의 완료일로 만든 이벤트. 지금은 ON-44 한 건. 이 항목은 M1에서 "발견"이 아니라 "엔진 동작" 확인으로만 센다.
+- **정답 라벨 분리:** 이벤트에는 항목 ID · `case_hint` 를 넣지 않는다. 05의 체크리스트 칸은 `labels.jsonl` 로만 낸다.
+
 ### 이벤트 스키마
 
 ```json
@@ -18,6 +26,8 @@
  "actor":"남궁별","target":"인사 담당자","title":null,
  "text":"신고 완료했습니다","ref":"chat:dm:0903-01","case_hint":"채다온","source":"05#6"}
 ```
+
+전체 kind 목록과 `title` 표기는 `src/recon/models.py` `KINDS` · [`08_integration.md`](08_integration.md) 2절이 기준이다. 아래는 예시.
 
 | `channel` | `kind` 예 | 비고 |
 |---|---|---|
@@ -62,11 +72,12 @@ M4가 "알림이 아니라 대사"를 보여 주는 숫자다. 예를 들어 ON-
 
 ```bash
 python scripts/build_ground_truth.py
-python -m eval.replay --from 2026-08-10 --to 2026-11-23 --at 18:00   # E5-01
+python -m eval.replay                       # E5-01 엔진(pipeline.run), 08-10 ~ 11-23 → out/replay/pipeline/
+python -m eval.replay --runner baseline     # 체크박스만 믿는 기준선 → out/replay/baseline/
 python -m eval.score  --truth data/ground_truth/chae_daon_2026-11-23.csv   # E5-02
 ```
 
-결과는 `out/replay/` 에 날짜별 현황 표 · 다이제스트로 남고, 채점 표는 `out/score.md` 로 나온다. 제출용 수치는 `submission/` 로 옮긴다.
+결과는 판정기별 폴더 `out/replay/<runner>/` 에 날짜별 `status.json` 과 `manifest.json` · `bundle.json` 으로 남고(형식: 07), 뷰어(`streamlit run ui/app.py`)가 읽는다. 판정기는 명시적으로 고른다: 기본은 엔진 `recon.pipeline.run` 이고, 엔진이 구현 전이면 기준선으로 바꾸지 않고 멈춘다. **채점 · 제출 수치는 전체 기간(08-10 ~ 11-23) 실행 결과만 쓴다.** 부분 기간 실행은 첫날을 이전 결과 없이 시작해 이력 · 누적 불일치 일수가 달라지므로 개발 · 디버깅용이다. 기준선은 「체크박스가 체크되면 완료, 아니면 예정」만 하므로 README 의 「체크리스트 알림」과 같은 시각이고, 엔진 결과와의 차이가 M4 다. 채점 표는 `out/score.md` 로 나온다. 제출용 수치는 `submission/` 로 옮긴다.
 
 ## 5. 한계
 

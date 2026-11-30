@@ -15,6 +15,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 llm = ["anthropic"]
+ui = ["streamlit>=1.50", "pandas>=2.1"]
 
 [tool.setuptools.packages.find]
 where = ["src", "."]

@@ -2,7 +2,7 @@
 
 이 레포는 **온보딩 대사(reconciliation) 에이전트**입니다. 체크박스 대신 메일 · 챗 · 캘린더 · 노션 · 드라이브의 흔적으로 온보딩 항목(ON-01~56) 상태를 판정합니다.
 
-작업 전에 읽을 것: `docs/00_overview.md` → `docs/02_status_model.md` → `conventions/agent_authoring.md`.
+작업 전에 읽을 것: `docs/00_overview.md` → `docs/02_status_model.md` → `conventions/agent_authoring.md`. 두 사람 작업이 만나는 곳(이벤트 · 규칙 · 출력)을 건드리면 `docs/07_output_contract.md` · `docs/08_integration.md` 도.
 
 ## 절대 규칙
 
@@ -13,6 +13,8 @@
 5. **근거 없는 상태 변경은 없다.** 모든 상태 제안에는 `evidence_ref` (메일 ID · 일정 ID · 노션 행 ID · 파일 경로) 가 붙어야 한다.
 6. **개인정보 칸은 읽지 않는다.** 허용 목록은 `docs/04_security.md` 2절. 목록 밖 속성을 읽는 코드를 만들지 않는다.
 7. **보내지 않는다.** 메일 · 챗 발송 코드를 만들지 않는다. 확인 문구는 초안 파일로만 낸다. 원래 체크리스트 쓰기는 승인 경로(`docs/02_status_model.md` 4절)로만.
+8. **출력은 계약 모델로만 쓴다.** `status.json` 등은 `src/recon/output.py` 모델 → `write_json` 으로만 만든다. 모델을 바꾸면 `python scripts/export_schemas.py` 를 돌리고 07 문서와 샘플을 같은 PR에서 고친다.
+9. **화면은 읽기만 한다.** `ui/` 코드는 판정 · 집계를 하지 않고, 노션 · 시트에 쓰지 않는다 (ADR-005).
 
 ## 작업 방식
 

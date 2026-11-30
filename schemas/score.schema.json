@@ -1,0 +1,137 @@
+{
+  "$defs": {
+    "Count": {
+      "additionalProperties": false,
+      "properties": {
+        "match": {
+          "minimum": 0,
+          "title": "Match",
+          "type": "integer"
+        },
+        "total": {
+          "minimum": 0,
+          "title": "Total",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "match",
+        "total"
+      ],
+      "title": "Count",
+      "type": "object"
+    },
+    "M1": {
+      "additionalProperties": false,
+      "properties": {
+        "all": {
+          "$ref": "#/$defs/Count"
+        },
+        "auto": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "auto",
+        "all"
+      ],
+      "title": "M1",
+      "type": "object"
+    },
+    "WrongItem": {
+      "additionalProperties": false,
+      "properties": {
+        "item_id": {
+          "title": "Item Id",
+          "type": "string"
+        },
+        "judged": {
+          "title": "Judged",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "truth": {
+          "title": "Truth",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item_id",
+        "truth",
+        "judged",
+        "reason"
+      ],
+      "title": "WrongItem",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "as_of": {
+      "format": "date-time",
+      "title": "As Of",
+      "type": "string"
+    },
+    "m1": {
+      "$ref": "#/$defs/M1"
+    },
+    "m2": {
+      "$ref": "#/$defs/Count"
+    },
+    "m3": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "title": "M3",
+      "type": "object"
+    },
+    "m4": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "propertyNames": {
+        "const": "item_days"
+      },
+      "title": "M4",
+      "type": "object"
+    },
+    "m5": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "propertyNames": {
+        "const": "false_positive"
+      },
+      "title": "M5",
+      "type": "object"
+    },
+    "wrong": {
+      "items": {
+        "$ref": "#/$defs/WrongItem"
+      },
+      "title": "Wrong",
+      "type": "array"
+    }
+  },
+  "required": [
+    "as_of",
+    "m1",
+    "m2",
+    "m3",
+    "m4",
+    "m5",
+    "wrong"
+  ],
+  "title": "ScoreFile",
+  "type": "object"
+}

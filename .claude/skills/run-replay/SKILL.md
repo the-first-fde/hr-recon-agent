@@ -8,7 +8,7 @@ description: 채다온 리플레이를 돌리고 정답과 비교해 지표 M1~M
 ## 순서
 
 1. 정답 CSV가 없으면 만든다: `python scripts/build_ground_truth.py` (56행 · 03 요약과 개수 일치 확인)
-2. 리플레이: `python -m eval.replay --from 2026-08-10 --to 2026-11-23 --at 18:00`
+2. 리플레이: `python -m eval.replay` (엔진, 전체 기간) — 엔진 구현 전이면 `--runner baseline`. 결과는 `out/replay/<runner>/`
 3. 채점: `python -m eval.score --truth data/ground_truth/chae_daon_2026-11-23.csv`
 4. `out/score.md` 를 읽고 아래 형식으로 보고한다.
 
