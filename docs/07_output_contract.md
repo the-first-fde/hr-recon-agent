@@ -1,6 +1,6 @@
 # 07. 출력 계약 — 백엔드 ↔ 프론트 (status.json)
 
-- 상태: **제안** (박정현 → 이종은, 2026-11-28). 합의하면 「확정」으로 바꾸고 `src/recon/models.py` 에 반영한다.
+- 상태: **확정** (2026-11-30, #3 리뷰에서 이종은 승인 · 8절 세 가지 합의 반영). 바꿀 때는 5절 3을 따른다.
 - 예시 파일: [`docs/samples/status.sample.json`](samples/status.sample.json) — 채다온 09-03 18:00 기준, 항목 4개
 - 코드: [`src/recon/output.py`](../src/recon/output.py) (Pydantic 모델) · [`schemas/`](../schemas/) (JSON Schema, 생성물) · 테스트 `tests/test_output_contract.py` — 샘플이 이 문서를 지키는지 매번 검사한다
 
@@ -38,6 +38,7 @@ out/                                ← 커밋하지 않음 (public 레포)
 |---|---|---|
 | `schema_version` | 문자열 | `"1.0"`. 키 이름을 바꾸거나 지우면 올린다 |
 | `as_of` | 날짜시각 | 기준 시각. `2026-09-03T18:00:00+09:00` |
+| `runner` | 문자열 | 누가 만들었나: `pipeline` 엔진 · `baseline` 체크박스만 믿는 기준선 · `sample` 손으로 만든 샘플. 뷰어 · 채점이 섞지 않게 |
 | `rules_version` | 문자열 | 어떤 규칙 · 양식 판으로 판정했나 |
 | `cases` | 배열 | 케이스(입사자)별 결과. 지금은 채다온 1명 |
 
@@ -66,13 +67,13 @@ out/                                ← 커밋하지 않음 (public 레포)
 | `applies` | 참/거짓 | 조건 항목이 이 케이스에 해당하나. 거짓이면 상태는 「해당 없음」 | 흐리게 |
 | `due` | 날짜 · null | 기한 (주말 · 공휴일 → 앞 평일 반영 끝난 값). 해당 없음이면 null | 표시 |
 | `status` | 문자열 | **증거로 본 실제 상태** (아래 6개 값) | 색 |
-| `completed_on` | 날짜 · null | 완료일 = 가장 이른 done 증거의 날짜 | 표시 |
+| `completed_on` | 날짜 · null | 완료일 = 가장 이른 done **매치**의 날짜. `all_of` 매치는 마지막 조건이 만족된 시각이므로, 검증은 「done 증거 가운데 하나의 날짜」로 한다 | 표시 |
 | `checkbox` | 객체 | 원래 체크리스트의 체크박스 `{checked, checked_on}` | "체크박스 상태" 열 |
 | `mismatch` | 문자열 배열 | 체크박스와 실제가 어긋난 종류 (아래 4개 값). 없으면 `[]` | **강조** |
-| `days_wrong` | 정수 | 오늘까지 체크박스가 실제 상태와 달랐던 날 수 (누적) | "N일째 틀림" 배지 · M4 |
+| `days_wrong` | 정수 | 오늘까지 체크박스가 실제 상태와 달랐던 날 수 (누적, 연속일이 아님) | "누적 불일치 N일" 배지 · M4 |
 | `evidence` | 배열 | 근거 목록 (아래). 시각 순 | 근거 펼치기 |
-| `history` | 배열 | 상태가 **바뀐 날만** `{date, status}`. 첫 줄은 케이스 시작일 | 타임라인 |
-| `suggestion` | 객체 · null | 인사 담당자에게 올릴 제안 (아래). 없으면 null | 다이제스트 패널 |
+| `history` | 배열 | 상태 · 불일치 · 체크박스 중 하나라도 **바뀐 날만** `{date, status, mismatch, checked}`. 첫 줄은 케이스 시작일, 마지막 줄은 지금 값과 같다 | 타임라인 · 「다시 확인 후 완료」 구간 |
+| `suggestions` | 배열 | 인사 담당자에게 올릴 제안 (아래). 우선순위 순, 없으면 `[]` | 다이제스트 패널 |
 
 ### 증거 (Evidence)
 
@@ -108,7 +109,7 @@ out/                                ← 커밋하지 않음 (public 레포)
 | `phase` | `합격 확정 직후` · `입사 전 D-14` · `입사 전 D-7` · `입사 전 D-3 ~ D-1` · `첫날 오전 · 공통` · `첫날 오후 · 팀별` · `첫 주` · `30일` · `60일` · `90일 · 수습 종료` |
 | `tier` | `auto` · `partial` · `manual` |
 
-- 「다시 확인 후 완료」는 `status` 값이 **아니다.** `history` 에 「체크 제안」 기간이 있었던 항목이 그것이다 (docs/02 2절).
+- 「다시 확인 후 완료」는 `status` 값이 **아니다.** `history` 에 `mismatch` 가 「체크 제안」인 구간이 있었던 항목이 그것이다 (docs/02 2절).
 - 상태 · 불일치 값은 한국어 그대로 둔다. `src/recon/models.py` 의 `Status` · `Mismatch` 값과 같은 문자열이다.
 
 ## 5. 공통 규칙
@@ -127,6 +128,7 @@ out/                                ← 커밋하지 않음 (public 레포)
  "from": "2026-08-10", "to": "2026-11-23", "at": "18:00",
  "cases": [{"case_id": "E-15", "name": "채다온"}],
  "dates": ["2026-08-10", "2026-08-11", "…", "2026-11-23"],
+ "runner": "pipeline", "mapper": "claude-sonnet-5-5 · prompts/mapping_v1",
  "rules_version": "evidence_rules v1"}
 
 // bundle.json
@@ -150,8 +152,10 @@ out/                                ← 커밋하지 않음 (public 레포)
 - `docs/02_status_model.md`: **사람 확인 항목(manual)은 체크박스 체크를 done 증거(등급 H)로 본다** 한 줄 추가. 이게 없으면 출입 등록(ON-41) 같은 항목은 영원히 「지연」이 된다.
 - `rules/evidence_rules.yaml`: 항목마다 `phase` 추가 (E2).
 
-## 8. 같이 정할 것
+## 8. 합의한 것 (2026-11-30, #3 리뷰)
 
-- [ ] 날짜별 파일 + `bundle.json` 둘 다 낼지, 하나만 낼지 (프론트 기술 선택에 따라)
-- [ ] `history` 에 불일치 변화(체크 제안 시작 · 끝)도 넣을지 — 「다시 확인 후 완료」를 화면에 보여 주려면 필요
-- [ ] `suggestion` 을 항목당 하나로 둘지, 배열로 둘지
+- [x] 날짜별 파일 + `bundle.json` 둘 다 낸다 (Streamlit 은 둘 다 읽는다)
+- [x] `history` 에 불일치 · 체크박스 변화도 넣는다 → `{date, status, mismatch, checked}`
+- [x] 제안은 배열 `suggestions` 로 둔다 (여러 제안을 받아 두고, 화면은 우선순위대로 보여 준다)
+- [x] `runner` (status · manifest) 와 `mapper` (manifest) 를 넣어 엔진 · 기준선 결과를 섞지 않는다
+- [x] `completed_on` 검증은 「done 증거 가운데 하나의 날짜」 (`all_of` 시각 규칙과 충돌하지 않게)

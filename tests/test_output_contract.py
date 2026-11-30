@@ -42,7 +42,7 @@ def _item(sample, item_id):
 
 
 def test_missing_key_is_rejected(sample):
-    del _item(sample, "ON-38")["suggestion"]      # 07 5절 2: 키를 빼지 않는다
+    del _item(sample, "ON-38")["suggestions"]      # 07 5절 2: 키를 빼지 않는다
     with pytest.raises(ValidationError):
         StatusFile.model_validate(sample)
 
@@ -95,3 +95,27 @@ def test_sample_is_not_mutated_by_validation(sample):
     before = copy.deepcopy(sample)
     StatusFile.model_validate(sample)
     assert sample == before
+
+
+def test_history_tracks_mismatch_and_checkbox(sample):
+    # 07 8절 합의: history 에 불일치 · 체크박스 변화도 남긴다 → 마지막 줄은 지금 상태와 같아야 한다
+    _item(sample, "ON-38")["history"][-1]["mismatch"] = []
+    with pytest.raises(ValidationError, match="history 마지막 줄"):
+        StatusFile.model_validate(sample)
+
+
+def test_completed_on_may_be_any_done_evidence_date(sample):
+    # all_of 매치는 마지막 조건 시각이 증거 시각 → 가장 이른 done 이 아니어도 된다. done 증거 날짜가 아니면 거부
+    item = _item(sample, "ON-38")
+    early = dict(item["evidence"][1], ts="2026-09-02T12:00:00+09:00", ref="chat:dm:0902-x")
+    item["evidence"].insert(1, early)
+    StatusFile.model_validate(sample)
+    item["completed_on"] = "2026-09-04"
+    with pytest.raises(ValidationError, match="done 증거 가운데"):
+        StatusFile.model_validate(sample)
+
+
+def test_runner_is_required(sample):
+    del sample["runner"]
+    with pytest.raises(ValidationError):
+        StatusFile.model_validate(sample)
