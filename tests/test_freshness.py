@@ -239,8 +239,12 @@ def test_repeatability_order_evidence_and_frozen_results(kb, monkeypatch):
     inputs = [candidate(), candidate(item_id="ON-01")]
     impacts = judge_impacts(inputs, kb, instant())
     assert impacts == judge_impacts(inputs[::-1], kb, instant())
-    assert detect_signals([event()], kb, instant()) == detect_signals([event()], kb, instant())
-    assert template_changes(kb, instant()) == template_changes(kb, instant())
+    signals_first = detect_signals([event()], kb, instant())
+    signals_second = detect_signals([event()], kb, instant())
+    assert signals_first == signals_second
+    changes_first = template_changes(kb, instant())
+    changes_second = template_changes(kb, instant())
+    assert changes_first == changes_second
     people = [case("z"), case("a")]
     results = retro_targets(impacts[-1], people, {}, kb, instant())
     assert [r.case_id for r in results] == ["a", "z"]
