@@ -9,7 +9,7 @@
 | ① 리플레이 입력 `data/mock/*` | 박정현 (E1) | 엔진 (E3) | docs/05 1절 · `models.Event` | `tests/test_mock_data.py`, `Event` 의 kind 검사 |
 | ② 증거 규칙 `rules/evidence_rules.yaml` | 박정현 (E2) | 엔진 (E3-03) | conventions/agent_authoring.md 2절 · 이 문서 3절 | `tests/test_rules.py` |
 | ③ 하루 실행 진입점 `pipeline.run` | 이종은 (E3-06) | 리플레이 (E5-01) | `src/recon/pipeline.py` 시그니처 | 걷는 뼈대 (4절) |
-| ④ 출력 `out/replay/*/status.json` | 엔진 (E3-05 · E3-06) | 뷰어 (E7) · 채점 (E5-02) | docs/07 · `src/recon/output.py` | `tests/test_output_contract.py` · `schemas/` |
+| ④ 출력 `out/replay/<runner>/*/status.json` | 엔진 (E3-05 · E3-06) | 뷰어 (E7) · 채점 (E5-02) | docs/07 · `src/recon/output.py` | `tests/test_output_contract.py` · `schemas/` |
 | ⑤ 채점 `out/score.json` | 박정현 (E5-02) | 뷰어 (E7) | docs/07 6절 · `output.ScoreFile` | 같음 |
 
 데이터 파일(①의 결과)은 커밋하지 않는다. 대신 **같은 스크립트로 같은 파일을 만든다**: 두 사람 모두 `data/raw` 를 넣고 `python scripts/build_mock_events.py` 를 돌린다. `data/mock` 을 손으로 고치지 않는다.
@@ -48,7 +48,7 @@
 
 1. 박정현: `build_mock_events.py` → `data/mock` (완료)
 2. 이종은: `pipeline.run` 이 ON-38만 판정하고 나머지 55개는 「예정」으로 채운 `StatusFile` 을 낸다 (가짜 판정이어도 된다)
-3. 박정현: `eval/replay.py` 가 08-10 ~ 11-23 동안 `run` 을 부르고 `status.json` · `bundle.json` 을 쓴다
+3. 박정현: `eval/replay.py` 가 08-10 ~ 11-23 동안 `run` 을 부르고 `status.json` · `bundle.json` 을 쓴다 (완료 · 기본 판정기가 엔진이라 `run` 이 구현되면 바로 엔진으로 돈다. 구현 전에는 `--runner baseline` 으로 기준선을 명시해서 돌린다)
 4. 박정현: 뷰어가 샘플 대신 실제 `bundle.json` 을 읽어 09-03에 ON-38 「체크 제안」을 보여 준다
 
 여기까지 되면 나머지는 각자 안쪽만 채우면 된다. 이음매는 이미 붙어 있다.

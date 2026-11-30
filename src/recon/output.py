@@ -245,8 +245,14 @@ class ScoreFile(_Strict):
 OUT_DIR = Path("out")
 
 
-def status_path(day: date, out_dir: Path = OUT_DIR) -> Path:
-    return out_dir / "replay" / day.isoformat() / "status.json"
+def replay_dir(runner: str, out_dir: Path = OUT_DIR) -> Path:
+    """판정기별 리플레이 폴더: out/replay/<runner>/ (07 2절). 엔진 · 기준선 결과가 서로 덮어쓰지 않게."""
+    return out_dir / "replay" / runner
+
+
+def status_path(day: date, run_dir: Path) -> Path:
+    """run_dir(= replay_dir(...)) 아래 그날 파일: <run_dir>/<YYYY-MM-DD>/status.json"""
+    return run_dir / day.isoformat() / "status.json"
 
 
 def write_json(model: BaseModel, path: Path) -> None:

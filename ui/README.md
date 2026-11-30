@@ -9,7 +9,7 @@ pip install -e ".[ui]"                          # 처음 한 번 (streamlit · p
 streamlit run ui/app.py                         # 사이드바 「파일」에서 고른다
 ```
 
-파일 목록은 코드가 `out/replay/` · `docs/samples/` 에서 찾는다: `bundle.json` → 날짜별 `status.json`(최근부터) → 샘플. 경로를 직접 입력받지 않는다 (경로 조작 방지, SonarQube S8707).
+파일 목록은 코드가 `out/replay/<runner>/` · `docs/samples/` 에서 찾는다: 판정기별 `bundle.json`(엔진 → 기준선) → 날짜별 `status.json`(최근부터) → 샘플. 엔진 결과가 아니면 사이드바에 경고가 뜬다. 경로를 직접 입력받지 않는다 (경로 조작 방지, SonarQube S8707).
 
 Windows: `.\.venv\Scripts\python -m streamlit run ui\app.py`
 

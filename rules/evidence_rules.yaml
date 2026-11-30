@@ -18,6 +18,7 @@ items:
   # ── 합격 확정 직후 ─────────────────────────────────────
   - id: ON-01
     title: 입사 조건 확정 내용 공유
+    phase: 합격 확정 직후
     owner: 리더
     with: [인사]
     due: confirm+2
@@ -35,6 +36,7 @@ items:
 
   - id: ON-02
     title: 입사자 정보 입력 (노션 입사자 DB)
+    phase: 합격 확정 직후
     owner: 인사
     with: []
     due: confirm+2
@@ -52,6 +54,7 @@ items:
 
   - id: ON-03
     title: 계정 · 장비 준비 요청
+    phase: 합격 확정 직후
     owner: 인사
     with: [총무]
     due: confirm+2
@@ -72,6 +75,7 @@ items:
 
   - id: ON-04
     title: 버디(팀 온보딩 담당) 지정
+    phase: 합격 확정 직후
     owner: 리더
     with: []
     due: D-14
@@ -88,6 +92,7 @@ items:
   # ── 입사 전 D-14 ───────────────────────────────────────
   - id: ON-05
     title: 서류 · 정보 제출 안내 메일 발송
+    phase: 입사 전 D-14
     owner: 인사
     with: []
     due: D-14
@@ -104,6 +109,7 @@ items:
 
   - id: ON-06
     title: 기본 서류 제출 (신분 확인 서류 · 급여 통장 사본 · 최종학력 증명서)
+    phase: 입사 전 D-14
     owner: 입사자
     with: [인사]
     due: D-7
@@ -126,6 +132,7 @@ items:
 
   - id: ON-07
     title: "[경력] 건강보험 자격득실 확인서 · 전 직장 원천징수 영수증 제출"
+    phase: 입사 전 D-14
     owner: 입사자
     with: [인사]
     due: D-7
@@ -151,6 +158,7 @@ items:
 
   - id: ON-08
     title: 근로계약서 · 비밀유지 서약서 준비
+    phase: 입사 전 D-14
     owner: 인사
     with: []
     due: D-14
@@ -166,6 +174,7 @@ items:
 
   - id: ON-09
     title: 역할 기대치와 첫 주 목표 정리
+    phase: 입사 전 D-14
     owner: 리더
     with: [버디]
     due: D-7
@@ -182,6 +191,7 @@ items:
   # ── 입사 전 D-7 ────────────────────────────────────────
   - id: ON-10
     title: 첫 출근 안내 메일 발송
+    phase: 입사 전 D-7
     owner: 인사
     with: []
     due: D-7
@@ -198,6 +208,7 @@ items:
 
   - id: ON-11
     title: "[노트북 지급] 노트북 준비 (구매 · 초기화)"
+    phase: 입사 전 D-7
     owner: 총무
     with: []
     due: D-7
@@ -210,6 +221,7 @@ items:
 
   - id: ON-12
     title: 구글 워크스페이스 계정 생성
+    phase: 입사 전 D-7
     owner: 총무
     with: []
     due: D-3
@@ -226,6 +238,7 @@ items:
 
   - id: ON-13
     title: 첫 주 일정 구성 (첫날 오후 팀별 OJT 포함)
+    phase: 입사 전 D-7
     owner: 리더
     with: [버디]
     due: D-7
@@ -242,6 +255,7 @@ items:
 
   - id: ON-14
     title: 입사자용 온보딩 페이지 작성 (노션)
+    phase: 입사 전 D-7
     owner: 인사
     with: []
     due: D-7
@@ -258,6 +272,7 @@ items:
   # ── 입사 전 D-3 ~ D-1 ──────────────────────────────────
   - id: ON-15
     title: "[노트북 지급] PC 보안 프로그램 설치와 지급 전 점검"
+    phase: 입사 전 D-3 ~ D-1
     owner: 총무
     with: []
     due: D-3
@@ -276,6 +291,7 @@ items:
 
   - id: ON-16
     title: 계정 · 필수 도구 접속 점검
+    phase: 입사 전 D-3 ~ D-1
     owner: 총무
     with: []
     due: D-1
@@ -288,6 +304,7 @@ items:
 
   - id: ON-17
     title: 온보딩 페이지 링크 · 열람 권한 확인
+    phase: 입사 전 D-3 ~ D-1
     owner: 인사
     with: []
     due: D-1
@@ -303,6 +320,7 @@ items:
 
   - id: ON-18
     title: 팀 환영 메시지 준비
+    phase: 입사 전 D-3 ~ D-1
     owner: 리더
     with: []
     due: D-1
@@ -315,6 +333,7 @@ items:
 
   - id: ON-19
     title: 첫날 일정 리마인드 발송
+    phase: 입사 전 D-3 ~ D-1
     owner: 인사
     with: []
     due: D-1
@@ -332,6 +351,7 @@ items:
   # ── 첫날 오전 · 공통 ───────────────────────────────────
   - id: ON-20
     title: 근로계약서 · 비밀유지 서약서 전자서명
+    phase: 첫날 오전 · 공통
     owner: 인사
     with: [입사자]
     due: D+0
@@ -347,6 +367,7 @@ items:
 
   - id: ON-21
     title: "[노트북 지급] 노트북 지급과 지급 확인서 서명"
+    phase: 첫날 오전 · 공통
     owner: 총무
     with: [입사자]
     due: D+0
@@ -362,6 +383,7 @@ items:
 
   - id: ON-22
     title: 구글 워크스페이스 계정 안내 메일 발송
+    phase: 첫날 오전 · 공통
     owner: 인사
     with: []
     due: D+0
@@ -378,6 +400,7 @@ items:
 
   - id: ON-23
     title: 구글 챗 스페이스 · 구글 캘린더 초대
+    phase: 첫날 오전 · 공통
     owner: 인사
     with: []
     due: D+0
@@ -395,6 +418,7 @@ items:
 
   - id: ON-24
     title: 노션 팀스페이스 초대와 팀 페이지 권한 설정
+    phase: 첫날 오전 · 공통
     owner: 리더
     with: [버디]
     due: D+0
@@ -423,6 +447,7 @@ items:
 
   - id: ON-25
     title: 근태 앱 초대와 첫 출근 기록 관리자 등록
+    phase: 첫날 오전 · 공통
     owner: 인사
     with: []
     due: D+0
@@ -435,6 +460,7 @@ items:
 
   - id: ON-26
     title: "공통 오리엔테이션: 출근 · 근태"
+    phase: 첫날 오전 · 공통
     owner: 인사
     with: [입사자]
     due: D+0
@@ -451,6 +477,7 @@ items:
 
   - id: ON-27
     title: "공통 오리엔테이션: 휴가"
+    phase: 첫날 오전 · 공통
     owner: 인사
     with: [입사자]
     due: D+0
@@ -467,6 +494,7 @@ items:
 
   - id: ON-28
     title: "공통 오리엔테이션: 복리후생"
+    phase: 첫날 오전 · 공통
     owner: 인사
     with: [입사자]
     due: D+0
@@ -483,6 +511,7 @@ items:
 
   - id: ON-29
     title: "공통 오리엔테이션: 조직문화 · 조직도"
+    phase: 첫날 오전 · 공통
     owner: 인사
     with: [입사자]
     due: D+0
@@ -499,6 +528,7 @@ items:
 
   - id: ON-30
     title: "공통 오리엔테이션: 보안 수칙 · AI 사용 기준"
+    phase: 첫날 오전 · 공통
     owner: 인사
     with: [입사자]
     due: D+0
@@ -516,6 +546,7 @@ items:
 
   - id: ON-31
     title: 업무 도구 기본 세팅 (2단계 인증 · 메일 서명 · 프로필 사진 · 화상회의 배경 · 가상 오피스)
+    phase: 첫날 오전 · 공통
     owner: 입사자
     with: []
     due: D+0
@@ -537,6 +568,7 @@ items:
 
   - id: ON-32
     title: 전사 보안 수칙 공지 읽음 회신
+    phase: 첫날 오전 · 공통
     owner: 입사자
     with: [인사]
     due: D+0
@@ -562,6 +594,7 @@ items:
   # ── 첫날 오후 · 팀별 ───────────────────────────────────
   - id: ON-33
     title: 팀 소개와 업무 루틴 안내 (팀별 OJT 1회차)
+    phase: 첫날 오후 · 팀별
     owner: 리더
     with: [버디]
     due: D+0
@@ -578,6 +611,7 @@ items:
 
   - id: ON-34
     title: 합류 배경과 맡을 일을 팀에 공유
+    phase: 첫날 오후 · 팀별
     owner: 리더
     with: []
     due: D+0
@@ -595,6 +629,7 @@ items:
 
   - id: ON-35
     title: 전사 스페이스 새 구성원 소개와 입사자 인사 답장
+    phase: 첫날 오후 · 팀별
     owner: 인사
     with: [입사자]
     due: D+0
@@ -618,6 +653,7 @@ items:
 
   - id: ON-36
     title: 첫날 막힌 점 확인 (퇴근 전)
+    phase: 첫날 오후 · 팀별
     owner: 버디
     with: [입사자]
     due: D+0
@@ -639,6 +675,7 @@ items:
   # ── 첫 주 ──────────────────────────────────────────────
   - id: ON-37
     title: 리더 첫 1:1
+    phase: 첫 주
     owner: 리더
     with: [입사자]
     due: week1_fri
@@ -654,6 +691,7 @@ items:
 
   - id: ON-38
     title: 4대보험 취득 신고 정보 전달
+    phase: 첫 주
     owner: 인사
     with: [총무]
     due: week1_fri
@@ -675,6 +713,7 @@ items:
 
   - id: ON-39
     title: 구성원 정보 시트 입력 · 조직도 · 구성원 명단 추가
+    phase: 첫 주
     owner: 인사
     with: []
     due: week1_fri
@@ -691,6 +730,7 @@ items:
 
   - id: ON-40
     title: 명함 제작 신청
+    phase: 첫 주
     owner: 인사
     with: [입사자]
     due: week1_fri
@@ -703,6 +743,7 @@ items:
 
   - id: ON-41
     title: 사무실 출입 등록
+    phase: 첫 주
     owner: 총무
     with: [입사자]
     due: first_office_day
@@ -715,6 +756,7 @@ items:
 
   - id: ON-42
     title: 식대 앱 등록
+    phase: 첫 주
     owner: 인사
     with: [입사자]
     due: first_office_day
@@ -727,6 +769,7 @@ items:
 
   - id: ON-43
     title: 중소기업 취업자 소득세 감면 대상 확인
+    phase: 첫 주
     owner: 인사
     with: [입사자]
     due: week1_fri
@@ -738,6 +781,7 @@ items:
 
   - id: ON-44
     title: 건강보험 피부양자 등록 여부 확인
+    phase: 첫 주
     owner: 입사자
     with: []
     due: week1_fri
@@ -753,6 +797,7 @@ items:
 
   - id: ON-45
     title: 노션 프로필 페이지 작성
+    phase: 첫 주
     owner: 입사자
     with: []
     due: week1_fri
@@ -768,6 +813,7 @@ items:
 
   - id: ON-46
     title: 사내 규정 읽기 (근태 · 휴가 · 복리후생 · 보안)
+    phase: 첫 주
     owner: 입사자
     with: [인사]
     due: week1_fri
@@ -783,6 +829,7 @@ items:
 
   - id: ON-47
     title: 신규 입사자 AI 교육 일정 등록 (주 1회 1시간 × 8회)
+    phase: 첫 주
     owner: 인사
     with: [입사자]
     due: week1_fri
@@ -800,6 +847,7 @@ items:
   # ── 30일 ───────────────────────────────────────────────
   - id: ON-48
     title: 3주 차 발표 일정 안내와 발표
+    phase: 30일
     owner: 인사
     with: [입사자, 리더]
     due: week3_fri
@@ -819,6 +867,7 @@ items:
 
   - id: ON-49
     title: 팀별 OJT 완료 확인
+    phase: 30일
     owner: 리더
     with: [버디]
     due: D+29
@@ -831,6 +880,7 @@ items:
 
   - id: ON-50
     title: 30일 체크인
+    phase: 30일
     owner: 인사
     with: [입사자]
     due: D+29
@@ -851,6 +901,7 @@ items:
   # ── 60일 ───────────────────────────────────────────────
   - id: ON-51
     title: 60일 체크인
+    phase: 60일
     owner: 인사
     with: [입사자]
     due: D+59
@@ -870,6 +921,7 @@ items:
 
   - id: ON-52
     title: AI 교육 8회 이수 확인
+    phase: 60일
     owner: 인사
     with: []
     due: D+59
@@ -895,6 +947,7 @@ items:
   # ── 90일 · 수습 종료 ───────────────────────────────────
   - id: ON-53
     title: 수습 평가 자료 취합 (리더 평가 · 동료 평가 요청)
+    phase: 90일 · 수습 종료
     owner: 인사
     with: [리더]
     due: D+86
@@ -915,6 +968,7 @@ items:
 
   - id: ON-54
     title: 수습 최종 평가와 정규 전환 결정
+    phase: 90일 · 수습 종료
     owner: 리더
     with: [대표]
     due: D+89
@@ -927,6 +981,7 @@ items:
 
   - id: ON-55
     title: 체크리스트 마감과 남은 항목 정리
+    phase: 90일 · 수습 종료
     owner: 인사
     with: []
     due: D+89
@@ -939,6 +994,7 @@ items:
 
   - id: ON-56
     title: 90일 최종 발표 일정 안내와 발표
+    phase: 90일 · 수습 종료
     owner: 인사
     with: [입사자, 리더]
     due: D+85
