@@ -193,3 +193,19 @@ def test_remove_op(d18):
     p["proposed"] = "x"
     with pytest.raises(ValidationError, match="remove 는"):
         FreshnessFile.model_validate(d18)
+
+
+def test_knowledge_ref_is_built_from_knowledge_doc(tmp_path):
+    # 출력의 doc_id 는 KnowledgeDoc.id 와 같은 값이다 (docs/08 6절). 엔진은 KnowledgeRef.of(doc) 로 만든다
+    from recon.knowledge import parse_knowledge_file
+    from recon.output import KnowledgeRef
+    path = tmp_path / "guide.md"
+    path.write_text("---\nid: ai-security-guide\nkind: policy\ntitle: t\nsource: s\nversion: '2026-11-18'\n"
+                    "effective_from: '2026-11-18'\neffective_to: null\nitem_ids: []\naccess_scope: llm_allowed\n"
+                    "---\n본문\n", encoding="utf-8")
+    doc = parse_knowledge_file(path)
+    ref = KnowledgeRef.of(doc)
+    assert (ref.doc_id, ref.version, ref.effective_from, ref.effective_to) == (
+        doc.id, doc.version, doc.effective_from, doc.effective_to)
+    sample = read_freshness(freshness_path(DAYS[0], SAMPLES))
+    assert sample.signals[0].knowledge == ref

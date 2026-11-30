@@ -334,7 +334,7 @@
     },
     "KnowledgeRef": {
       "additionalProperties": false,
-      "description": "근거가 된 지식 한 판 (E3-07 KnowledgeDoc). effective_from ~ effective_to 가 판별 유효 범위.",
+      "description": "근거가 된 지식 한 판을 가리키는 값. KnowledgeDoc(E3-07) 의 id · version · 기간을 그대로 옮긴다.\n\ndoc_id 는 KnowledgeDoc.id 와 **같은 값**이다 (이름만 출력 안에서 signal_id · proposal_id 와 구분하려고 doc_id).\n엔진은 손으로 채우지 말고 KnowledgeRef.of(doc) 로 만든다. effective_from ~ effective_to 가 판별 유효 범위.",
       "properties": {
         "doc_id": {
           "title": "Doc Id",

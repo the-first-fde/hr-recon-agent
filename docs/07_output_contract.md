@@ -193,7 +193,7 @@ ADR-006(원본에 쓰지 않음) · ADR-007(RAG 는 후보, 판정은 코드)의
 |---|---|---|
 | `signal_id` | 문자열 | 이벤트 `ref` 그대로 (`05#8-08-1`). docs/08 6절: 새 kind 를 만들지 않는다 |
 | `channel` · `kind` · `ts` · `title` · `actor` | | 이벤트 값. 개인 메시지(`chat/dm`)는 신호가 될 수 없다 (docs/04 S4) |
-| `knowledge` | 객체 \| null | 이 신호로 생긴 지식 판 `{doc_id, version, effective_from, effective_to}`. 못 찾으면 `null` |
+| `knowledge` | 객체 \| null | 이 신호로 생긴 지식 판 `{doc_id, version, effective_from, effective_to}` — KnowledgeDoc 의 `id` · `version` · 기간을 **그대로** 옮긴 값 (`doc_id` = `KnowledgeDoc.id`, 엔진은 `KnowledgeRef.of(doc)` 로 만든다). 못 찾으면 `null` |
 | `judgement` · `reason` | | `knowledge` 가 `null` 이면 `확인 필요` + 이유 (ADR-007 3) |
 
 ### 수정 초안 `proposals[]`

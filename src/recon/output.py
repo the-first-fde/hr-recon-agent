@@ -12,11 +12,14 @@ import json
 import re
 from datetime import date, datetime
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from recon.models import Mismatch, Status
+
+if TYPE_CHECKING:
+    from recon.knowledge import KnowledgeDoc
 
 SCHEMA_VERSION = "1.0"
 
@@ -276,12 +279,20 @@ def _need_reason(judgement: str, reason: str | None, where: str) -> None:
 
 
 class KnowledgeRef(_Strict):
-    """근거가 된 지식 한 판 (E3-07 KnowledgeDoc). effective_from ~ effective_to 가 판별 유효 범위."""
+    """근거가 된 지식 한 판을 가리키는 값. KnowledgeDoc(E3-07) 의 id · version · 기간을 그대로 옮긴다.
+
+    doc_id 는 KnowledgeDoc.id 와 **같은 값**이다 (이름만 출력 안에서 signal_id · proposal_id 와 구분하려고 doc_id).
+    엔진은 손으로 채우지 말고 KnowledgeRef.of(doc) 로 만든다. effective_from ~ effective_to 가 판별 유효 범위."""
 
     doc_id: str
     version: str
     effective_from: date
     effective_to: date | None
+
+    @classmethod
+    def of(cls, doc: "KnowledgeDoc") -> "KnowledgeRef":
+        return cls(doc_id=doc.id, version=doc.version, effective_from=doc.effective_from,
+                   effective_to=doc.effective_to)
 
     @model_validator(mode="after")
     def _range(self) -> "KnowledgeRef":
