@@ -44,24 +44,24 @@
 
 ## E3 판정 엔진 (이종은 · 12-01)
 
-- [ ] **E3-01** `deadlines.py` — 주말 · 공휴일 → 앞 평일. **채다온 56개 기한 = 03 기한** 테스트
-- [ ] **E3-02** 조건 처리 (`career` · `laptop`) → 「해당 없음」
-- [ ] **E3-03** 증거 매칭 — YAML 규칙 해석, 등급 A 증거 생성. 규칙에 쓰인 조건 키를 모두 지원한다 (agent_authoring 2절 · docs/08 3절)
-- [ ] **E3-04** 상태 판정 + 이력 + 불일치 4종 (docs/02_status_model.md 2 · 3절)
+- [x] **E3-01** `deadlines.py` — 주말 · 공휴일 → 앞 평일. **채다온 56개 기한 = 03 기한** 테스트
+- [x] **E3-02** 조건 처리 (`career` · `laptop`) → 「해당 없음」
+- [x] **E3-03** 증거 매칭 — YAML 규칙 해석, 등급 A 증거 생성. 규칙에 쓰인 조건 키를 모두 지원한다 (agent_authoring 2절 · docs/08 3절)
+- [x] **E3-04** 상태 판정 + 이력 + 불일치 4종 (docs/02_status_model.md 2 · 3절)
 - [ ] **E3-05** 출력 — `status.json` (`recon.output.StatusFile`, docs/07) + 사람용 현황 표 · 다이제스트(Markdown) → `out/`
-- [ ] **E3-06** `pipeline.run` — ①~⑥을 엮는 하루 실행 진입점. 리플레이 · 운영이 같은 함수를 부른다 (`src/recon/pipeline.py`)
-- [ ] **E3-07** KMS 지식 로더 `src/recon/knowledge.py` — Markdown + front matter 지식 파일(ID · 출처 · 버전 · 유효 기간 · 항목 ID) 검증 · 조회. 실제 지식 파일은 `data/knowledge/` (로컬 전용)
-- [ ] **E3-08** 시점별 양식 판 · 활성 항목 · 소급 기한 (이슈 #20) — `as_of` 에 유효한 판만 고르고(미래 판 0), 케이스 판에 따라 활성 항목(그날 판에 없는 항목은 판정 · 출력에서 뺌)과 `retro_due`(판이 바뀌며 추가된 항목에만)를 정한다. `src/recon/knowledge.py` · `pipeline.py`. 기준선 연결은 E5-04
+- [x] **E3-06** `pipeline.run` — ①~⑥을 엮는 하루 실행 진입점. 리플레이 · 운영이 같은 함수를 부른다 (`src/recon/pipeline.py`)
+- [x] **E3-07** KMS 지식 로더 `src/recon/knowledge.py` — Markdown + front matter 지식 파일(ID · 출처 · 버전 · 유효 기간 · 항목 ID) 검증 · 조회. 실제 지식 파일은 `data/knowledge/` (로컬 전용)
+- [x] **E3-08** 시점별 양식 판 · 활성 항목 · 소급 기한 (이슈 #20) — `as_of` 에 유효한 판만 고르고(미래 판 0), 케이스 판에 따라 활성 항목(그날 판에 없는 항목은 판정 · 출력에서 뺌)과 `retro_due`(판이 바뀌며 추가된 항목에만)를 정한다. `src/recon/knowledge.py` · `pipeline.py`. 기준선 연결은 E5-04
 - [ ] **E3-09** 기한 계산 한 곳으로 — `pipeline._item_due`(조건 · 소급 기한 · 주말 보정)와 `deadlines.item_due` 가 같은 일을 한다. 하나로 모으고 호출처를 맞춘다 (#54 리뷰 P3, 급하지 않음)
 
 ## E4 LLM 매핑 (이종은 · 12-01)
 
-- [ ] **E4-01** `prompts/map_message.v1.md` 확정 + `MappingResult` 검증 · 재시도
-- [ ] **E4-02** 매핑 대상 사전 필터 (채널 · 상대 · 기간 · 이름 포함) + `redact()`
+- [x] **E4-01** `prompts/map_message.v2.md` 확정 (DM 예시 제거) + `MappingResult` 검증 · 재시도
+- [x] **E4-02** 매핑 대상 사전 필터 (채널 · 상대 · 기간 · 이름 포함) + `redact()`
 - [ ] **E4-03** 핵심 3건 통과 — 총무 DM 「신고 완료」는 `should_map` 에서 걸러짐(S4, ON-38 자동 탐지 안 됨), 「팀 업무 페이지가 열리지 않음」→ ON-24 blocker, 「PC 보안 초대 메일을 받지 못했습니다」→ ON-31 blocker
 - [ ] **E4-04** distractors 오탐 0건
-- [ ] **E4-05** 경량 Retriever (이슈 #25) — 그날 유효한 KMS 지식에서 항목 ID · 메타데이터 · 키워드로 후보 top-k, 출처 · 판 · 가린 인용(60자 이하). `code_only` · 미래 판 · 개인 메시지 신호 제외. 판정 없음 (E8-04 · E4-06 공용)
-- [ ] **E4-06** S1~S6 Context Builder (이슈 #26) — 지시 · 후보 · 지식 · 선행 증거 · 현재 문장 · 출력 스키마 슬롯을 결정론적으로 조립. 지식은 E4-05 `retrieve(purpose="llm")` 로만, 자유 텍스트는 가린 뒤 60자 인용, 근거 ref 는 보존. DM · 미래 · 정답 표지 · 다른 케이스 격리, 글자 수 예산 압축. LLM 호출 · 판정 없음 (E4-01 · E8-04 · E8-05 공용)
+- [x] **E4-05** 경량 Retriever (이슈 #25) — 그날 유효한 KMS 지식에서 항목 ID · 메타데이터 · 키워드로 후보 top-k, 출처 · 판 · 가린 인용(60자 이하). `code_only` · 미래 판 · 개인 메시지 신호 제외. 판정 없음 (E8-04 · E4-06 공용)
+- [x] **E4-06** S1~S6 Context Builder (이슈 #26) — 지시 · 후보 · 지식 · 선행 증거 · 현재 문장 · 출력 스키마 슬롯을 결정론적으로 조립. 지식은 E4-05 `retrieve(purpose="llm")` 로만, 자유 텍스트는 가린 뒤 60자 인용, 근거 ref 는 보존. DM · 미래 · 정답 표지 · 다른 케이스 격리, 글자 수 예산 압축. LLM 호출 · 판정 없음 (E4-01 · E8-04 · E8-05 공용)
 
 ## E5 평가 (박정현 · 12-02)
 
