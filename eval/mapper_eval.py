@@ -370,6 +370,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("invalid_max_calls", file=sys.stderr)
         return 1
     mode: Mode = "live" if args.live else "fake"
+    try:
+        root = ROOT.resolve()
+        # 허용 경계 자체의 링크를 따라가 범위가 넓어지지 않게 한다.
+        out_root, data_root = root / "out", root / "data"
+        args.out = args.out.resolve()
+        args.out.relative_to(out_root)
+        # 기존 모드 폴더가 외부를 가리키는 링크인 경우도 쓰기 전에 차단한다.
+        (args.out / mode).resolve().relative_to(out_root)
+        if args.expect is not None:
+            args.expect = args.expect.resolve()
+            args.expect.relative_to(data_root)
+    except (OSError, RuntimeError, ValueError):
+        print("invalid_path", file=sys.stderr)
+        return 1
     registry = CandidateRegistry()
     try:
         client = make_client(mode, allow_live=args.live, signal_lookup=registry.lookup)
