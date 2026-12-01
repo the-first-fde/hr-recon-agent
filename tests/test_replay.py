@@ -95,12 +95,9 @@ def test_mapper_is_passed_to_runner(tmp_path):
     assert seen == [marker, marker] and bundle.manifest.mapper == "fake-mapper"
 
 
-def test_unimplemented_pipeline_stops_instead_of_falling_back(monkeypatch, capsys):
+def test_unimplemented_pipeline_stops_instead_of_falling_back(monkeypatch, capsys, cli_inputs):
     # #6 리뷰: 엔진이 없을 때 조용히 기준선으로 바꾸지 않는다
     from eval import replay as replay_mod
-    if not (ROOT / "data" / "mock" / "cases.json").exists():
-        pytest.skip("data/mock 없음")
-
     def unimplemented_runner(*args, **kwargs):
         raise NotImplementedError("E3-06")
 
@@ -114,3 +111,207 @@ def test_missing_required_mock_file_fails(tmp_path):
     (tmp_path / "cases.json").write_text("[]", encoding="utf-8")
     with pytest.raises(FileNotFoundError, match="events.jsonl"):
         MockCollector(tmp_path)
+
+
+@pytest.fixture
+def cli_inputs(tmp_path, monkeypatch):
+    import json
+    from eval import replay as mod
+    from recon.knowledge import KnowledgeBase, KnowledgeDoc
+    mock = tmp_path / "data/mock"
+    mock.mkdir(parents=True)
+    (mock / "cases.json").write_text(json.dumps([json.loads(FakeCollector.case.model_dump_json())]))
+    for filename in ("events.jsonl", "distractors.jsonl", "checklist.jsonl"):
+        (mock / filename).write_text("")
+    kb_dir = tmp_path / "data/knowledge"
+    kb_dir.mkdir()
+    kb = KnowledgeBase((KnowledgeDoc(
+        id="onboarding-checklist", kind="template", title="합성 양식", source="synthetic",
+        version="v3", effective_from="2026-07-01", item_ids=("ON-01",),
+        access_scope="code_only", body="합성 양식", path=kb_dir / "template.md"),))
+    meta = kb.docs[0].model_dump(mode="json", exclude={"body", "path"})
+    (kb_dir / "template.md").write_text("---\n" + yaml.safe_dump(meta) + "---\n합성 양식")
+    rules = dict(version=1, template="v3", roles={}, items=[dict(
+        id="ON-01", title="합성 항목", phase="첫 주", owner="인사", tier="auto",
+        condition=None, due="D+3", evidence=[dict(role="blocker", channel="chat",
+                                                   kind="space_post", llm_signal="blocker")])])
+    rule_path = tmp_path / "rules.yaml"
+    rule_path.write_text(yaml.safe_dump(rules))
+    monkeypatch.setattr(mod, "ROOT", tmp_path)
+    monkeypatch.setattr(mod, "RULES_PATH", rule_path)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    return mod, tmp_path, kb, rules
+
+
+@pytest.mark.parametrize("mode", ["none", "fake"])
+def test_cli_modes_knowledge_and_safe_output(cli_inputs, mode, capsys, caplog):
+    import json
+    import logging
+    caplog.set_level(logging.INFO)
+    mod, root, kb, rules = cli_inputs
+    marker = "BODY_SENTINEL_" * 10
+    event = dict(ts="2026-09-01T12:00:00+09:00", channel="chat", kind="space_post",
+                 actor=FakeCollector.case.name, text="합성 인용 " + marker, ref="synthetic:space")
+    (root / "data/mock/events.jsonl").write_text(json.dumps(event, ensure_ascii=False))
+    assert mod.main(["--from", "2026-09-01", "--to", "2026-09-02", "--mapper", mode]) == 0
+    output = capsys.readouterr()
+    manifest = json.loads((root / "out/replay/pipeline/manifest.json").read_text())
+    assert manifest["mapper"] == (None if mode == "none" else "fake-deterministic · map_message.v2")
+    text = "".join(p.read_text() for p in (root / "out").rglob("*.json"))
+    assert marker not in text + output.out + output.err + caplog.text
+    day = json.loads((root / "out/replay/pipeline/2026-09-01/status.json").read_text())
+    item = day["cases"][0]["items"][0]
+    assert bool(item["evidence"]) == (mode == "fake")
+    if mode == "fake":
+        assert item["mismatch"] == ["막힘 신호"]
+        assert "기능 검증" in output.out
+        assert "calls=1" in output.out
+
+
+@pytest.mark.parametrize("failure", ["missing", "corrupt", "empty"])
+def test_cli_knowledge_failure_stops_without_output(cli_inputs, failure, capsys):
+    mod, root, kb, rules = cli_inputs
+    doc = root / "data/knowledge/template.md"
+    if failure in {"missing", "empty"}:
+        doc.unlink()
+        if failure == "missing":
+            doc.parent.rmdir()
+    else:
+        doc.write_text("SENSITIVE_SENTINEL")
+    assert mod.main(["--from", "2026-09-01", "--to", "2026-09-01"]) != 0
+    assert not (root / "out").exists()
+    assert "SENSITIVE_SENTINEL" not in capsys.readouterr().err
+
+
+def test_cli_live_missing_key_never_constructs_client(cli_inputs, monkeypatch):
+    from eval import mapper_eval
+    mod, root, kb, rules = cli_inputs
+    def forbidden():
+        pytest.fail("must check key before creating live client")
+    monkeypatch.setattr(mapper_eval, "AnthropicClient", forbidden)
+    assert mod.main(["--mapper", "live"]) != 0
+    assert not (root / "out").exists()
+
+
+def test_live_budget_including_retry_uses_fake_client(cli_inputs, monkeypatch, capsys):
+    import json
+    from eval import mapper_eval
+    mod, root, kb, rules = cli_inputs
+    class Client:
+        model = "synthetic-live"
+        calls = 0
+        def complete(self, system, user):
+            self.calls += 1
+            return "INVALID_RAW_SENTINEL"
+    client = Client()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-only")
+    monkeypatch.setattr(mapper_eval, "AnthropicClient", lambda: client)
+    events = [dict(ts=f"2026-09-01T{hour}:00:00+09:00", channel="chat", kind="space_post",
+                   actor=FakeCollector.case.name, text="합성 인용", ref=f"synthetic:{hour}")
+              for hour in (10, 11)]
+    (root / "data/mock/events.jsonl").write_text("\n".join(json.dumps(e) for e in events))
+    assert mod.main(["--from", "2026-09-01", "--to", "2026-09-02",
+                     "--mapper", "live", "--max-calls", "1"]) == 0
+    assert client.calls == 1
+    assert "blocked_events=2" in capsys.readouterr().out
+    assert "INVALID_RAW_SENTINEL" not in (root / "out/replay/pipeline/bundle.json").read_text()
+
+
+@pytest.mark.parametrize("limit,expected_calls,blocked", [(None, 20, 5), ("0", 0, 25)])
+def test_replay_default_and_zero_budget(cli_inputs, monkeypatch, capsys, limit, expected_calls, blocked):
+    import json
+    from eval import mapper_eval
+    mod, root, kb, rules = cli_inputs
+    class Client:
+        model = "synthetic-budget"
+        calls = 0
+        def complete(self, system, user):
+            self.calls += 1
+            return json.dumps(dict(case=FakeCollector.case.name, item_id="ON-01", signal="blocker",
+                                   confidence=0.9, quote="합성 인용", reason="합성 검증"))
+    client = Client()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-only")
+    monkeypatch.setattr(mapper_eval, "AnthropicClient", lambda: client)
+    events = [dict(ts=f"2026-09-01T12:{minute:02d}:00+09:00", channel="chat", kind="space_post",
+                   actor=FakeCollector.case.name, text="합성 인용", ref=f"synthetic:{minute}")
+              for minute in range(25)]
+    (root / "data/mock/events.jsonl").write_text("\n".join(json.dumps(e) for e in events))
+    args = ["--from", "2026-09-01", "--to", "2026-09-02", "--mapper", "live"]
+    if limit is not None:
+        args += ["--max-calls", limit]
+    assert mod.main(args) == 0
+    assert client.calls == expected_calls
+    assert f"blocked_events={blocked}" in capsys.readouterr().out
+    manifest = json.loads((root / "out/replay/pipeline/manifest.json").read_text())
+    assert manifest["mapper"] == "synthetic-budget · map_message.v2"
+
+
+def test_custom_knowledge_is_passed_to_runner(cli_inputs, monkeypatch):
+    mod, root, kb, rules = cli_inputs
+    custom = root / "custom-knowledge"
+    (root / "data/knowledge").rename(custom)
+    seen = []
+    def spy(collector, rules, as_of, **kwargs):
+        seen.append(kwargs["knowledge"])
+        return mod.pipeline.run(collector, rules, as_of, **kwargs)
+    monkeypatch.setitem(mod.RUNNERS, "pipeline", spy)
+    assert mod.main(["--from", "2026-09-01", "--to", "2026-09-01", "--knowledge", str(custom)]) == 0
+    assert len(seen) == 1 and seen[0].docs[0].path == custom / "template.md"
+
+
+def test_invalid_cap_exits_before_loading(cli_inputs, monkeypatch):
+    mod, root, kb, rules = cli_inputs
+    monkeypatch.setattr(mod, "MockCollector", lambda *a: pytest.fail("must not load input"))
+    assert mod.main(["--max-calls", "-1"]) != 0
+
+
+@pytest.mark.parametrize("signals", [("blocker",), ("done",), ("blocker", "done")])
+@pytest.mark.parametrize("nested", [False, True])
+def test_fake_signal_uses_rules_without_recomputing_candidates(cli_inputs, monkeypatch, signals, nested):
+    from recon.context import CandidateItem
+    from recon.models import Event
+    from recon.retriever import RetrievalQuery
+    mod, root, kb, rules = cli_inputs
+    nodes = [dict(role=signal, channel="chat", kind="space_post", after="start", llm_signal=signal)
+             for signal in signals]
+    rules["items"][0]["evidence"] = [
+        dict(role="start", channel="gmail", kind="received"),
+        *([dict(role="blocker", any_of=nodes)] if nested else nodes)]
+    mapper = mod._make_mapper("fake", kb, 20, rules=rules)
+    def forbidden(*args, **kwargs):
+        pytest.fail("mapper wrapper must not recompute pipeline candidates")
+    monkeypatch.setattr(mod.pipeline, "candidates_for", forbidden)
+    event = Event(ts="2026-09-01T12:00:00+09:00", channel="chat", kind="space_post",
+                  actor=FakeCollector.case.name, text="합성 인용", ref="synthetic:current")
+    # start 메일은 파이프라인의 후보 평가에만 쓰이고 매퍼의 chat 이력에는 없다.
+    outcome = mapper.map(event, cases=[FakeCollector.case],
+                         candidates=[CandidateItem(item_id="ON-01", name="합성 항목", owner="인사")],
+                         history=[], query=RetrievalQuery(item_ids=("ON-01",)),
+                         as_of=event.ts.date())
+    if len(signals) == 1:
+        assert outcome.status == "accepted"
+        assert outcome.result.signal == signals[0]
+    else:
+        assert outcome.status == "rejected" and outcome.reason_code == "no_candidate"
+    assert mapper.meter.total_calls == 1
+
+
+def test_mapper_eval_uses_shared_event_helpers():
+    from eval import mapper_eval
+    from recon import pipeline
+    assert mapper_eval._timestamp is pipeline._timestamp
+    assert mapper_eval._answer_marker is pipeline._answer_marker
+
+
+@pytest.mark.parametrize("error_type", [ValueError, TypeError, KeyError, OSError])
+def test_replay_execution_errors_propagate_with_traceback(cli_inputs, monkeypatch, capsys, error_type):
+    mod, root, kb, rules = cli_inputs
+    def broken_runner(*args, **kwargs):
+        raise error_type("synthetic_execution_failure")
+    monkeypatch.setitem(mod.RUNNERS, "pipeline", broken_runner)
+    with pytest.raises(error_type) as caught:
+        mod.main(["--from", "2026-09-01", "--to", "2026-09-01"])
+    import traceback
+    assert "broken_runner" in [frame.name for frame in traceback.extract_tb(caught.value.__traceback__)]
+    output = capsys.readouterr()
+    assert "synthetic_execution_failure" not in output.out + output.err

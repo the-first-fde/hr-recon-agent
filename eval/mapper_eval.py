@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -11,7 +11,6 @@ import json
 import os
 from pathlib import Path
 import sys
-from types import MappingProxyType
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -19,7 +18,7 @@ import yaml
 
 from recon.collectors import Collector, MockCollector, is_collectable
 from recon.context import CandidateItem
-from recon.evidence import evaluate_rule
+from recon.pipeline import RuleCandidates, _answer_marker, _timestamp, candidates_for
 from recon import knowledge
 from recon.mapper import (AnthropicClient, LlmClient, Mapper, OutcomeStatus, PROMPT_VERSION,
                           should_map)
@@ -95,27 +94,6 @@ SYNTHETIC_EVENTS: tuple[Event, ...] = tuple(
 )
 
 
-def _timestamp(event: Event) -> datetime:
-    return (event.ts.replace(tzinfo=KST) if event.ts.tzinfo is None else event.ts).astimezone(KST)
-
-
-def _answer_marker(event: Event) -> bool:
-    return any(marker in (value or "").casefold() for value in (event.ref, event.source)
-               for marker in ("labels", "ground_truth"))
-
-
-@dataclass(frozen=True)
-class RuleCandidates:
-    items: tuple[CandidateItem, ...]
-    signals: Mapping[str, frozenset[str]]
-
-    def __iter__(self) -> Iterator[CandidateItem]:
-        return iter(self.items)
-
-    def __len__(self) -> int:
-        return len(self.items)
-
-
 @dataclass
 class CandidateRegistry:
     """같은 규칙 평가에서 얻은 signal을 fake의 읽기 전용 조회 함수로 제공한다."""
@@ -128,25 +106,6 @@ class CandidateRegistry:
     def lookup(self, event_ref: str, case_name: str, item_id: str) -> frozenset[str]:
         selection = self.selections.get((event_ref, case_name))
         return selection.signals.get(item_id, frozenset()) if selection else frozenset()
-
-
-def candidates_for(event: Event, case: Case, rules: dict, events: Sequence[Event],
-                   as_of: datetime, *, kb: knowledge.KnowledgeBase) -> RuleCandidates:
-    """당일 양식의 활성 항목에서 현재 ref의 후보와 signal을 함께 계산한다."""
-    active = knowledge.active_items(kb, case, _timestamp(event).date())
-    pool = [e for e in events if is_collectable(e) and not _answer_marker(e)
-            and (e.case_hint is None or e.case_hint == case.name)]
-    candidates, signals = [], {}
-    for rule in sorted(rules["items"], key=lambda r: r["id"]):
-        if rule["id"] not in active:
-            continue
-        match = evaluate_rule(rule, rules["roles"], case, pool, as_of)
-        selected = frozenset(hit.signal for hit in match.candidates if hit.event.ref == event.ref)
-        if selected:
-            candidates.append(CandidateItem(item_id=rule["id"], name=rule["title"],
-                                            owner=rule["owner"]))
-            signals[rule["id"]] = selected
-    return RuleCandidates(tuple(candidates), MappingProxyType(signals))
 
 
 class CallBudgetExceeded(RuntimeError):

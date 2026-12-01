@@ -440,13 +440,14 @@ def test_fake_signal_lookup_uses_single_filtered_evaluation(inputs, monkeypatch)
         dict(role="blocker", channel="chat", kind="space_post", text_contains=["허용"], llm_signal="blocker"),
         dict(role="done", channel="chat", kind="space_post", text_contains=["다른"], llm_signal="done")]
     seen = []
-    original = ev.evaluate_rule
+    from recon import pipeline
+    original = pipeline.evaluate_rule
 
     def spy(rule, roles, selected_case, events, as_of):
         seen.append(tuple(events))
         return original(rule, roles, selected_case, events, as_of)
 
-    monkeypatch.setattr(ev, "evaluate_rule", spy)
+    monkeypatch.setattr(pipeline, "evaluate_rule", spy)
     registry = ev.CandidateRegistry()
     client = ev.make_client("fake", allow_live=False, signal_lookup=registry.lookup)
     row = ev.evaluate_event(Mapper(client, kb, ()), event, case=case, rules=rules,

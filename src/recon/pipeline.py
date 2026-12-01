@@ -5,38 +5,82 @@
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from types import MappingProxyType
 
-from recon.collectors import Collector, template_version_on
+from recon.collectors import Collector, is_collectable, template_version_on
+from recon.context import CandidateItem
 from recon.deadlines import applies, due_date
 from recon.evidence import evaluate_rule
 from recon.judge import KST, judge_item
 from recon.knowledge import KnowledgeBase, active_items, is_retroactive
+from recon.mapper import Mapper, MappingOutcome, redact, should_map
 from recon.models import Case, CheckState, Event, MappingResult
-from recon.output import SCHEMA_VERSION, CaseStatus, ItemStatus, StatusFile
+from recon.output import SCHEMA_VERSION, CaseStatus, EvidenceOut, ItemStatus, StatusFile
+from recon.retriever import RetrievalQuery
 
 _EVENTS_SINCE = datetime.min.replace(tzinfo=timezone(timedelta(hours=9)))
 
-# mapper.map_message 와 같은 모양. 리플레이 · 테스트에서 가짜 매퍼로 바꿔 끼운다
-Mapper = Callable[[Event, list[str], list[str]], MappingResult | None]
+
+def _timestamp(event: Event) -> datetime:
+    return (event.ts.replace(tzinfo=KST) if event.ts.tzinfo is None else event.ts).astimezone(KST)
+
+
+def _answer_marker(event: Event) -> bool:
+    return any(marker in (value or "").casefold() for value in (event.ref, event.source)
+               for marker in ("labels", "ground_truth"))
+
+
+@dataclass(frozen=True)
+class RuleCandidates:
+    items: tuple[CandidateItem, ...]
+    signals: Mapping[str, frozenset[str]]
+
+    def __iter__(self) -> Iterator[CandidateItem]:
+        return iter(self.items)
+
+    def __len__(self) -> int:
+        return len(self.items)
+
+
+def candidates_for(event: Event, case: Case, rules: dict, events: Sequence[Event],
+                   as_of: datetime, *, kb: KnowledgeBase) -> RuleCandidates:
+    """당일 양식의 활성 항목에서 현재 ref의 후보와 signal을 함께 계산한다."""
+    active = active_items(kb, case, _timestamp(event).date())
+    pool = [e for e in events if is_collectable(e) and not _answer_marker(e)
+            and (e.case_hint is None or e.case_hint == case.name)]
+    candidates, signals = [], {}
+    for rule in sorted(rules["items"], key=lambda r: r["id"]):
+        if rule["id"] not in active:
+            continue
+        match = evaluate_rule(rule, rules["roles"], case, pool, as_of)
+        selected = frozenset(hit.signal for hit in match.candidates if hit.event.ref == event.ref)
+        if selected:
+            candidates.append(CandidateItem(item_id=rule["id"], name=rule["title"],
+                                            owner=rule["owner"]))
+            signals[rule["id"]] = selected
+    return RuleCandidates(tuple(candidates), MappingProxyType(signals))
 
 
 def run(collector: Collector, rules: dict, as_of: datetime, *,
         prev: StatusFile | None = None,
         mapper: Mapper | None = None,
-        knowledge: KnowledgeBase | None = None) -> StatusFile:
+        knowledge: KnowledgeBase | None = None,
+        memo: dict[tuple[str, str], MappingOutcome] | None = None) -> StatusFile:
     """as_of 기준으로 진행 중인 모든 케이스를 판정해 status.json 한 장을 돌려준다.
 
     - rules  : yaml.safe_load(rules/evidence_rules.yaml) 결과
     - prev   : 전날 결과. history · days_wrong 를 이어 쌓는 데 쓴다. None 이면 첫날
-    - knowledge : 시점별 체크리스트 지식. None 이면 모든 규칙과 기존 소급 기한을 쓴다
+    - knowledge : 매퍼 사용 시 필수. 매퍼 없이 None이면 모든 규칙과 기존 소급 기한을 쓴다
     - mapper : None 이면 LLM 을 부르지 않는다 (등급 A · H 만으로 판정)
+    - memo   : 실행 내 (case_id, ref) 매핑 결과. 리플레이는 날짜 사이에 같은 dict를 전달한다
 
     파일을 쓰지 않는다. 쓰기는 부르는 쪽이 recon.output.write_json(status_path(day)) 로 한다.
     """
-    if mapper is not None:
-        raise NotImplementedError("mapper 연결은 E4-01 · E5-04 에서 구현")
+    if mapper is not None and knowledge is None:
+        raise ValueError("mapper requires explicit knowledge")
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
     if "items" not in rules or "roles" not in rules:
@@ -44,11 +88,14 @@ def run(collector: Collector, rules: dict, as_of: datetime, *,
 
     prev_items = {(c.case_id, i.item_id): i
                   for c in (prev.cases if prev else []) for i in c.items}
+    memo = {} if memo is None else memo
     cases = []
     for case in collector.cases(as_of):
         events = _usable_events(collector.events(case, since=_EVENTS_SINCE, until=as_of), as_of)
         checks = collector.checklist_state(case, as_of)
-        cases.append(_judge_case(case, rules, events, checks, as_of, prev_items, knowledge))
+        mapped = (_mapped_evidence(mapper, case, rules, events, knowledge, memo)
+                  if mapper is not None else {})
+        cases.append(_judge_case(case, rules, events, checks, as_of, prev_items, knowledge, mapped))
     return StatusFile(
         schema_version=SCHEMA_VERSION, as_of=as_of, runner="pipeline",
         rules_version=f"evidence_rules v{rules['version']} · template {rules['template']}",
@@ -58,7 +105,8 @@ def run(collector: Collector, rules: dict, as_of: datetime, *,
 def _judge_case(case: Case, rules: dict, events: list[Event],
                 checks: dict[str, CheckState], as_of: datetime,
                 prev_items: dict[tuple[str, str], ItemStatus],
-                knowledge: KnowledgeBase | None) -> CaseStatus:
+                knowledge: KnowledgeBase | None,
+                mapped: dict[str, list[EvidenceOut]]) -> CaseStatus:
     """당일 활성 규칙을 항목 ID 순으로 판정하고 계약의 요약을 붙인다."""
     today = as_of.astimezone(KST).date()
     active = active_items(knowledge, case, today) if knowledge is not None else None
@@ -73,7 +121,8 @@ def _judge_case(case: Case, rules: dict, events: list[Event],
         match = evaluate_rule(rule, rules["roles"], case, events, as_of) if applicable else None
         items.append(judge_item(
             rule, applies=applicable, due=due, match=match, check=checks.get(rule["id"]),
-            as_of=as_of, prev=prev_items.get((case.case_id, rule["id"]))))
+            as_of=as_of, prev=prev_items.get((case.case_id, rule["id"])),
+            mapped=mapped.get(rule["id"], ())))
     return CaseStatus(
         case_id=case.case_id, name=case.name, start_on=case.start_on,
         template_version=template_version_on(case, today),
@@ -94,3 +143,41 @@ def _usable_events(events: list[Event], as_of: datetime) -> list[Event]:
     """수집기 구현과 관계없이 미래 이벤트와 개인 메시지를 이중 차단한다."""
     return [event for event in events
             if not (event.channel == "chat" and event.kind == "dm") and event.ts <= as_of]
+
+
+def _mapped_evidence(mapper: Mapper, case: Case, rules: dict, events: Sequence[Event],
+                     kb: KnowledgeBase, memo: dict[tuple[str, str], MappingOutcome]
+                     ) -> dict[str, list[EvidenceOut]]:
+    """이벤트 시각에 격리한 매핑 결과만 실행 메모에 보존한다."""
+    pool = sorted((e for e in events if is_collectable(e) and not _answer_marker(e)
+                   and (e.case_hint is None or e.case_hint == case.name)
+                   and should_map(e, case, mapper.general_affairs)),
+                  key=lambda e: (_timestamp(e), e.ref))
+    mapped: dict[str, list[EvidenceOut]] = {}
+    seen = set()
+    for event in pool:
+        if event.ref in seen:
+            continue
+        seen.add(event.ref)
+        timestamp = _timestamp(event)
+        selection = candidates_for(event, case, rules, events, timestamp, kb=kb)
+        if not selection:
+            continue
+        key = case.case_id, event.ref
+        if key not in memo:
+            history = [e for e in pool if _timestamp(e) < timestamp]
+            memo[key] = mapper.map(
+                event, cases=[case], candidates=selection.items, history=history,
+                query=RetrievalQuery(item_ids=tuple(c.item_id for c in selection)),
+                as_of=timestamp.date())
+        outcome = memo[key]
+        result = outcome.result
+        if (outcome.status != "accepted" or result is None or result.case != case.name
+                or result.confidence < MappingResult.MIN_CONFIDENCE
+                or result.signal not in selection.signals.get(result.item_id, ())):
+            continue
+        mapped.setdefault(result.item_id, []).append(EvidenceOut(
+            grade="B", role=result.signal, channel=event.channel, kind=event.kind,
+            ref=event.ref, ts=timestamp, quote=redact(result.quote),
+            confidence=result.confidence, title=None, actor=None, source=None))
+    return mapped
