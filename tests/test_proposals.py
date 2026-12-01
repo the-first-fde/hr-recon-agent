@@ -44,9 +44,11 @@ def build(kb, client=None, prev=None, day=10, collector=None):
 def assert_daily_proposals(before, after, day):
     assert len(before) == len(after)
     for old, new in zip(before, after):
-        assert new.model_dump(exclude={'reflection'}) == old.model_dump(exclude={'reflection'})
+        assert new.model_dump(exclude={'reflection', 'judgement', 'reason'}) == old.model_dump(
+            exclude={'reflection', 'judgement', 'reason'})
         assert old.reflection.status == '남음'
-        assert new.reflection.status == '확인 필요' and new.reflection.reason
+        assert new.reflection.status == '반영됨' and new.reflection.reason is None
+        assert new.judgement == '확정' and new.reason is None
         assert new.reflection.checked_on == day and new.reflection.observed_version == 'v2'
 
 
@@ -390,3 +392,17 @@ def test_e813_r1_same_day_previous_knowledge_proposal_is_not_redrafted(kb, event
     assert carried.reflection.checked_on == instant().date()
     assert [s.signal_id for s in second.signals] == (['mail:synthetic'] if event_arrives else [])
     assert FreshnessFile.model_validate_json(second.model_dump_json()) == second
+
+
+def test_e814_daily_reflection_promotes_and_validates_freshness(kb):
+    client = FakeClient()
+    first = build(kb, client)
+    original, = first.proposals
+    second = build(kb, client, first, 11)
+    reflected, = second.proposals
+    assert original.judgement == '확인 필요'
+    assert reflected.reflection.status == '반영됨' and reflected.reflection.observed_version == 'v2'
+    assert reflected.judgement == '확정' and reflected.reason is None
+    assert second.summary.judgement['확정'] == 1 and second.summary.reflection['반영됨'] == 1
+    assert FreshnessFile.model_validate_json(second.model_dump_json()) == second
+    assert len(client.calls) == 1

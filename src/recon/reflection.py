@@ -137,6 +137,17 @@ def _field_check(proposal, kb, day, template):
                for key, value in check.fields.items()]
     if all(matches):
         return _result(day, template, status='반영됨', observed=observed)
+    if proposal.op == 'modify':
+        try:
+            old = _baseline(proposal, kb, day)
+        except KnowledgeError:
+            old = None
+        old_cells = row_cells(old, check.item_id) if old is not None else None
+        if (old is not None and template.effective_from > old.effective_from
+                and old_cells is not None and not (set(check.fields) - old_cells.keys())
+                and all(normalize_text(old_cells[key]) != normalize_text(cells[key])
+                        for key in check.fields)):
+            return _result(day, template, status='반영됨', observed=observed)
     if check.method == 'field_values':
         return _result(day, template, observed=observed)
     def previous(old):
@@ -231,6 +242,8 @@ def _rebuild(proposal, reflection, kb, cases, rules, as_of):
             'new_item_id': None, 'decision': None})
         retro = proposal.retro
     data.update(reflection=reflection, retro=retro)
+    if reflection.status == '반영됨':
+        data.update(judgement='확정', reason=None)
     return ChangeProposal.model_validate(data)
 
 

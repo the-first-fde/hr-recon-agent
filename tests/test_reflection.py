@@ -109,7 +109,10 @@ def test_changed_language_needs_review(kb, method):
     else:
         data['check']['fields'] = {'비고': 'other wording'}
     result = module.check_reflection(ChangeProposal.model_validate(data), kb, instant(11).date())
-    assert result.status == '확인 필요' and result.reason
+    if method == 'field_contains':
+        assert result.status == '반영됨' and result.reason is None
+    else:
+        assert result.status == '확인 필요' and result.reason
 
 
 def test_unchanged_relevant_field_stays_pending(kb):
@@ -458,3 +461,101 @@ assert _section_body(template, 'Alpha') is None
     env['PYTHONPATH'] = os.pathsep.join(filter(None, (source_path, env.get('PYTHONPATH'))))
     subprocess.run([sys.executable, '-c', script], check=True, timeout=5,
                    capture_output=True, text=True, encoding='utf-8', env=env)
+
+
+@pytest.fixture
+def e814_kb(kb):
+    second = kb.docs[1].model_copy(update={'effective_to': date(2026, 2, 12)})
+    third = document('v3', 12, None, NEW + '\nSynthetic revision\n', second.item_ids)
+    return KnowledgeBase((kb.docs[0], second, third, kb.docs[2]))
+
+
+def e814_pending(p):
+    return ChangeProposal.model_validate(p.model_dump() | {
+        'judgement': '확인 필요', 'reason': 'Synthetic metadata is insufficient'})
+
+
+@pytest.mark.parametrize('method', ['field_contains', 'field_values'])
+@pytest.mark.parametrize('day', [11, 12])
+def test_e814_item_modify_different_wording_confirms(e814_kb, method, day):
+    p = e814_pending(proposal(method, fields={'비고': 'different draft'}))
+    result = module.reflect(p, e814_kb, [], {}, instant(day), {})
+    assert result.reflection.status == '반영됨'
+    assert result.reflection.observed and result.reflection.observed_version == ('v2' if day == 11 else 'v3')
+    assert result.judgement == '확정' and result.reason is None
+    assert result.check == p.check and result.target == p.target
+
+
+@pytest.mark.parametrize('method', ['field_contains', 'new_item', 'item_presence'])
+def test_e814_future_versions_same_version_and_decline_preserve_judgement(e814_kb, method):
+    p = e814_pending(proposal(method))
+    before = module.reflect(p, e814_kb, [], {}, instant(), {})
+    without_future = KnowledgeBase((e814_kb.docs[0], e814_kb.docs[-1]))
+    assert before == module.reflect(p, without_future, [], {}, instant(), {})
+    assert before.reflection.status == '남음'
+    assert (before.judgement, before.reason) == (p.judgement, p.reason)
+    declined = module.reflect(p, e814_kb, [], {}, instant(11),
+                              {p.proposal_id: decision(p.proposal_id)})
+    assert declined.reflection.status == '반영하지 않음'
+    assert (declined.judgement, declined.reason) == (p.judgement, p.reason)
+
+
+@pytest.mark.parametrize('method', ['field_contains', 'new_item', 'item_presence', 'text', 'template_version'])
+def test_e814_matching_criteria_also_promote_judgement(kb, method):
+    p = e814_pending(proposal(method))
+    result = module.reflect(p, kb, [], {}, instant(11), {})
+    assert result.reflection.status == '반영됨'
+    assert result.judgement == '확정' and result.reason is None
+
+
+def test_e814_other_item_change_does_not_confirm(kb):
+    knowledge = with_docs(kb, body=NEW.replace('safer setup (v2).', 'original'))
+    p = e814_pending(proposal(fields={'비고': 'different draft'}))
+    result = module.reflect(p, knowledge, [], {}, instant(11), {})
+    assert result.reflection.status == '남음'
+    assert (result.judgement, result.reason) == (p.judgement, p.reason)
+
+
+def test_e814_changes_before_proposal_version_do_not_confirm(e814_kb):
+    data = proposal(fields={'비고': 'different draft'}).model_dump()
+    data['target']['version'] = 'v2'
+    p = e814_pending(ChangeProposal.model_validate(data))
+    result = module.reflect(p, e814_kb, [], {}, instant(12), {})
+    assert result.reflection.status == '남음'
+    assert (result.judgement, result.reason) == (p.judgement, p.reason)
+
+
+def test_e814_wrong_operation_does_not_confirm(kb):
+    data = proposal('item_presence').model_dump()
+    data['target']['item_id'] = 'ON-01'
+    data['proposal_id'] = data['proposal_id'].replace('ON-02', 'ON-01')
+    data['check'].update(method='text', item_id=None, expect_present=None, text='different draft')
+    p = e814_pending(ChangeProposal.model_validate(data))
+    result = module.reflect(p, kb, [], {}, instant(11), {})
+    assert result.reflection.status == '확인 필요'
+    assert (result.judgement, result.reason) == (p.judgement, p.reason)
+
+
+@pytest.mark.parametrize('method', ['field_contains', 'field_values'])
+def test_e814_other_column_change_keeps_pending(kb, method):
+    p = e814_pending(proposal(method, fields={'담당': 'Other'}))
+    result = module.reflect(p, kb, [], {}, instant(11), {})
+    assert result.reflection.status == '남음'
+    assert (result.judgement, result.reason) == (p.judgement, p.reason)
+
+
+@pytest.mark.parametrize('method', ['field_contains', 'field_values'])
+def test_e814_unchanged_required_column_blocks_confirmation(kb, method):
+    p = e814_pending(proposal(method, fields={'담당': 'Other', '비고': 'different draft'}))
+    result = module.reflect(p, kb, [], {}, instant(11), {})
+    assert result.reflection.status == ('남음' if method == 'field_values' else '확인 필요')
+    assert (result.judgement, result.reason) == (p.judgement, p.reason)
+
+
+def test_e814_changed_then_reverted_column_is_not_confirmed(e814_kb):
+    third = e814_kb.docs[2].model_copy(update={'body': OLD, 'item_ids': ('ON-01', 'ON-02')})
+    knowledge = KnowledgeBase((e814_kb.docs[0], e814_kb.docs[1], third, e814_kb.docs[3]))
+    p = e814_pending(proposal(fields={'비고': 'different draft'}))
+    result = module.reflect(p, knowledge, [], {}, instant(12), {})
+    assert result.reflection.status == '남음'
+    assert (result.judgement, result.reason) == (p.judgement, p.reason)
