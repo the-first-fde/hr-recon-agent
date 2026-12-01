@@ -521,7 +521,7 @@ def test_future_item_never_reaches_context_or_fake_lookup(inputs):
 @pytest.mark.parametrize("option", ["--out", "--expect"])
 @pytest.mark.parametrize("escape", ["absolute", "prefix", "parent", "symlink", "root_symlink", "loop"])
 def test_cli_rejects_paths_outside_root_before_side_effects(
-        cli_root, monkeypatch, capsys, option, escape):
+        cli_root, monkeypatch, capsys, option, escape, symlink_or_skip):
     boundary = cli_root / ("out" if option == "--out" else "data")
     outside = cli_root / "PRIVATE_PATH_SENTINEL"
     outside.mkdir()
@@ -532,15 +532,15 @@ def test_cli_rejects_paths_outside_root_before_side_effects(
     elif escape == "parent":
         target = boundary / ".." / outside.name / "result"
     elif escape == "symlink":
-        (boundary / "link").symlink_to(outside, target_is_directory=True)
+        symlink_or_skip(boundary / "link", outside, target_is_directory=True)
         target = boundary / "link/result"
     elif escape == "root_symlink":
         boundary.rmdir()
-        boundary.symlink_to(outside, target_is_directory=True)
+        symlink_or_skip(boundary, outside, target_is_directory=True)
         target = boundary / "result"
     else:
         target = boundary / "loop"
-        target.symlink_to(target)
+        symlink_or_skip(target, target)
 
     def forbidden(*args, **kwargs):
         pytest.fail("invalid path must stop before clients, input reads, or writes")
@@ -557,7 +557,8 @@ def test_cli_rejects_paths_outside_root_before_side_effects(
 
 
 @pytest.mark.parametrize("location", ["out", "expect", "fake", "live"])
-def test_cli_rejects_unresolved_loop_on_python313(cli_root, monkeypatch, capsys, location):
+def test_cli_rejects_unresolved_loop_on_python313(
+        cli_root, monkeypatch, capsys, location, symlink_or_skip):
     if location == "expect":
         loop = cli_root / "data/loop"
         args = ["--expect", str(loop)]
@@ -569,7 +570,7 @@ def test_cli_rejects_unresolved_loop_on_python313(cli_root, monkeypatch, capsys,
         args = ["--out", str(cli_root / "out")]
         if location == "live":
             args.append("--live")
-    loop.symlink_to(loop)
+    symlink_or_skip(loop, loop)
     original_resolve = Path.resolve
     original_is_symlink = Path.is_symlink
     checked = []
@@ -601,11 +602,11 @@ def test_cli_rejects_unresolved_loop_on_python313(cli_root, monkeypatch, capsys,
     assert loop in checked
 
 
-def test_cli_rejects_expect_file_symlink(cli_root, monkeypatch, capsys):
+def test_cli_rejects_expect_file_symlink(cli_root, monkeypatch, capsys, symlink_or_skip):
     outside = cli_root / "PRIVATE_EXPECT_SENTINEL.json"
     outside.write_text("{}", encoding="utf-8")
     expected = cli_root / "data/expected.json"
-    expected.symlink_to(outside)
+    symlink_or_skip(expected, outside)
     monkeypatch.setattr(ev, "make_client", lambda *a, **k: pytest.fail("client must not be created"))
     assert ev.main(["--expect", str(expected)]) == 1
     assert capsys.readouterr().err == "invalid_path\n"
@@ -613,10 +614,10 @@ def test_cli_rejects_expect_file_symlink(cli_root, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("mode", ["fake", "live"])
-def test_cli_rejects_output_mode_symlink(cli_root, monkeypatch, capsys, mode):
+def test_cli_rejects_output_mode_symlink(cli_root, monkeypatch, capsys, mode, symlink_or_skip):
     outside = cli_root / "PRIVATE_OUTPUT_SENTINEL"
     outside.mkdir()
-    (cli_root / "out" / mode).symlink_to(outside, target_is_directory=True)
+    symlink_or_skip(cli_root / "out" / mode, outside, target_is_directory=True)
     monkeypatch.setattr(ev, "make_client", lambda *a, **k: pytest.fail("client must not be created"))
     args = ["--out", str(cli_root / "out")]
     assert ev.main(args + (["--live"] if mode == "live" else [])) == 1
@@ -625,7 +626,8 @@ def test_cli_rejects_output_mode_symlink(cli_root, monkeypatch, capsys, mode):
 
 
 @pytest.mark.parametrize("path_kind", ["default", "absolute", "relative", "parent_inside", "symlink_inside"])
-def test_cli_accepts_and_uses_resolved_paths(inputs, cli_root, monkeypatch, path_kind):
+def test_cli_accepts_and_uses_resolved_paths(
+        inputs, cli_root, monkeypatch, path_kind, symlink_or_skip):
     case, event, rules, kb = inputs
     expected = cli_root / "data/expected.json"
     expected.write_text("{}", encoding="utf-8")
@@ -640,8 +642,8 @@ def test_cli_accepts_and_uses_resolved_paths(inputs, cli_root, monkeypatch, path
         (cli_root / "data/nested").mkdir()
         args = ["--out", "out/nested/../mapper_eval", "--expect", "data/nested/../expected.json"]
     elif path_kind == "symlink_inside":
-        (cli_root / "output_alias").symlink_to(cli_root / "out", target_is_directory=True)
-        (cli_root / "expected_alias.json").symlink_to(expected)
+        symlink_or_skip(cli_root / "output_alias", cli_root / "out", target_is_directory=True)
+        symlink_or_skip(cli_root / "expected_alias.json", expected)
         args = ["--out", "output_alias/mapper_eval", "--expect", "expected_alias.json"]
     else:
         args = ["--out", str(output), "--expect", str(expected)]
