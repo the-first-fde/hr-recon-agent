@@ -270,6 +270,7 @@ def _run_summary(start: date, end: date, at: str, runner_name: str, mapper, draf
         ("fake_mapper", mapper_mode == "fake"),
         ("call_budget_exceeded", blocked > 0),
         ("draft_disabled", drafter_mode == "none"),
+        ("draft_cache_miss", getattr(drafter, "cache_misses", 0) > 0),
         ("freshness_failed", bool(freshness_failed)),
         ("custom_component", "custom" in (mapper_mode, drafter_mode))) if hit]
     return RunSummary(
