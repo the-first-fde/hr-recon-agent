@@ -109,7 +109,7 @@ def digest(case: CaseStatus, templates: Mapping[str, AskTemplate] | None) -> str
     actions = {"check": "체크 제안", "ask": "막힘 신호", "review": "근거 확인", "fix_date": "날짜 차이"}
     for item in sorted(case.items, key=lambda x: x.item_id):
         for suggestion in item.suggestions:
-            groups[actions[suggestion.action]].append(_single_line(suggestion.text))
+            groups[actions[suggestion.action]].append(_single_line(f"{item.item_id} · {suggestion.text}"))
         if item.status == "지연":
             groups["지연"].append(_single_line(f"{item.item_id} · {item.title} · {item.due or '—'} · {item.owner}"))
     groups["확인 문구 초안"] = _drafts(case, templates)

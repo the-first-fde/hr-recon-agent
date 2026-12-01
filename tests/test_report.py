@@ -73,9 +73,23 @@ def test_digest_groups_keep_original_suggestion_text():
     assert [text.index(f"#### {h}") for h in headings] == sorted(text.index(f"#### {h}") for h in headings)
     for suggestion in suggestions:
         assert text.count(suggestion["text"]) == 1
+        assert f"ON-11 · {suggestion['text']}" in text
     assert "ON-11 · 가상 업무 · 2026-09-01 · 총무" in text
     empty = report.digest(case(), {})
     assert empty.count("없음") == 6
+
+
+@pytest.mark.parametrize("heading, action", [("체크 제안", "check"), ("막힘 신호", "ask"),
+                                           ("근거 확인", "review"), ("날짜 차이", "fix_date")])
+def test_digest_suggestion_lines_identify_each_item_in_order(heading, action):
+    suggestion = dict(action=action, target=None, text="같은 제안 fake-ref", template=None)
+    c = case(item("ON-12", suggestions=[suggestion]), item("ON-11", suggestions=[suggestion]))
+    c.items.reverse()
+    before = c.model_dump()
+    text = report.digest(c, {})
+    group = text.split(f"#### {heading}\n\n", 1)[1].split("\n\n#### ", 1)[0]
+    assert group == "ON-11 · 같은 제안 fake-ref\n\nON-12 · 같은 제안 fake-ref"
+    assert c.model_dump() == before
 
 
 def test_real_templates_and_placeholders():
@@ -200,7 +214,7 @@ def test_digest_normalizes_newlines_without_changing_other_text(newline):
     suggestion = dict(action="check", target=None, text=original, template=None)
     c = case(item(title=f"가상{newline}업무", mismatch=["체크 제안"], suggestions=[suggestion]))
     text = report.digest(c, {})
-    assert "원문  두 칸 #### 가짜 제목 fake-ref" in text
+    assert "ON-11 · 원문  두 칸 #### 가짜 제목 fake-ref" in text
     assert "ON-11 · 가상 업무 · 2026-09-01 · 총무" in text
     assert "\n#### 가짜 제목" not in text
     assert c.items[0].suggestions[0].text == original
