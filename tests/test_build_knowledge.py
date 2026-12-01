@@ -521,6 +521,13 @@ def isolated_output_base(tmp_path, monkeypatch):
     monkeypatch.setattr(build, 'OUT_BASE', tmp_path)
 
 
+def symlink_or_skip(link, target, *, target_is_directory=False):
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except OSError:
+        pytest.skip("symlink 를 만들 권한이 없음")
+
+
 @pytest.mark.parametrize('entry', ['main', 'write_all'])
 @pytest.mark.parametrize('escape', ['outside', 'parent', 'symlink'])
 def test_s1_rejects_output_escape_before_any_work(raw, tmp_path, monkeypatch, capsys, entry, escape):
@@ -533,7 +540,7 @@ def test_s1_rejects_output_escape_before_any_work(raw, tmp_path, monkeypatch, ca
     elif escape == 'parent':
         out = base / '..' / 'outside'
     else:
-        (base / 'linked').symlink_to(outside, target_is_directory=True)
+        symlink_or_skip(base / 'linked', outside, target_is_directory=True)
         out = base / 'linked' / 'knowledge'
     (base / 'unrelated.txt').write_bytes(b'keep')
     before = sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob('*'))
@@ -662,7 +669,7 @@ def test_r64_human_readable_titles(identifier, title):
 @pytest.mark.parametrize('resolve_behavior', ['raises', 'returns_symlink'])
 def test_r64_rejects_circular_symlink(tmp_path, monkeypatch, capsys, entry, resolve_behavior):
     out = tmp_path / 'loop'
-    out.symlink_to(out.name)
+    symlink_or_skip(out, out.name)
     if resolve_behavior == 'returns_symlink':
         # Python 3.13 strict=False returns an unresolved loop instead of raising.
         original_resolve = Path.resolve
