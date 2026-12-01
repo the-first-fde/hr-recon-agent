@@ -43,6 +43,22 @@ python scripts/build_mock_events.py     # 03 · 05 원본 필요
 
 스키마는 `docs/05_evaluation.md` 1절.
 
+## knowledge/ — 시점별 지식 (E8-10)
+
+```bash
+python scripts/build_knowledge.py       # 02 양식 CSV · 04 변경기록 · 00/05 가이드 필요
+```
+
+| 파일 | 문서 ID · 판 | 원본 |
+|---|---|---|
+| `onboarding-checklist_v3.md` · `_v3.1.md` · `_v3.2.md` | `onboarding-checklist` v3 · v3.1 · v3.2 | 02 양식(v3.2) + 04 2절로 이전 판 복원 |
+| `ai-security-guide_2026-11-18.md` | `ai-security-guide` 2026-11-18 | 00/05 1부 (11-18 공지 요지) |
+| `ga-procedure_2026-08-27.md` | `ga-procedure` 2026-08-27 | 04 3절 「무엇이 바뀌었나」 |
+
+문서 ID · 판 · 적용일은 `docs/08_integration.md` 6절. 형식은 E3-07 로더(`src/recon/knowledge.py`). 정책 · 절차 문서에는 영향 항목(`item_ids`)을 적지 않는다.
+
+v3 · v3.1 본문은 04 변경기록의 「변경 전」 요약으로 복원한 것이라 원래 행 전체가 아니다. 04 는 E8-08 채점 기준과 같은 출처이므로 반영 확인 채점은 순환 평가가 된다.
+
 ## ground_truth/ — 정답 (E1-05)
 
 ```bash
