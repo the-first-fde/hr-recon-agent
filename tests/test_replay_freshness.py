@@ -224,7 +224,8 @@ def test_e806_replay_loads_decisions_daily_with_selected_path(tmp_path, kb, monk
 
 
 @pytest.mark.parametrize('selection', ['outside', 'traversal', 'symlink', 'default', 'inside'])
-def test_r2_cli_decisions_resolved_and_confined_to_data(tmp_path, monkeypatch, capsys, selection):
+def test_r2_cli_decisions_resolved_and_confined_to_data(
+        tmp_path, monkeypatch, capsys, selection, symlink_or_skip):
     from eval import replay as module
     from types import SimpleNamespace
     root = tmp_path / 'root'
@@ -235,7 +236,8 @@ def test_r2_cli_decisions_resolved_and_confined_to_data(tmp_path, monkeypatch, c
     rules_path.write_text('items: []', encoding='utf-8')
     outside = tmp_path / 'outside.jsonl'
     link = mock / 'link.jsonl'
-    link.symlink_to(outside)
+    if selection == 'symlink':
+        symlink_or_skip(link, outside)
     choices = {'outside': outside, 'traversal': Path('data/../outside.jsonl'),
                'symlink': link, 'inside': Path('data/mock/../mock/custom.jsonl')}
     monkeypatch.chdir(root)
