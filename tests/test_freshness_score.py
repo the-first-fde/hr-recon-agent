@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -170,8 +171,10 @@ def test_cli_defaults_write_markdown_and_missing_truth_stops(repo, capsys):
     assert not (repo / "out/x.md").exists()
 
 
-def _manifest(repo, start="2026-08-10", end="2026-11-23", dates=("2026-11-18", "2026-11-19", "2026-11-23"),
-              runner="sample"):
+FULL_DATES = tuple((fs.FULL_FROM + timedelta(days=n)).isoformat() for n in range(106))
+
+
+def _manifest(repo, start="2026-08-10", end="2026-11-23", dates=FULL_DATES, runner="sample"):
     run = repo / "out/replay/pipeline"
     (run / "manifest.json").write_text(json.dumps({
         "schema_version": "1.0", "generated_at": "2026-12-01T18:00:00+09:00", "from": start, "to": end,
@@ -180,8 +183,13 @@ def _manifest(repo, start="2026-08-10", end="2026-11-23", dates=("2026-11-18", "
     return run
 
 
-def _run_json(run, limits=()):
-    (run / "run.json").write_text(json.dumps({"limits": list(limits)}), encoding="utf-8")
+def _run_json(run, limits=(), **changes):
+    """RunSummary 계약 그대로의 합성 run.json (#79)."""
+    info = {"schema_version": "1.0", "generated_at": "2026-12-01T18:00:00+09:00", "runner": "sample",
+            "from": "2026-08-10", "to": "2026-11-23", "at": "18:00", "full_range": True, "mapper_mode": "cached",
+            "drafter_mode": "cached", "api_calls": 0, "blocked_events": 0, "cache_hits": 0, "cache_writes": 0,
+            "freshness_failed": [], "limits": list(limits)} | changes
+    (run / "run.json").write_text(json.dumps(info), encoding="utf-8")
 
 
 def test_full_range_matches_replay():
@@ -203,12 +211,32 @@ def test_run_conditions_measurement_only_for_full_last_day_with_run_info(repo):
     (dict(start="2026-11-01"), "부분 기간"),
     (dict(end="2026-11-30"), "마지막 날"),
     (dict(dates=("2026-11-18", "2026-11-19")), "이전 실행이 남긴 파일"),
+    (dict(dates=FULL_DATES[:50] + FULL_DATES[51:]), "기간 전체를 덮지 않음"),
     (dict(runner="baseline"), "판정기가 다름"),
 ])
 def test_run_conditions_flag_partial_or_stale_runs(repo, manifest, needle):
     run = _manifest(repo, **manifest)
     _run_json(run)
     assert any(needle in r for r in fs.run_conditions(run, fs.FULL_TO, sample("2026-11-23")))
+
+
+@pytest.mark.parametrize("changes, needle", [
+    (dict(full_range=False), "전체 기간 실행이 아님"),
+    (dict(runner="baseline"), "다른 실행"),
+    (dict(**{"from": "2026-09-01"}), "다른 실행"),
+])
+def test_run_json_must_agree_with_manifest(repo, changes, needle):
+    run = _manifest(repo)
+    _run_json(run, **changes)
+    assert any(needle in r for r in fs.run_conditions(run, fs.FULL_TO, sample("2026-11-23")))
+
+
+def test_run_json_missing_required_field_is_not_a_measurement(repo, capsys):
+    # limits 만 있는 run.json 은 계약(RunSummary) 검증에서 떨어진다 → 측정으로 보지 않음 (#83 리뷰)
+    run = _manifest(repo)
+    (run / "run.json").write_text(json.dumps({"limits": []}), encoding="utf-8")
+    assert fs.main([]) == 0
+    assert "실행 정보를 읽지 못함 (ValidationError)" in (repo / "out/freshness_score.md").read_text(encoding="utf-8")
 
 
 def test_samples_and_missing_manifest_are_not_measurements():
@@ -316,3 +344,17 @@ def test_truth_builder_rejects_paths_outside_data(tmp_path, monkeypatch, capsys,
 def test_retro_name_needs_one_of_two_phrases():
     with pytest.raises(ValueError):
         bt._retro_name("진행 중인 입사자 반영 문단이 없음")
+
+
+def test_engine_sure_where_truth_is_unsure_is_wrong():
+    # 정답이 확인 필요(원본 없음)인 문서를 엔진이 「확정」하면 불일치. 근거 없는 확정이 점수를 올리지 않는다 (#83 리뷰)
+    doc = sample("2026-11-23")
+    i = next(k for k, p in enumerate(doc.proposals) if p.target.doc_id == "onboarding-page-template")
+    p = doc.proposals[i]
+    doc.proposals[i] = p.model_copy(update={
+        "judgement": "확정", "reason": None,
+        "reflection": p.reflection.model_copy(update={"status": "반영됨", "reason": None})})
+    s = fs.score(doc, truth(page_template=True))
+    assert results(s, "고칠 곳")["v3.2 onboarding-page-template"] == "불일치"
+    assert results(s, "반영 확인")["v3.2 onboarding-page-template"] == "불일치"
+    assert s.denominator("고칠 곳") == 8 and s.counts("고칠 곳")["일치"] == 5

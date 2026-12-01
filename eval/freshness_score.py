@@ -19,11 +19,11 @@ import json
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from recon.clock import kst_date
-from recon.output import ChangeProposal, FreshnessFile, Manifest, read_freshness
+from recon.output import ChangeProposal, FreshnessFile, Manifest, RunSummary, read_freshness, run_summary_path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TRUTH = ROOT / "data/ground_truth/freshness_truth.json"
@@ -149,8 +149,11 @@ def score(freshness: FreshnessFile, truth: dict) -> Score:
             used.add(p.proposal_id)
         key = f"{t['version']} {t['doc_id']}"
         engine = "-" if p is None else f"{p.proposal_id} · {p.judgement}"
-        # 정답이 확인 필요(원본 없음)면 엔진이 고칠 곳으로 「확인 필요」를 낸 것이 맞다
-        where = _where(p) if not (p is not None and t["reflection"] == UNSURE and p.judgement == UNSURE) else MATCH
+        # 정답이 확인 필요(원본 없음)면 엔진도 「확인 필요」를 낸 것만 맞다. 근거 없이 「확정」하면 불일치 (#83 리뷰)
+        if p is not None and t["reflection"] == UNSURE:
+            where = MATCH if p.judgement == UNSURE else WRONG
+        else:
+            where = _where(p)
         result.rows.append(Row("고칠 곳", key, where, engine, t["source"]))
         result.rows.append(Row("반영 확인", key, _reflection(p, t["reflection"]),
                                "-" if p is None else p.reflection.status, t["reflection"]))
@@ -197,13 +200,14 @@ def run_conditions(run: Path, day: date, freshness: FreshnessFile) -> list[str]:
     """이 결과를 실제 측정값으로 써도 되는가. 못 쓰는 이유를 돌려준다 (비면 측정). 판정 결과는 바꾸지 않는다.
 
     docs/05 6절: 전체 기간 리플레이의 마지막 날 · 초안(drafter)을 켠 실행만 측정이다. 부분 실행 · 이전 실행의
-    남은 파일 · 샘플은 기능 검증으로 표시한다 (#83 리뷰). 실행 조건은 리플레이가 남긴 run.json(#79)에서 읽는다."""
+    남은 파일 · 샘플은 기능 검증으로 표시한다 (#83 리뷰). 실행 조건은 리플레이가 남긴 run.json(#79, RunSummary)에서 읽는다."""
     reasons: list[str] = []
     if run.resolve().is_relative_to((ROOT / "docs" / "samples").resolve()):
         reasons.append("공개 샘플 (엔진 실행이 아님)")
     if kst_date(freshness.as_of) != day:
         reasons.append(f"freshness.json 의 as_of({kst_date(freshness.as_of)})가 폴더 날짜와 다름")
-    manifest_path = run / "manifest.json"
+    manifest_path, run_json = run / "manifest.json", run_summary_path(run)
+    m = None
     if not manifest_path.exists():
         reasons.append("manifest.json 없음 (리플레이 실행 범위를 확인할 수 없음)")
     else:
@@ -214,18 +218,21 @@ def run_conditions(run: Path, day: date, freshness: FreshnessFile) -> list[str]:
             reasons.append(f"실행의 마지막 날({m.to})이 아님")
         if day not in m.dates:
             reasons.append("manifest 에 없는 날 (이전 실행이 남긴 파일)")
+        if sorted(m.dates) != [m.from_ + timedelta(days=n) for n in range((m.to - m.from_).days + 1)]:
+            reasons.append("manifest 날짜가 기간 전체를 덮지 않음")
         if freshness.runner != m.runner:
             reasons.append(f"판정기가 다름 (freshness {freshness.runner} · manifest {m.runner})")
-    run_json = run / "run.json"
     if not run_json.exists():
         reasons.append("run.json 없음 (초안 · 매퍼 상한 등 실행 조건을 확인할 수 없음)")
     else:
-        info = json.loads(run_json.read_text(encoding="utf-8"))
-        limits = info.get("limits")
-        if not isinstance(limits, list):
-            reasons.append("run.json 형식이 다름")
-        elif limits:
-            reasons.append("실행 조건 미달: " + " · ".join(map(str, limits)))
+        # RunSummary 계약(07 6절)으로 검증한다. 필수 필드가 빠졌으면 ValidationError → 「실행 정보를 읽지 못함」
+        r = RunSummary.model_validate_json(run_json.read_text(encoding="utf-8"))
+        if r.limits:
+            reasons.append("실행 조건 미달: " + " · ".join(r.limits))
+        if not r.full_range:
+            reasons.append("run.json: 전체 기간 실행이 아님")
+        if m is not None and ((r.from_, r.to) != (m.from_, m.to) or r.runner != m.runner):
+            reasons.append("run.json 과 manifest 의 기간 · 판정기가 다름 (다른 실행)")
     return reasons
 
 
