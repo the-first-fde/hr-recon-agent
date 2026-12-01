@@ -13,6 +13,7 @@ from datetime import date
 from pathlib import Path
 from typing import Literal
 
+from recon.clock import kst_date
 from recon.output import (OUT_MISMATCHES, OUT_STATUSES, Bundle, CaseStatus, ItemStatus, Phase, ScoreFile,
                           StatusFile)
 
@@ -109,13 +110,26 @@ def load(path: str | Path | None = None, allowed: tuple[Path, ...] = ALLOWED_DIR
         return Source("bundle", path, dict(bundle.days))
     status = StatusFile.model_validate(data)
     kind = "sample" if path.resolve() == SAMPLE_PATH.resolve() else "status"
-    return Source(kind, path, {status.as_of.date(): status})
+    return Source(kind, path, {kst_date(status.as_of): status})
 
 
 def load_score(path: Path = SCORE_PATH, allowed: tuple[Path, ...] = ALLOWED_DIRS) -> ScoreFile | None:
     if not path.exists():
         return None
     return ScoreFile.model_validate(_read(safe_input_path(path, allowed)))
+
+
+def source_signature(path: str | Path) -> tuple[tuple[str, int, int], ...]:
+    """화면 캐시 키: 읽는 파일(폴더면 그 아래 */freshness.json) 전부의 (상대 경로, 수정 시각 ns, 크기).
+
+    수정 시각 최댓값만 쓰면 다른 날짜 파일을 지우거나 같은 시각으로 바꿔 넣은 것을 못 알아챈다 (#57 리뷰)."""
+    path = Path(path)
+    files = sorted(path.glob("*/freshness.json")) if path.is_dir() else [path]
+    out = []
+    for f in files:
+        st = f.stat()
+        out.append((f.relative_to(path).as_posix() if path.is_dir() else f.name, st.st_mtime_ns, st.st_size))
+    return tuple(out)
 
 
 def fmt_date(d: date | None) -> str:

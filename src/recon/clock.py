@@ -1,0 +1,17 @@
+"""날짜 기준 한 곳. 판정 · 출력의 「그날」은 언제나 KST(+09:00) 날짜다 (CLAUDE.md 작업 방식 · docs/07 5절).
+
+`as_of.date()` 는 as_of 자체 시간대의 날짜라, UTC 로 들어온 KST 00~09시는 전날이 된다 (#62 리뷰).
+날짜를 뽑을 때는 kst_date() 만 쓴다.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+
+KST = timezone(timedelta(hours=9))
+
+
+def kst_date(ts: datetime) -> date:
+    """시각 → KST 날짜. 시간대가 없는 시각은 어느 날인지 모르므로 받지 않는다."""
+    if ts.tzinfo is None or ts.utcoffset() is None:
+        raise ValueError("시간대가 없는 시각은 날짜로 바꾸지 않는다 (+09:00 을 붙여 주세요)")
+    return ts.astimezone(KST).date()
