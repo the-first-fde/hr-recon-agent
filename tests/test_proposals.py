@@ -361,3 +361,32 @@ def test_e813_target_document_revision_is_not_knowledge_source(kb, kind):
     result = build(knowledge, client, day=11, collector=KnowledgeOnlyCollector())
     assert not client.calls
     assert result is None
+
+
+@pytest.mark.parametrize('event_arrives', [False, True])
+def test_e813_r1_same_day_previous_knowledge_proposal_is_not_redrafted(kb, event_arrives):
+    from recon.output import Decision
+
+    client = FakeClient()
+    first = build(kb, client, collector=KnowledgeOnlyCollector())
+    original, = first.proposals
+    assert original.signal_id is None and len(client.calls) == 1
+    decision = Decision(proposal_id=original.proposal_id, decision='반영하지 않음',
+                        by='Synthetic owner', at=instant().replace(minute=30),
+                        note=None, ref='synthetic:same-day-decision')
+    second = build_freshness(
+        SyntheticCollector() if event_arrives else KnowledgeOnlyCollector(), {}, kb,
+        instant().replace(hour=19), prev=first, drafter=Drafter(client),
+        runner='pipeline', rules_version='synthetic',
+        decisions={original.proposal_id: decision})
+
+    assert len(client.calls) == 1
+    carried, = second.proposals
+    assert carried.signal_id is None
+    assert carried.model_dump(exclude={'reflection'}) == original.model_dump(exclude={'reflection'})
+    assert original.reflection.status == '남음'
+    assert carried.reflection.status == '반영하지 않음'
+    assert carried.reflection.decision == decision
+    assert carried.reflection.checked_on == instant().date()
+    assert [s.signal_id for s in second.signals] == (['mail:synthetic'] if event_arrives else [])
+    assert FreshnessFile.model_validate_json(second.model_dump_json()) == second

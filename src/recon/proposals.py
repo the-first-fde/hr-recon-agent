@@ -163,6 +163,7 @@ def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
     signals = {s.signal_id: s for s in prev.signals} if prev else {}
     proposals = {p.proposal_id: p for p in prev.proposals} if prev else {}
     attempted = {_source_key(s.knowledge) for s in signals.values() if s.knowledge}
+    attempted.update(_source_key(p.source) for p in proposals.values())
     previous_ids = set(signals)
     links = detect_signals(tuple(events.values()), kb, as_of)
     for link in links:
