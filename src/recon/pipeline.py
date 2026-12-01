@@ -68,7 +68,8 @@ def run(collector: Collector, rules: dict, as_of: datetime, *,
         prev: StatusFile | None = None,
         mapper: Mapper | None = None,
         knowledge: KnowledgeBase | None = None,
-        memo: dict[tuple[str, str], MappingOutcome] | None = None) -> StatusFile:
+        memo: dict[tuple[str, str], MappingOutcome] | None = None,
+        holidays: frozenset[date] | set[date] | None = None) -> StatusFile:
     """as_of 기준으로 진행 중인 모든 케이스를 판정해 status.json 한 장을 돌려준다.
 
     - rules  : yaml.safe_load(rules/evidence_rules.yaml) 결과
@@ -76,6 +77,7 @@ def run(collector: Collector, rules: dict, as_of: datetime, *,
     - knowledge : 매퍼 사용 시 필수. 매퍼 없이 None이면 모든 규칙과 기존 소급 기한을 쓴다
     - mapper : None 이면 LLM 을 부르지 않는다 (등급 A · H 만으로 판정)
     - memo   : 실행 내 (case_id, ref) 매핑 결과. 리플레이는 날짜 사이에 같은 dict를 전달한다
+    - holidays : 평소 기한을 앞 평일로 당길 공휴일 집합. None 이면 주말만 보정한다
 
     파일을 쓰지 않는다. 쓰기는 부르는 쪽이 recon.output.write_json(status_path(day)) 로 한다.
     """
@@ -95,7 +97,8 @@ def run(collector: Collector, rules: dict, as_of: datetime, *,
         checks = collector.checklist_state(case, as_of)
         mapped = (_mapped_evidence(mapper, case, rules, events, knowledge, memo)
                   if mapper is not None else {})
-        cases.append(_judge_case(case, rules, events, checks, as_of, prev_items, knowledge, mapped))
+        cases.append(_judge_case(case, rules, events, checks, as_of, prev_items, knowledge,
+                                 mapped, holidays))
     return StatusFile(
         schema_version=SCHEMA_VERSION, as_of=as_of, runner="pipeline",
         rules_version=f"evidence_rules v{rules['version']} · template {rules['template']}",
@@ -106,7 +109,8 @@ def _judge_case(case: Case, rules: dict, events: list[Event],
                 checks: dict[str, CheckState], as_of: datetime,
                 prev_items: dict[tuple[str, str], ItemStatus],
                 knowledge: KnowledgeBase | None,
-                mapped: dict[str, list[EvidenceOut]]) -> CaseStatus:
+                mapped: dict[str, list[EvidenceOut]],
+                holidays: frozenset[date] | set[date] | None) -> CaseStatus:
     """당일 활성 규칙을 항목 ID 순으로 판정하고 계약의 요약을 붙인다."""
     today = as_of.astimezone(KST).date()
     active = active_items(knowledge, case, today) if knowledge is not None else None
@@ -116,7 +120,7 @@ def _judge_case(case: Case, rules: dict, events: list[Event],
             continue
         retroactive = (knowledge is None
                        or is_retroactive(knowledge, case, rule["id"], today))
-        due = item_due(rule["condition"], rule["due"], case,
+        due = item_due(rule["condition"], rule["due"], case, holidays,
                        retro_due=rule.get("retro_due") if retroactive else None)
         applicable = due is not None
         match = evaluate_rule(rule, rules["roles"], case, events, as_of) if applicable else None
