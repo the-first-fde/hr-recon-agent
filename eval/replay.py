@@ -32,6 +32,7 @@ from recon.drafter import PROMPT_VERSION, CachedClient, Drafter
 from recon.drafter import AnthropicDraftClient as AnthropicClient
 from recon.knowledge import KnowledgeBase, KnowledgeError, load_knowledge
 from recon.proposals import build_freshness
+from recon.reflection import DEFAULT_DECISIONS, load_decisions
 from recon.output import (SCHEMA_VERSION, Bundle, Manifest, ManifestCase, StatusFile, replay_dir, status_path,
                           freshness_path, write_json)
 
@@ -56,7 +57,8 @@ def is_full_range(start: date, end: date) -> bool:
 
 def replay(collector: Collector, rules: dict, start: date, end: date, *, at: str = DEFAULT_AT,
            runner: Runner, runner_name: str, run_dir: Path, mapper=None, mapper_name: str | None = None,
-           drafter: Drafter | None = None, kb: KnowledgeBase | None = None) -> Bundle:
+           drafter: Drafter | None = None, kb: KnowledgeBase | None = None,
+           decisions_path: Path | None = None) -> Bundle:
     """start ~ end 를 하루씩 돌려 run_dir 아래에 날짜별 status.json 과 manifest · bundle 을 쓴다."""
     hh, mm = map(int, at.split(":"))
     results: dict[date, StatusFile] = {}
@@ -74,7 +76,9 @@ def replay(collector: Collector, rules: dict, start: date, end: date, *, at: str
             try:
                 prev_freshness = build_freshness(
                     collector, rules, kb, as_of, prev=prev_freshness, drafter=drafter,
-                    runner=runner_name, rules_version=baseline.rules_version(rules))
+                    runner=runner_name, rules_version=baseline.rules_version(rules),
+                    decisions=load_decisions(decisions_path if decisions_path is not None
+                                             else ROOT / DEFAULT_DECISIONS, as_of))
             except (KnowledgeError, ValueError) as error:
                 _LOG.warning("freshness_build_failed exception=%s", type(error).__name__)
                 continue
@@ -107,6 +111,8 @@ def _arguments(argv):
                     help="수정 초안: none(기본) · cached(로컬 캐시만) · anthropic(호출 후 캐시)")
     ap.add_argument("--knowledge", type=Path, default=ROOT / "data" / "knowledge",
                     help="지식 폴더 (없으면 freshness 생략)")
+    ap.add_argument("--decisions", type=Path, default=ROOT / DEFAULT_DECISIONS,
+                    help="담당자의 반영하지 않음 결정 JSONL")
     return ap.parse_args(argv)
 
 
@@ -129,6 +135,10 @@ def _load_freshness_knowledge(path: Path) -> KnowledgeBase | None:
 
 def main(argv: list[str] | None = None) -> int:
     args = _arguments(argv)
+    decisions_path = args.decisions.resolve()
+    if not decisions_path.is_relative_to((ROOT / "data").resolve()):
+        print("--decisions 는 저장소 data/ 아래 경로여야 합니다", file=sys.stderr)
+        return 1
 
     mock = ROOT / "data" / "mock"
     if not (mock / "cases.json").exists():
@@ -147,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         bundle = replay(collector, rules, args.start, args.end, at=args.at, runner=RUNNERS[args.runner],
                         runner_name=args.runner, run_dir=run_dir, drafter=_make_drafter(args.drafter),
-                        kb=_load_freshness_knowledge(args.knowledge))
+                        kb=_load_freshness_knowledge(args.knowledge), decisions_path=decisions_path)
     except NotImplementedError as e:
         if args.runner == "pipeline" and str(e) == UNIMPLEMENTED:
             print("recon.pipeline.run 이 아직 구현 전입니다 (E3-06). 기준선으로 보려면: --runner baseline",

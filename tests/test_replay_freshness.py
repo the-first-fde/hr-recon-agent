@@ -1,8 +1,9 @@
 """E8-05 리플레이 연결: 가짜 수집기와 tmp_path 출력만 쓴다."""
 from datetime import date
+from pathlib import Path
 
 from test_drafter import FakeClient, kb, no_network
-from test_proposals import SyntheticCollector
+from test_proposals import SyntheticCollector, assert_daily_proposals
 from eval import baseline
 from eval.replay import replay
 from recon.drafter import Drafter
@@ -11,6 +12,17 @@ from recon.output import freshness_path, read_freshness, status_path
 
 import pytest
 import yaml
+
+
+@pytest.fixture(autouse=True)
+def isolate_default_decisions(tmp_path, monkeypatch):
+    """개발자 로컬 결정 파일 대신 합성 테스트의 빈 경로만 읽는다."""
+    from eval import replay as module
+    original = module.load_decisions
+    def load(path, as_of):
+        selected = tmp_path / 'absent-decisions.jsonl' if path == module.ROOT / module.DEFAULT_DECISIONS else path
+        return original(selected, as_of)
+    monkeypatch.setattr(module, 'load_decisions', load)
 
 
 def test_replay_freshness_roundtrip_and_status_bytes_unchanged(tmp_path, kb):
@@ -26,7 +38,8 @@ def test_replay_freshness_roundtrip_and_status_bytes_unchanged(tmp_path, kb):
         assert not freshness_path(day, tmp_path / "empty").exists()
     first = read_freshness(freshness_path(date(2026, 2, 10), tmp_path / "draft"))
     second = read_freshness(freshness_path(date(2026, 2, 11), tmp_path / "draft"))
-    assert second.proposals == first.proposals and len(client.calls) == 1
+    assert_daily_proposals(first.proposals, second.proposals, date(2026, 2, 11))
+    assert len(client.calls) == 1
 
 
 @pytest.mark.parametrize("mode", ["none", "cached", "anthropic"])
@@ -118,7 +131,9 @@ def test_r1_freshness_failure_preserves_status_and_previous_result(tmp_path, kb,
     assert len(bundle.days) == 3 and status_path(date(2026, 2, 11), tmp_path).exists()
     assert not freshness_path(date(2026, 2, 11), tmp_path).exists()
     assert previous[1] is previous[2] and previous[1] is not None
-    assert read_freshness(freshness_path(date(2026, 2, 12), tmp_path)).proposals == previous[1].proposals
+    assert_daily_proposals(previous[1].proposals,
+                           read_freshness(freshness_path(date(2026, 2, 12), tmp_path)).proposals,
+                           date(2026, 2, 12))
     assert "freshness_build_failed" in caplog.text and "PRIVATE FRESHNESS ERROR" not in caplog.text
 
 
@@ -142,3 +157,102 @@ def test_r1_replay_internal_error_is_not_silenced(tmp_path, kb, monkeypatch):
     with pytest.raises(RuntimeError, match="synthetic internal bug"):
         replay(SyntheticCollector(), rules, date(2026, 2, 10), date(2026, 2, 10),
                runner=baseline.run, runner_name="baseline", run_dir=tmp_path, kb=kb)
+
+
+def test_e806_two_day_reflection_and_decisions_path(tmp_path):
+    import json
+    from test_reflection import document, HEADER, instant
+    from test_drafter import draft, check
+    from recon.output import Decision
+    from recon.knowledge import KnowledgeBase
+    knowledge = KnowledgeBase((
+        document('v1', 1, 11, '## Alpha\n' + HEADER + '| ON-01 | Setup | HR | original |\n', id_='onboarding-checklist'),
+        document('v2', 11, None, '## Alpha\n' + HEADER + '| ON-01 | Setup | HR | safer setup |\n', id_='onboarding-checklist'),
+        document('v1', 10, None, 'Synthetic policy safer setup', ('ON-01',), 'sample-policy')))
+    knowledge = KnowledgeBase(tuple(type(d).model_validate(d.model_dump() | {"access_scope": "llm_allowed"})
+                                    for d in knowledge.docs))
+    response = json.dumps({"drafts": [draft(check=check(fields={"비고": "safer setup"}))]})
+    client = FakeClient(response)
+    rules = {'version': 'synthetic', 'template': 'v1', 'items': [], 'roles': {}}
+    replay(SyntheticCollector(), rules, date(2026, 2, 10), date(2026, 2, 11),
+           runner=baseline.run, runner_name='baseline', run_dir=tmp_path / 'draft',
+           kb=knowledge, drafter=Drafter(client), decisions_path=tmp_path / 'absent.jsonl')
+    first = read_freshness(freshness_path(date(2026, 2, 10), tmp_path / 'draft'))
+    second = read_freshness(freshness_path(date(2026, 2, 11), tmp_path / 'draft'))
+    assert first.proposals[0].reflection.status == '남음'
+    assert second.proposals[0].reflection.status == '반영됨'
+    assert second.summary.reflection['반영됨'] == 1
+    assert len(client.calls) == 1
+    p = second.proposals[0]
+    path = tmp_path / 'decisions.jsonl'
+    path.write_text(Decision(proposal_id=p.proposal_id, decision='반영하지 않음', by='Synthetic owner',
+                             at=instant(11), note=None, ref='synthetic:decision').model_dump_json(), encoding='utf-8')
+    replay(SyntheticCollector(), rules, date(2026, 2, 10), date(2026, 2, 11),
+           runner=baseline.run, runner_name='baseline', run_dir=tmp_path / 'decided',
+           kb=knowledge, drafter=Drafter(FakeClient(response)), decisions_path=path)
+    decided = read_freshness(freshness_path(date(2026, 2, 11), tmp_path / 'decided'))
+    assert decided.proposals[0].reflection.status == '반영하지 않음'
+    for day in (date(2026, 2, 10), date(2026, 2, 11)):
+        assert status_path(day, tmp_path / 'draft').read_bytes() == status_path(day, tmp_path / 'decided').read_bytes()
+
+
+def test_e806_cli_decisions_default_and_override(tmp_path):
+    from eval.replay import ROOT, _arguments
+    from recon.reflection import DEFAULT_DECISIONS
+    assert _arguments([]).decisions == ROOT / DEFAULT_DECISIONS
+    path = tmp_path / 'custom.jsonl'
+    assert _arguments(['--decisions', str(path)]).decisions == path
+
+
+@pytest.mark.parametrize('override', [False, True])
+def test_e806_replay_loads_decisions_daily_with_selected_path(tmp_path, kb, monkeypatch, override):
+    from eval import replay as module
+    from test_proposals import instant
+    from recon.reflection import DEFAULT_DECISIONS
+    calls = []
+    monkeypatch.setattr(module, 'ROOT', tmp_path)
+    def load(path, as_of):
+        calls.append((path, as_of))
+        return {}
+    monkeypatch.setattr(module, 'load_decisions', load)
+    custom = tmp_path / 'synthetic-custom.jsonl'
+    replay(SyntheticCollector(), {'version': 'synthetic', 'template': 'v1', 'items': []},
+           date(2026, 2, 10), date(2026, 2, 11), runner=baseline.run, runner_name='baseline',
+           run_dir=tmp_path / 'output', kb=kb, decisions_path=custom if override else None)
+    selected = custom if override else tmp_path / DEFAULT_DECISIONS
+    assert calls == [(selected, instant(10)), (selected, instant(11))]
+
+
+@pytest.mark.parametrize('selection', ['outside', 'traversal', 'symlink', 'default', 'inside'])
+def test_r2_cli_decisions_resolved_and_confined_to_data(tmp_path, monkeypatch, capsys, selection):
+    from eval import replay as module
+    from types import SimpleNamespace
+    root = tmp_path / 'root'
+    mock = root / 'data' / 'mock'
+    mock.mkdir(parents=True)
+    (mock / 'cases.json').write_text('[]', encoding='utf-8')
+    rules_path = tmp_path / 'rules.yaml'
+    rules_path.write_text('items: []', encoding='utf-8')
+    outside = tmp_path / 'outside.jsonl'
+    link = mock / 'link.jsonl'
+    link.symlink_to(outside)
+    choices = {'outside': outside, 'traversal': Path('data/../outside.jsonl'),
+               'symlink': link, 'inside': Path('data/mock/../mock/custom.jsonl')}
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(module, 'ROOT', root)
+    monkeypatch.setattr(module, 'RULES_PATH', rules_path)
+    monkeypatch.setattr(module, 'MockCollector', lambda path: SyntheticCollector())
+    monkeypatch.setattr(module, '_load_freshness_knowledge', lambda path: None)
+    calls = []
+    def run(*args, **kwargs):
+        calls.append(kwargs['decisions_path'])
+        return SimpleNamespace(days={date(2026, 2, 10): SimpleNamespace(cases=[])})
+    monkeypatch.setattr(module, 'replay', run)
+    arguments = [] if selection == 'default' else ['--decisions', str(choices[selection])]
+    result = module.main(arguments)
+    if selection in {'default', 'inside'}:
+        expected = root / module.DEFAULT_DECISIONS if selection == 'default' else choices[selection]
+        assert result == 0 and calls == [expected.resolve()]
+    else:
+        assert result == 1 and calls == []
+        assert '--decisions' in capsys.readouterr().err

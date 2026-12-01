@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 
 from pydantic import ValidationError
@@ -14,9 +14,10 @@ from recon.judge import KST
 from recon.knowledge import KnowledgeBase, KnowledgeError
 from recon.mapper import redact
 from recon.output import (
-    SCHEMA_VERSION, ChangeProposal, ChangeSignal, FreshnessFile, KnowledgeRef,
+    SCHEMA_VERSION, ChangeProposal, ChangeSignal, Decision, FreshnessFile, KnowledgeRef,
     Reflection, RetroTarget, Target, make_proposal_id, normalize_text,
 )
+from recon.reflection import known_decisions, reflect
 
 TARGET_DOCS: dict[str, tuple[str, str]] = {
     "onboarding-checklist": ("온보딩 체크리스트 양식", "인사 담당자"),
@@ -135,7 +136,8 @@ def _source_key(knowledge):
 
 def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
                     prev: FreshnessFile | None, drafter: Drafter | None,
-                    runner: str, rules_version: str) -> FreshnessFile | None:
+                    runner: str, rules_version: str,
+                    decisions: Mapping[str, Decision] | None = None) -> FreshnessFile | None:
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
     as_of = as_of.astimezone(KST)
@@ -159,10 +161,13 @@ def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
             proposals.setdefault(proposal.proposal_id, proposal)
         if key is not None:
             attempted.add(key)
+    selected_decisions = known_decisions(decisions if decisions is not None else {}, proposals)
     if not signals and not proposals:
         return None
     ordered_signals = sorted(signals.values(), key=lambda s: (s.ts, s.signal_id))
-    ordered_proposals = sorted(proposals.values(), key=lambda p: p.proposal_id)
+    ordered_proposals = sorted(
+        (reflect(p, kb, cases, rules, as_of, selected_decisions) for p in proposals.values()),
+        key=lambda p: p.proposal_id)
     return FreshnessFile(
         schema_version=SCHEMA_VERSION, as_of=as_of, runner=runner, rules_version=rules_version,
         knowledge_version=knowledge_version(kb, as_of.date()), signals=ordered_signals,
