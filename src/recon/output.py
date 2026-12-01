@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from recon.clock import kst_date
 from recon.models import Mismatch, Status
 
 if TYPE_CHECKING:
@@ -116,7 +117,7 @@ class ItemStatus(_Strict):
             done = [e for e in self.evidence if e.role == "done"]
             if not done:
                 raise ValueError(f"{sid}: 완료 상태인데 done 증거가 없음 (CLAUDE.md 5)")
-            if self.completed_on not in {e.ts.date() for e in done}:
+            if self.completed_on not in {kst_date(e.ts) for e in done}:
                 # all_of 매치는 마지막 조건이 만족된 시각이 증거 시각이라, 「가장 이른 done 증거」가 아닐 수 있다 (07 3절)
                 raise ValueError(f"{sid}: completed_on 은 done 증거 가운데 하나의 날짜여야 한다 (02 2절)")
             if self.due and (self.completed_on > self.due) != (self.status == "늦게 완료"):
@@ -557,7 +558,7 @@ class FreshnessFile(_Strict):
         pids = [p.proposal_id for p in self.proposals]
         if pids != sorted(pids) or len(pids) != len(set(pids)):
             raise ValueError("proposals 는 proposal_id 순서, 겹치지 않게")
-        today = self.as_of.date()
+        today = kst_date(self.as_of)
         for s in self.signals:
             if s.ts > self.as_of:
                 raise ValueError(f"{s.signal_id}: as_of 뒤의 신호")

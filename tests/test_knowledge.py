@@ -202,10 +202,19 @@ def test_reject_answer_paths_before_reading(tmp_path, monkeypatch):
             operation(path)
 
 
-def test_symlink_to_answer_directory_is_rejected(tmp_path):
+def test_symlink_or_skip_on_creation_error(tmp_path, monkeypatch, symlink_or_skip):
+    def denied(*args, **kwargs):
+        raise OSError("simulated Windows symlink privilege failure")
+
+    monkeypatch.setattr(Path, "symlink_to", denied)
+    with pytest.raises(pytest.skip.Exception, match="symlink 를 만들 권한이 없음"):
+        symlink_or_skip(tmp_path / "link", tmp_path / "target")
+
+
+def test_symlink_to_answer_directory_is_rejected(tmp_path, symlink_or_skip):
     blocked = tmp_path / "data" / "ground_truth"
     blocked.mkdir(parents=True)
-    (tmp_path / "linked").symlink_to(blocked, target_is_directory=True)
+    symlink_or_skip(tmp_path / "linked", blocked, target_is_directory=True)
     with pytest.raises(KnowledgeError):
         load_knowledge(tmp_path / "linked")
 
