@@ -403,3 +403,28 @@ def test_r1_retro_internal_error_is_not_swallowed(kb, monkeypatch):
     monkeypatch.setattr(module, 'retro_targets', broken)
     with pytest.raises(RuntimeError, match='synthetic internal retro bug'):
         module.reflect(proposal('new_item'), kb, [], {}, instant(11), {})
+
+
+@pytest.mark.parametrize('heading', ['## Alpha   ', '##\tAlpha\t', '##Alpha', '### Alpha'])
+def test_r2_section_heading_semantics(heading):
+    template = document('v1', 1, None, heading + '\nselected\n## Beta\nother\n')
+    expected = 'selected' if heading.startswith(('## ', '##\t')) else None
+    assert module._section_body(template, 'Alpha') == expected
+
+
+def test_r2_section_heading_long_whitespace_completes():
+    import subprocess
+    import sys
+    # 별도 프로세스의 제한 시간으로 정규식 회귀가 전체 테스트를 멈추지 않게 한다.
+    script = '''
+import socket
+from types import SimpleNamespace
+from recon.reflection import _section_body
+def blocked(*args, **kwargs):
+    raise AssertionError('network forbidden')
+socket.socket = blocked
+template = SimpleNamespace(body='## Alpha' + ' ' * 100_000 + 'Z\\nbody')
+assert _section_body(template, 'Alpha') is None
+'''
+    subprocess.run([sys.executable, '-c', script], check=True, timeout=5,
+                   capture_output=True, text=True)

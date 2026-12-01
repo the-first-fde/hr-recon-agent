@@ -135,6 +135,10 @@ def _load_freshness_knowledge(path: Path) -> KnowledgeBase | None:
 
 def main(argv: list[str] | None = None) -> int:
     args = _arguments(argv)
+    decisions_path = args.decisions.resolve()
+    if not decisions_path.is_relative_to((ROOT / "data").resolve()):
+        print("--decisions 는 저장소 data/ 아래 경로여야 합니다", file=sys.stderr)
+        return 1
 
     mock = ROOT / "data" / "mock"
     if not (mock / "cases.json").exists():
@@ -153,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         bundle = replay(collector, rules, args.start, args.end, at=args.at, runner=RUNNERS[args.runner],
                         runner_name=args.runner, run_dir=run_dir, drafter=_make_drafter(args.drafter),
-                        kb=_load_freshness_knowledge(args.knowledge), decisions_path=args.decisions)
+                        kb=_load_freshness_knowledge(args.knowledge), decisions_path=decisions_path)
     except NotImplementedError as e:
         if args.runner == "pipeline" and str(e) == UNIMPLEMENTED:
             print("recon.pipeline.run 이 아직 구현 전입니다 (E3-06). 기준선으로 보려면: --runner baseline",

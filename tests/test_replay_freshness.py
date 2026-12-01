@@ -1,5 +1,6 @@
 """E8-05 리플레이 연결: 가짜 수집기와 tmp_path 출력만 쓴다."""
 from datetime import date
+from pathlib import Path
 
 from test_drafter import FakeClient, kb, no_network
 from test_proposals import SyntheticCollector, assert_daily_proposals
@@ -220,3 +221,38 @@ def test_e806_replay_loads_decisions_daily_with_selected_path(tmp_path, kb, monk
            run_dir=tmp_path / 'output', kb=kb, decisions_path=custom if override else None)
     selected = custom if override else tmp_path / DEFAULT_DECISIONS
     assert calls == [(selected, instant(10)), (selected, instant(11))]
+
+
+@pytest.mark.parametrize('selection', ['outside', 'traversal', 'symlink', 'default', 'inside'])
+def test_r2_cli_decisions_resolved_and_confined_to_data(tmp_path, monkeypatch, capsys, selection):
+    from eval import replay as module
+    from types import SimpleNamespace
+    root = tmp_path / 'root'
+    mock = root / 'data' / 'mock'
+    mock.mkdir(parents=True)
+    (mock / 'cases.json').write_text('[]')
+    rules_path = tmp_path / 'rules.yaml'
+    rules_path.write_text('items: []')
+    outside = tmp_path / 'outside.jsonl'
+    link = mock / 'link.jsonl'
+    link.symlink_to(outside)
+    choices = {'outside': outside, 'traversal': Path('data/../outside.jsonl'),
+               'symlink': link, 'inside': Path('data/mock/../mock/custom.jsonl')}
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(module, 'ROOT', root)
+    monkeypatch.setattr(module, 'RULES_PATH', rules_path)
+    monkeypatch.setattr(module, 'MockCollector', lambda path: SyntheticCollector())
+    monkeypatch.setattr(module, '_load_freshness_knowledge', lambda path: None)
+    calls = []
+    def run(*args, **kwargs):
+        calls.append(kwargs['decisions_path'])
+        return SimpleNamespace(days={date(2026, 2, 10): SimpleNamespace(cases=[])})
+    monkeypatch.setattr(module, 'replay', run)
+    arguments = [] if selection == 'default' else ['--decisions', str(choices[selection])]
+    result = module.main(arguments)
+    if selection in {'default', 'inside'}:
+        expected = root / module.DEFAULT_DECISIONS if selection == 'default' else choices[selection]
+        assert result == 0 and calls == [expected.resolve()]
+    else:
+        assert result == 1 and calls == []
+        assert '--decisions' in capsys.readouterr().err

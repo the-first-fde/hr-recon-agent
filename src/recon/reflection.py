@@ -83,9 +83,9 @@ def _section_body(template, section) -> str | None:
         return template.body
     selected, lines, found = False, [], False
     for line in template.body.splitlines():
-        heading = re.match(r'^##\s+(.+?)\s*$', line)
+        heading = re.match(r'^##\s+(\S.*)$', line)
         if heading:
-            selected = normalize_text(heading[1]) == normalize_text(section)
+            selected = normalize_text(heading[1].strip()) == normalize_text(section)
             found = found or selected
         elif selected:
             lines.append(line)
