@@ -52,6 +52,14 @@ def inputs():
     return case, event, rules, template_kb()
 
 
+@pytest.fixture
+def cli_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(ev, "ROOT", tmp_path)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "out").mkdir()
+    return tmp_path
+
+
 def evaluate(inputs, client=None, events=None):
     case, event, rules, kb = inputs
     client = client or Client()
@@ -153,10 +161,10 @@ class Collector:
         return [self.event]
 
 
-def test_run_and_cli_output_privacy_metadata_and_scoring_order(inputs, tmp_path, monkeypatch, caplog):
+def test_run_and_cli_output_privacy_metadata_and_scoring_order(inputs, cli_root, monkeypatch, caplog):
     case, event, rules, kb = inputs
     client = Client()
-    expected = tmp_path / "expected.json"
+    expected = cli_root / "data/expected.json"
     expected.write_text("NOT_JSON_UNTIL_MAPPING_FINISHES")
     monkeypatch.setattr(ev, "load_inputs", lambda: (Collector(case, event), rules, kb, []))
     monkeypatch.setattr(ev, "make_client", lambda *a, **k: client)
@@ -171,17 +179,17 @@ def test_run_and_cli_output_privacy_metadata_and_scoring_order(inputs, tmp_path,
 
     monkeypatch.setattr(ev, "run_eval", run)
     with caplog.at_level(logging.INFO):
-        assert ev.main(["--expect", str(expected), "--out", str(tmp_path)]) == 0
-        assert ev.main(["--expect", str(expected), "--out", str(tmp_path)]) == 0
-        assert ev.main(["--live", "--expect", str(expected), "--out", str(tmp_path)]) == 0
-    fake_dirs = list((tmp_path / "fake").iterdir())
-    assert len(fake_dirs) == 2 and len(list((tmp_path / "live").iterdir())) == 1
+        assert ev.main(["--expect", str(expected), "--out", str(cli_root / "out")]) == 0
+        assert ev.main(["--expect", str(expected), "--out", str(cli_root / "out")]) == 0
+        assert ev.main(["--live", "--expect", str(expected), "--out", str(cli_root / "out")]) == 0
+    fake_dirs = list((cli_root / "out/fake").iterdir())
+    assert len(fake_dirs) == 2 and len(list((cli_root / "out/live").iterdir())) == 1
     summary = json.loads((fake_dirs[0] / "summary.json").read_text())
     assert summary["matched"] == 1 and summary["mode"] == "fake"
     for key in ("model", "prompt_version", "rules_version", "knowledge_version", "generated_at"):
         assert summary[key]
     assert "기능 검증" in (fake_dirs[0] / "summary.md").read_text()
-    files = "".join(p.read_text() for p in tmp_path.glob("*/*/*"))
+    files = "".join(p.read_text() for p in (cli_root / "out").glob("*/*/*"))
     for marker in ("BODY_SENTINEL", "TITLE_SENTINEL", "RAW_SENTINEL"):
         assert marker not in files and marker not in caplog.text
     assert "합성 인용" in files
@@ -279,9 +287,9 @@ def test_synthetic_no_adoption_is_scored_after_client_calls(repository_rules):
 
 
 @pytest.mark.parametrize("failure", ["invalid", "removed", "score", "score_runtime"])
-def test_rows_survive_scoring_failure(inputs, tmp_path, monkeypatch, failure, capsys):
+def test_rows_survive_scoring_failure(inputs, cli_root, monkeypatch, failure, capsys):
     case, event, rules, kb = inputs
-    expected = tmp_path / "expected.json"
+    expected = cli_root / "data/expected.json"
     expected.write_text("invalid")
     client = Client()
     monkeypatch.setattr(ev, "make_client", lambda *a, **k: client)
@@ -297,35 +305,35 @@ def test_rows_survive_scoring_failure(inputs, tmp_path, monkeypatch, failure, ca
         return rows
 
     def bad_score(*args, **kwargs):
-        assert list(tmp_path.glob("live/*/rows.jsonl"))
+        assert list((cli_root / "out").glob("live/*/rows.jsonl"))
         error = RuntimeError if failure == "score_runtime" else ValueError
         raise error("SCORING_PRIVATE_SENTINEL")
 
     monkeypatch.setattr(ev, "run_eval", run)
     if failure.startswith("score"):
         monkeypatch.setattr(ev, "score", bad_score)
-    assert ev.main(["--live", "--expect", str(expected), "--out", str(tmp_path)]) == 1
-    paths = list(tmp_path.glob("live/*/rows.jsonl"))
+    assert ev.main(["--live", "--expect", str(expected), "--out", str(cli_root / "out")]) == 1
+    paths = list((cli_root / "out").glob("live/*/rows.jsonl"))
     assert len(client.calls) == 1 and len(paths) == 1
     row = json.loads(paths[0].read_text())
     assert row["event_ref"] == event.ref and row["status"] == "accepted"
-    assert not list(tmp_path.glob("live/*/summary.json"))
+    assert not list((cli_root / "out").glob("live/*/summary.json"))
     captured = capsys.readouterr()
     assert "scoring_failed" in captured.err
     assert "SCORING_PRIVATE_SENTINEL" not in captured.out + captured.err
 
 
-def test_missing_expect_and_bad_metadata_prevent_calls(inputs, tmp_path, monkeypatch):
+def test_missing_expect_and_bad_metadata_prevent_calls(inputs, cli_root, monkeypatch):
     case, event, rules, kb = inputs
     client = Client()
     monkeypatch.setattr(ev, "make_client", lambda *a, **k: client)
     monkeypatch.setattr(ev, "load_inputs", lambda: (Collector(case, event), rules, kb, []))
-    assert ev.main(["--live", "--expect", str(tmp_path / "missing"), "--out", str(tmp_path)]) == 1
+    assert ev.main(["--live", "--expect", str(cli_root / "data/missing"), "--out", str(cli_root / "out")]) == 1
     assert not client.calls
     for version_function in ("_rules_version", "_knowledge_version"):
         with monkeypatch.context() as patch:
             patch.setattr(ev, version_function, lambda *a: (_ for _ in ()).throw(ValueError("PRIVATE_METADATA")))
-            assert ev.main(["--live", "--out", str(tmp_path)]) == 1
+            assert ev.main(["--live", "--out", str(cli_root / "out")]) == 1
             assert not client.calls
 
 
@@ -355,14 +363,14 @@ def test_budget_limits_actual_calls_including_retries(inputs, limit):
     assert sum(r.attempts for r in (first, second, dm)) > limit
 
 
-def test_cli_max_calls_applies_across_datasets(inputs, tmp_path, monkeypatch):
+def test_cli_max_calls_applies_across_datasets(inputs, cli_root, monkeypatch):
     case, event, rules, kb = inputs
     client = Client()
     monkeypatch.setattr(ev, "make_client", lambda *a, **k: client)
     monkeypatch.setattr(ev, "load_inputs", lambda: (Collector(case, event), rules, kb, []))
-    assert ev.main(["--live", "--synthetic", "--max-calls", "1", "--out", str(tmp_path)]) == 0
-    summary = json.loads(next(tmp_path.glob("live/*/summary.json")).read_text())
-    rows = [json.loads(line) for line in next(tmp_path.glob("live/*/rows.jsonl")).read_text().splitlines()]
+    assert ev.main(["--live", "--synthetic", "--max-calls", "1", "--out", str(cli_root / "out")]) == 0
+    summary = json.loads(next((cli_root / "out").glob("live/*/summary.json")).read_text())
+    rows = [json.loads(line) for line in next((cli_root / "out").glob("live/*/rows.jsonl")).read_text().splitlines()]
     assert len(client.calls) == summary["total_llm_calls"] == 1
     assert summary["dataset_llm_calls"] == {"datapack": 1}
     assert all(r["reason_code"] == "call_budget_exceeded" for r in rows if r["dataset"] == "synthetic")
@@ -412,7 +420,7 @@ def test_measured_calls_do_not_trust_reported_attempts(inputs, monkeypatch):
     assert summary.dataset_llm_calls == {"blocked_dm": 1}
 
 
-def test_default_live_budget_and_negative_option(inputs, tmp_path, monkeypatch):
+def test_default_live_budget_and_negative_option(inputs, cli_root, monkeypatch):
     case, event, rules, kb = inputs
     client = Client()
 
@@ -422,13 +430,13 @@ def test_default_live_budget_and_negative_option(inputs, tmp_path, monkeypatch):
 
     monkeypatch.setattr(ev, "make_client", lambda *a, **k: client)
     monkeypatch.setattr(ev, "load_inputs", lambda: (ManyEvents(case, event), rules, kb, []))
-    assert ev.main(["--live", "--max-calls", "-1", "--out", str(tmp_path)]) == 1
+    assert ev.main(["--live", "--max-calls", "-1", "--out", str(cli_root / "out")]) == 1
     assert not client.calls
-    assert ev.main(["--live", "--out", str(tmp_path)]) == 0
-    rows = [json.loads(line) for line in next(tmp_path.glob("live/*/rows.jsonl")).read_text().splitlines()]
+    assert ev.main(["--live", "--out", str(cli_root / "out")]) == 0
+    rows = [json.loads(line) for line in next((cli_root / "out").glob("live/*/rows.jsonl")).read_text().splitlines()]
     assert len(client.calls) == 20
     assert sum(r["reason_code"] == "call_budget_exceeded" for r in rows) == 5
-    summary = json.loads(next(tmp_path.glob("live/*/summary.json")).read_text())
+    summary = json.loads(next((cli_root / "out").glob("live/*/summary.json")).read_text())
     assert summary["total_llm_calls"] == summary["dataset_llm_calls"]["datapack"] == 20
 
 
@@ -509,3 +517,107 @@ def test_future_item_never_reaches_context_or_fake_lookup(inputs):
                             events=[event], candidate_registry=registry)
     assert row.candidate_ids == ("ON-24",) and row.status == "accepted"
     assert registry.lookup(event.ref, case.name, "ON-31") == frozenset()
+
+
+@pytest.mark.parametrize("option", ["--out", "--expect"])
+@pytest.mark.parametrize("escape", ["absolute", "prefix", "parent", "symlink", "root_symlink", "loop"])
+def test_cli_rejects_paths_outside_root_before_side_effects(
+        cli_root, monkeypatch, capsys, option, escape):
+    boundary = cli_root / ("out" if option == "--out" else "data")
+    outside = cli_root / "PRIVATE_PATH_SENTINEL"
+    outside.mkdir()
+    if escape == "absolute":
+        target = outside / "result"
+    elif escape == "prefix":
+        target = cli_root / (boundary.name + "-other") / "result"
+    elif escape == "parent":
+        target = boundary / ".." / outside.name / "result"
+    elif escape == "symlink":
+        (boundary / "link").symlink_to(outside, target_is_directory=True)
+        target = boundary / "link/result"
+    elif escape == "root_symlink":
+        boundary.rmdir()
+        boundary.symlink_to(outside, target_is_directory=True)
+        target = boundary / "result"
+    else:
+        target = boundary / "loop"
+        target.symlink_to(target)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid path must stop before clients, input reads, or writes")
+
+    monkeypatch.setattr(ev, "make_client", forbidden)
+    monkeypatch.setattr(ev, "load_inputs", forbidden)
+    monkeypatch.setattr(ev, "_run_folder", forbidden)
+    monkeypatch.setattr(Path, "mkdir", forbidden)
+    monkeypatch.setattr(Path, "write_text", forbidden)
+    monkeypatch.setattr(Path, "read_text", forbidden)
+    assert ev.main(["--live", option, str(target)]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == "invalid_path\n" and captured.out == ""
+
+
+def test_cli_rejects_expect_file_symlink(cli_root, monkeypatch, capsys):
+    outside = cli_root / "PRIVATE_EXPECT_SENTINEL.json"
+    outside.write_text("{}")
+    expected = cli_root / "data/expected.json"
+    expected.symlink_to(outside)
+    monkeypatch.setattr(ev, "make_client", lambda *a, **k: pytest.fail("client must not be created"))
+    assert ev.main(["--expect", str(expected)]) == 1
+    assert capsys.readouterr().err == "invalid_path\n"
+    assert not list((cli_root / "out").iterdir())
+
+
+@pytest.mark.parametrize("mode", ["fake", "live"])
+def test_cli_rejects_output_mode_symlink(cli_root, monkeypatch, capsys, mode):
+    outside = cli_root / "PRIVATE_OUTPUT_SENTINEL"
+    outside.mkdir()
+    (cli_root / "out" / mode).symlink_to(outside, target_is_directory=True)
+    monkeypatch.setattr(ev, "make_client", lambda *a, **k: pytest.fail("client must not be created"))
+    args = ["--out", str(cli_root / "out")]
+    assert ev.main(args + (["--live"] if mode == "live" else [])) == 1
+    assert capsys.readouterr().err == "invalid_path\n"
+    assert not list(outside.iterdir())
+
+
+@pytest.mark.parametrize("path_kind", ["default", "absolute", "relative", "parent_inside", "symlink_inside"])
+def test_cli_accepts_and_uses_resolved_paths(inputs, cli_root, monkeypatch, path_kind):
+    case, event, rules, kb = inputs
+    expected = cli_root / "data/expected.json"
+    expected.write_text("{}")
+    output = cli_root / "out/mapper_eval"
+    monkeypatch.chdir(cli_root)
+    if path_kind == "default":
+        args = ["--expect", str(expected)]
+    elif path_kind == "relative":
+        args = ["--out", "out/mapper_eval", "--expect", "data/expected.json"]
+    elif path_kind == "parent_inside":
+        (cli_root / "out/nested").mkdir()
+        (cli_root / "data/nested").mkdir()
+        args = ["--out", "out/nested/../mapper_eval", "--expect", "data/nested/../expected.json"]
+    elif path_kind == "symlink_inside":
+        (cli_root / "output_alias").symlink_to(cli_root / "out", target_is_directory=True)
+        (cli_root / "expected_alias.json").symlink_to(expected)
+        args = ["--out", "output_alias/mapper_eval", "--expect", "expected_alias.json"]
+    else:
+        args = ["--out", str(output), "--expect", str(expected)]
+    client = Client()
+    monkeypatch.setattr(ev, "make_client", lambda *a, **k: client)
+    monkeypatch.setattr(ev, "load_inputs", lambda: (Collector(case, event), rules, kb, []))
+    original_folder = ev._run_folder
+    original_read = Path.read_text
+    reads = []
+
+    def folder(root, *args):
+        assert root == output and root.is_absolute()
+        return original_folder(root, *args)
+
+    def read(path, *args, **kwargs):
+        reads.append(path)
+        return original_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(ev, "_run_folder", folder)
+    monkeypatch.setattr(Path, "read_text", read)
+    assert ev.main(args) == 0
+    assert expected in reads and len(client.calls) == 1
+    assert len(list(output.glob("fake/*/summary.json"))) == 1
