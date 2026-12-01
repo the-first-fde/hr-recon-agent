@@ -211,6 +211,7 @@ def test_cli_leak_exit_and_missing_paths(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(evaluation, 'run_synthetic', lambda _: report.model_copy(update={'leaks': leak}))
     monkeypatch.setattr(evaluation, 'OUT_ROOT', tmp_path / 'out')
     assert evaluation.main(['--mode', 'synthetic']) == 1
+    monkeypatch.setattr(evaluation, 'ROOT', tmp_path)
     monkeypatch.chdir(tmp_path)
     assert evaluation.main(['--mode', 'local']) == 1
     assert 'data/mock/events.jsonl' in capsys.readouterr().out
@@ -345,3 +346,45 @@ def test_r1_context_audit_helpers_have_bounded_size():
                  'context_grounding', 'context_size_stats'):
         node = functions[name]
         assert node.end_lineno - node.lineno + 1 <= 50
+
+
+def test_r77_cli_paths_are_relative_to_repository(tmp_path, monkeypatch):
+    root = Path(evaluation.__file__).resolve().parents[1]
+    report = evaluation.run_synthetic(tmp_path / 'fixture')
+    calls = []
+    writes = []
+    monkeypatch.setattr(evaluation, 'run_local', lambda *args: calls.append(args) or report)
+    monkeypatch.setattr(evaluation, 'write_report', lambda *args: writes.append(args))
+    monkeypatch.chdir(tmp_path)
+
+    assert evaluation.main(['--mode', 'local']) == 0
+    assert evaluation.ROOT == root
+    assert calls == [(root / 'data', evaluation.START, evaluation.END)]
+    assert writes == [(report, root / 'out/eval/retrieval')]
+
+
+@pytest.mark.parametrize('count', [0, 1])
+def test_r77_zero_opportunities_display_na_without_changing_json(
+        tmp_path, monkeypatch, capsys, count):
+    report = evaluation.run_synthetic(tmp_path / 'fixture')
+    denominators = dict.fromkeys(evaluation.LEAK_TYPES, 0)
+    denominators['dm'] = 2
+    leaks = evaluation.LeakCounts(dm=count, denominators=denominators)
+    report = report.model_copy(update={'leaks': leaks})
+    monkeypatch.setattr(evaluation, 'run_synthetic', lambda _: report)
+    out = tmp_path / 'out'
+    monkeypatch.setattr(evaluation, 'OUT_ROOT', out)
+
+    assert evaluation.main(['--mode', 'synthetic']) == int(count > 0)
+    console = capsys.readouterr().out
+    markdown = (out / 'synthetic/report.md').read_text(encoding='utf-8')
+    raw = json.loads((out / 'synthetic/report.json').read_text(encoding='utf-8'))
+    for category in evaluation.LEAK_TYPES:
+        if category == 'dm':
+            assert f'dm={count} (분모=2)' in console
+            assert f'| dm | {count} | 2 |' in markdown
+        else:
+            assert f'{category}=N/A (기회 없음)' in console
+            assert f'| {category} | N/A (기회 없음) | 0 |' in markdown
+        assert raw['leaks'][category] == getattr(leaks, category)
+    assert raw['leaks']['denominators'] == denominators

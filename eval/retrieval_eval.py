@@ -27,7 +27,8 @@ from recon.retriever import Candidate, RetrievalQuery, retrieve
 
 MODES = ('synthetic', 'local')
 KS = (1, 3, 5)
-OUT_ROOT = Path('out/eval/retrieval')
+ROOT = Path(__file__).resolve().parents[1]
+OUT_ROOT = ROOT / 'out/eval/retrieval'
 LEAK_TYPES = ('code_only', 'invalid_version', 'dm', 'future', 'other_case', 'answer_marker')
 KST = timezone(timedelta(hours=9))
 START = date(2026, 8, 10)
@@ -510,13 +511,24 @@ def run_local(data_root: Path, start: date, end: date) -> Report:
     return report_for('local', kb, start, end, query_count, leaks, stats)
 
 
+def leak_display(leaks: LeakCounts, category: str) -> str:
+    return str(getattr(leaks, category)) if leaks.denominators[category] else 'N/A (기회 없음)'
+
+
 def write_report(report: Report, out_dir: Path) -> None:
     directory = out_dir / report.mode
     directory.mkdir(parents=True, exist_ok=True)
     payload = report.model_dump_json(indent=2)
     (directory / 'report.json').write_text(payload + '\n', encoding='utf-8')
+    rows = '\n'.join(
+        f'| {key} | {leak_display(report.leaks, key)} | {report.leaks.denominators[key]} |'
+        for key in LEAK_TYPES)
+    # 누출 수치는 표에서만 표시하고 JSON 원본의 수치·분모는 그대로 유지한다.
+    details = report.model_dump_json(indent=2, exclude={'leaks': set(LEAK_TYPES)})
     (directory / 'report.md').write_text(
-        f'# E4-07 {report.mode}\n\n수치·참조 전용 보고서.\n\n```json\n{payload}\n```\n', encoding='utf-8')
+        f'# E4-07 {report.mode}\n\n수치·참조 전용 보고서.\n\n'
+        f'| 누출 지표 | 건수 | 분모 |\n|---|---|---|\n{rows}\n\n'
+        f'```json\n{details}\n```\n', encoding='utf-8')
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -532,7 +544,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             with TemporaryDirectory(prefix='retrieval-eval-') as tmp:
                 report = run_synthetic(Path(tmp))
         else:
-            report = run_local(Path('data'), args.start or START, args.end or END)
+            report = run_local(ROOT / 'data', args.start or START, args.end or END)
     except FileNotFoundError as error:
         print(str(error))  # 사전 검사에서 확인한 누락 경로만 출력한다.
         return 1
@@ -543,6 +555,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     write_report(report, OUT_ROOT)
     print(f'{report.mode}: queries={report.query_count}, leaks={report.leaks.total}, '
           f'ungrounded={len(report.context.ungrounded_refs)}')
+    for key in LEAK_TYPES:
+        print(f'{key}={leak_display(report.leaks, key)} (분모={report.leaks.denominators[key]})')
     return int(report.leaks.total > 0 or bool(report.context.ungrounded_refs))
 
 
