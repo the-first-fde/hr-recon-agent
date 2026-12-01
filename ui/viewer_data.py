@@ -13,6 +13,7 @@ from datetime import date
 from pathlib import Path
 from typing import Literal
 
+from recon.clock import kst_date
 from recon.output import (OUT_MISMATCHES, OUT_STATUSES, Bundle, CaseStatus, ItemStatus, Phase, ScoreFile,
                           StatusFile)
 
@@ -109,7 +110,7 @@ def load(path: str | Path | None = None, allowed: tuple[Path, ...] = ALLOWED_DIR
         return Source("bundle", path, dict(bundle.days))
     status = StatusFile.model_validate(data)
     kind = "sample" if path.resolve() == SAMPLE_PATH.resolve() else "status"
-    return Source(kind, path, {status.as_of.date(): status})
+    return Source(kind, path, {kst_date(status.as_of): status})
 
 
 def load_score(path: Path = SCORE_PATH, allowed: tuple[Path, ...] = ALLOWED_DIRS) -> ScoreFile | None:
