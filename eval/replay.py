@@ -29,6 +29,7 @@ from recon import pipeline
 from recon.collectors import Collector, MockCollector
 from recon.output import (SCHEMA_VERSION, Bundle, Manifest, ManifestCase, StatusFile, replay_dir, status_path,
                           write_json)
+from recon.report import report_path, write_report
 
 KST = timezone(timedelta(hours=9))
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,6 +59,7 @@ def replay(collector: Collector, rules: dict, start: date, end: date, *, at: str
         as_of = datetime.combine(day, time(hh, mm), tzinfo=KST)
         status = runner(collector, rules, as_of, prev=prev, mapper=mapper)
         write_json(status, status_path(day, run_dir))
+        write_report(status, report_path(day, run_dir))
         results[day] = status
         prev = status
 

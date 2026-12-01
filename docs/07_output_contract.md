@@ -22,6 +22,7 @@ out/                                ← 커밋하지 않음 (public 레포)
 │  ├─ pipeline/                     판정기별 폴더 (runner). 엔진 결과
 │  │  ├─ manifest.json              실행 정보: 날짜 · 케이스 목록 · runner · mapper
 │  │  ├─ 2026-08-10/status.json     그날 18:00 기준 상태
+│  │  ├─ 2026-08-10/report.md       사람용 현황 표 · 다이제스트 · 타임라인 (E3-05). status.json 만 읽어 만든다. 계약 아님
 │  │  ├─ 2026-11-18/freshness.json  그날 최신화 결과 (9절). 신호 · 제안이 있는 날부터
 │  │  ├─ …
 │  │  ├─ 2026-11-23/status.json
