@@ -212,7 +212,7 @@ ADR-006(원본에 쓰지 않음) · ADR-007(RAG 는 후보, 판정은 코드)의
 | `check` | 객체 | 반영 확인 기준 (아래). 다음 실행이 이것으로 원본을 대조한다 |
 | `evidence_refs` | 배열 (1개 이상, 빈 문자열 없음) | 근거 ID: 신호 ref · 지식 위치(`kms:<doc_id>@<version>#<문단>`) · 규칙. CLAUDE.md 5 |
 | `quote` | 문자열 \| null | 근거 지식 **원문** 인용(요약 · 다른 문서의 바꿔 쓴 문장이 아니라), `redact()` 뒤 60자 이하. 판정에 쓰지 않는다 |
-| `judgement` · `reason` | | `확정` 이면 `reason=null`, `확인 필요` 면 이유 필수 |
+| `judgement` · `reason` | | `확정` 이면 `reason=null`, `확인 필요` 면 이유 필수. **반영 확인이 「반영됨」이면 `확정`** 으로 올린다. 다음 실행에서 반영됨에서 빠지면(판 원복 등) 근거 판정으로 되돌린다 |
 | `retro` | 배열 | 소급 대상 (아래) |
 | `reflection` | 객체 | 반영 확인 결과 (아래) |
 
@@ -222,8 +222,8 @@ ADR-006(원본에 쓰지 않음) · ADR-007(RAG 는 후보, 판정은 코드)의
 |---|---|---|---|
 | `item_presence` | `item_id` · `expect_present` | 그 항목이 있다(`true`) · 없다(`false`) | 기존 항목 삭제 |
 | `new_item` | `keywords` (1개 이상) | 제안 때 판(`target.version`)에 없던 항목 가운데 **제목에 핵심어가 모두 든** 항목이 `target.section` 에 생겼다. 그 항목 ID 를 `reflection.new_item_id` 에 쓴다. 여러 개면 확인 필요 | 항목 추가 |
-| `field_values` | `item_id` · `fields` (열 이름 → 기대값) | 칸 값이 정규화 뒤 **같다** | 담당 · 기준일 같은 구조화 값 |
-| `field_contains` | `item_id` · `fields` | 칸 값에 기대 문장이 정규화 뒤 **들어 있다** | 비고 · 안내 문서처럼 문장을 더하는 수정 |
+| `field_values` | `item_id` · `fields` (열 이름 → 기대값) | 칸 값이 정규화 뒤 **같다**. 또는 `modify` 에서 지정 칸이 **모두** 제안 때 판과 달라졌다(제안 때 판의 칸 값이 있을 때만) | 담당 · 기준일 같은 구조화 값 |
+| `field_contains` | `item_id` · `fields` | 칸 값에 기대 문장이 정규화 뒤 **들어 있다**. 또는 `field_values` 와 같은 「지정 칸이 모두 바뀜」 | 비고 · 안내 문서처럼 문장을 더하는 수정 |
 | `template_version` | `version` | 판이 그 판이거나 그 뒤 판이다 — 문자열 비교가 아니라 **KMS 적용일 · 판 순서**로 본다 | 입사자 체크리스트가 어느 판인지 |
 | `text` | `text` | 문서(`target.section` 이 있으면 그 문단)에 정규화 뒤 **들어 있다** | 항목이 없는 문서 (온보딩 페이지 양식 · 규정 페이지) |
 

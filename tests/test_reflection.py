@@ -608,3 +608,28 @@ def test_e814_r2_pending_judgement_does_not_recalculate(kb, monkeypatch, decline
     result = module.reflect(p, kb, [], {}, instant(11) if declined else instant(), decisions)
     assert result.reflection.status == ('반영하지 않음' if declined else '남음')
     assert (result.judgement, result.reason) == (p.judgement, p.reason)
+
+
+@pytest.mark.parametrize('method', ['field_contains', 'field_values'])
+@pytest.mark.parametrize('baseline_value', ['', '   ', ' (v1). '])
+@pytest.mark.parametrize('matches_draft', [False, True])
+def test_e814_r3_empty_baseline_requires_matching_draft(kb, method, baseline_value, matches_draft):
+    old = kb.docs[0].model_copy(update={
+        'body': OLD.replace('| HR | original |', f'| HR | {baseline_value} |')})
+    knowledge = KnowledgeBase((old,) + kb.docs[1:])
+    expected = 'safer setup' if matches_draft else 'different draft'
+    p = e814_pending(proposal(method, fields={'비고': expected}))
+
+    result = module.reflect(p, knowledge, [], {}, instant(11), {})
+
+    assert result.reflection.observed_version == 'v2'
+    assert result.reflection.observed == '비고: safer setup (v2).'
+    if matches_draft:
+        assert result.reflection.status == '반영됨'
+        assert result.judgement == '확정' and result.reason is None
+        assert result.reflection.reason is None
+    else:
+        assert result.reflection.status == ('확인 필요' if method == 'field_contains' else '남음')
+        assert (result.judgement, result.reason) == (p.judgement, p.reason)
+        if method == 'field_contains':
+            assert result.reflection.reason

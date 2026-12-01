@@ -145,7 +145,8 @@ def _field_check(proposal, kb, day, template):
         old_cells = row_cells(old, check.item_id) if old is not None else None
         if (old is not None and template.effective_from > old.effective_from
                 and old_cells is not None and not (set(check.fields) - old_cells.keys())
-                and all(normalize_text(old_cells[key]) != normalize_text(cells[key])
+                and all(normalize_text(old_cells[key])
+                        and normalize_text(old_cells[key]) != normalize_text(cells[key])
                         for key in check.fields)):
             return _result(day, template, status='반영됨', observed=observed)
     if check.method == 'field_values':
