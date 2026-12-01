@@ -68,6 +68,23 @@ def test_add_numbering_and_unassigned_retro_only(kb):
     assert all(len(p.retro) == 2 and all(r.item_id is None for r in p.retro) for p in result.proposals)
 
 
+@pytest.mark.parametrize("reverse_response", [False, True])
+def test_r67_add_ids_survive_wording_and_keyword_order_changes(kb, reverse_response):
+    def run(entries):
+        adds = [draft(op="add", item_id=None, section="Synthetic section", proposed=text,
+                      check=check(method="new_item", item_id=None, fields={}, keywords=words))
+                for text, words in entries]
+        result = build(kb, FakeClient(json.dumps({"drafts": adds})))
+        assert len(result.proposals) == 2
+        return {tuple(sorted(p.check.keywords)): p.proposal_id for p in result.proposals}
+
+    first = run([("A training setup", ["training", "setup"]), ("Z safer", ["safer"])])
+    entries = [("Z setup training", ["setup", "training"]), ("A safer", ["safer"])]
+    second = run(entries[::-1] if reverse_response else entries)
+    assert first == second
+    assert len(set(first.values())) == 2
+
+
 @pytest.mark.parametrize("response", [None, "broken", '{"drafts": []}', RuntimeError("failure")])
 def test_failed_signal_is_not_retried_next_day(kb, response, caplog):
     client = None if response is None else FakeClient(response)
