@@ -145,6 +145,8 @@ out/                                ← 커밋하지 않음 (public 레포)
 {"manifest": { …위와 같음… }, "days": {"2026-08-10": { …status.json… }, "…": {}}}
 
 // run.json (E5-04, #79 리뷰) — 실행 조건. limits 가 비어 있지 않으면 기능 검증용 (05 4절)
+// limits: partial_range · fake_mapper · call_budget_exceeded · draft_disabled
+//         · draft_cache_miss(저장된 초안이 없어 건너뛴 지식 개정이 있음, E5-07) · freshness_failed · custom_component
 {"schema_version": "1.0", "generated_at": "2026-12-01T17:40:00+09:00",
  "runner": "pipeline", "from": "2026-08-10", "to": "2026-11-23", "at": "18:00", "full_range": true,
  "mapper_mode": "cached", "drafter_mode": "cached",
