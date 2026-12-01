@@ -358,6 +358,14 @@ def _run_folder(root: Path, mode: Mode, generated_at: datetime) -> Path:
             index += 1
 
 
+def _resolve_path(path: Path) -> Path:
+    resolved = path.resolve()
+    # Python 3.13에서는 순환 링크가 예외 없이 남을 수 있다.
+    if resolved.is_symlink():
+        raise ValueError("unresolved_symlink")
+    return resolved
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true")
@@ -374,12 +382,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         root = ROOT.resolve()
         # 허용 경계 자체의 링크를 따라가 범위가 넓어지지 않게 한다.
         out_root, data_root = root / "out", root / "data"
-        args.out = args.out.resolve()
+        args.out = _resolve_path(args.out)
         args.out.relative_to(out_root)
         # 기존 모드 폴더가 외부를 가리키는 링크인 경우도 쓰기 전에 차단한다.
-        (args.out / mode).resolve().relative_to(out_root)
+        _resolve_path(args.out / mode).relative_to(out_root)
         if args.expect is not None:
-            args.expect = args.expect.resolve()
+            args.expect = _resolve_path(args.expect)
             args.expect.relative_to(data_root)
     except (OSError, RuntimeError, ValueError):
         print("invalid_path", file=sys.stderr)

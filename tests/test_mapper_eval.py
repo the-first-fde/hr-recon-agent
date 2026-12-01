@@ -556,6 +556,51 @@ def test_cli_rejects_paths_outside_root_before_side_effects(
     assert captured.err == "invalid_path\n" and captured.out == ""
 
 
+@pytest.mark.parametrize("location", ["out", "expect", "fake", "live"])
+def test_cli_rejects_unresolved_loop_on_python313(cli_root, monkeypatch, capsys, location):
+    if location == "expect":
+        loop = cli_root / "data/loop"
+        args = ["--expect", str(loop)]
+    elif location == "out":
+        loop = cli_root / "out/loop"
+        args = ["--out", str(loop)]
+    else:
+        loop = cli_root / "out" / location
+        args = ["--out", str(cli_root / "out")]
+        if location == "live":
+            args.append("--live")
+    loop.symlink_to(loop)
+    original_resolve = Path.resolve
+    original_is_symlink = Path.is_symlink
+    checked = []
+
+    def resolve(path, *args, **kwargs):
+        # Python 3.13 non-strict resolve returns the unresolved loop instead of raising.
+        if path == loop or loop in path.parents:
+            return path
+        return original_resolve(path, *args, **kwargs)
+
+    def is_symlink(path):
+        checked.append(path)
+        return original_is_symlink(path)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("loop must stop before clients, input reads, or writes")
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr(Path, "is_symlink", is_symlink)
+    monkeypatch.setattr(ev, "make_client", forbidden)
+    monkeypatch.setattr(ev, "load_inputs", forbidden)
+    monkeypatch.setattr(ev, "_run_folder", forbidden)
+    monkeypatch.setattr(Path, "mkdir", forbidden)
+    monkeypatch.setattr(Path, "write_text", forbidden)
+    monkeypatch.setattr(Path, "read_text", forbidden)
+    assert ev.main(args) == 1
+    captured = capsys.readouterr()
+    assert captured.err == "invalid_path\n" and captured.out == ""
+    assert loop in checked
+
+
 def test_cli_rejects_expect_file_symlink(cli_root, monkeypatch, capsys):
     outside = cli_root / "PRIVATE_EXPECT_SENTINEL.json"
     outside.write_text("{}")
