@@ -413,7 +413,7 @@ def build_all(raw: Path) -> dict[str, str]:
     with TemporaryDirectory(prefix='build-knowledge-') as directory:
         root = Path(directory)
         for name, content in docs.items():
-            (root / name).write_text(content, encoding='utf-8')
+            (root / name).write_text(content, encoding='utf-8', newline='\n')
         try:
             load_knowledge(root)
         except KnowledgeError:
@@ -454,7 +454,7 @@ def write_all(out: Path, docs: dict[str, str]) -> None:
     try:
         for name, content in docs.items():
             staged[name] = reserve()
-            staged[name].write_text(content, encoding='utf-8')
+            staged[name].write_text(content, encoding='utf-8', newline='\n')
             target = out / name
             if target.exists():
                 backups[name] = reserve()

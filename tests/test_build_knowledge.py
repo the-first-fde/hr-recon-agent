@@ -69,12 +69,12 @@ def raw(tmp_path):
             if number == 1:
                 row['완료 기준'] = 'SYNTHETIC_LATEST'
             writer.writerow(row)
-    (template.parent / '04_온보딩_체크리스트_변경기록.md').write_text(CHANGELOG)
+    (template.parent / '04_온보딩_체크리스트_변경기록.md').write_text(CHANGELOG, encoding='utf-8')
     (template.parent / '02_온보딩_체크리스트_양식.md').write_text(
-        '# 합성 설명\nSYNTHETIC_TEMPLATE_DESCRIPTION_EXCLUDED\n')
+        '# 합성 설명\nSYNTHETIC_TEMPLATE_DESCRIPTION_EXCLUDED\n', encoding='utf-8')
     guide = root / '00_공통' / '05_AI_사용_보안_가이드.md'
     guide.parent.mkdir()
-    guide.write_text(GUIDE)
+    guide.write_text(GUIDE, encoding='utf-8')
     # 선택 대상이 아닌 파일은 읽으면 디코딩부터 실패한다.
     for path in [template.parent / '03_예시.md', root / 'labels.jsonl',
                  root / 'ground_truth' / 'answer.md']:
@@ -159,14 +159,14 @@ def test_invalid_inputs_write_nothing_and_do_not_echo_content(raw, tmp_path, cap
     if mutation == 'missing_file':
         template.unlink()
     elif mutation == 'missing_columns':
-        template.write_text('항목ID,SYNTHETIC_SECRET\nON-01,secret\n')
+        template.write_text('항목ID,SYNTHETIC_SECRET\nON-01,secret\n', encoding='utf-8')
     elif mutation == 'duplicate_item':
-        template.write_text(template.read_text(encoding='utf-8-sig').replace('ON-56', 'ON-55'))
+        template.write_text(template.read_text(encoding='utf-8-sig').replace('ON-56', 'ON-55'), encoding='utf-8')
     elif mutation == 'missing_guide_section':
-        guide.write_text(GUIDE.replace('## 1부.', '## 9부.'))
+        guide.write_text(GUIDE.replace('## 1부.', '## 9부.'), encoding='utf-8')
     elif mutation in ('policy_item_leak', 'empty_policy'):
         guide.write_text(GUIDE.replace('SYNTHETIC_POLICY', 'ON-01 SYNTHETIC_SECRET')
-                         if mutation == 'policy_item_leak' else '## 1부.\n## 2부.\n')
+                         if mutation == 'policy_item_leak' else '## 1부.\n## 2부.\n', encoding='utf-8')
     else:
         replacements = {
             'missing_section': ('## 2. 변경 목록', '## 9. SYNTHETIC_SECRET'),
@@ -183,11 +183,11 @@ def test_invalid_inputs_write_nothing_and_do_not_echo_content(raw, tmp_path, cap
             'missing_procedure_table': ('| 구분 | 절차 |\n|---|---|\n| 가짜 유형 | 합성 절차 내용 |', ''),
         }
         before, after = replacements[mutation]
-        changelog.write_text(CHANGELOG.replace(before, after))
+        changelog.write_text(CHANGELOG.replace(before, after), encoding='utf-8')
     out = tmp_path / 'knowledge'
     out.mkdir()
     existing = out / 'unrelated.txt'
-    existing.write_text('keep')
+    existing.write_text('keep', encoding='utf-8')
     assert run(raw, out) == 1
     assert list(out.iterdir()) == [existing]
     error = capsys.readouterr().err
@@ -199,7 +199,7 @@ def test_invalid_inputs_write_nothing_and_do_not_echo_content(raw, tmp_path, cap
 def test_plain_procedure_marker_stops_after_table(raw, tmp_path):
     changelog, = raw.glob('02_*/04_*.md')
     changelog.write_text(CHANGELOG.replace('### 무엇이 바뀌었나', '**무엇이 바뀌었나**')
-                         .replace('### 이후 설명', '합성 뒷부분 설명'))
+                         .replace('### 이후 설명', '합성 뒷부분 설명'), encoding='utf-8')
     out = tmp_path / 'knowledge'
     assert run(raw, out) == 0
     doc, = load_knowledge(out).get('ga-procedure')
@@ -226,12 +226,12 @@ def test_deterministic_and_preserves_unrelated_files(raw, tmp_path):
     out = tmp_path / 'knowledge'
     out.mkdir()
     other = out / 'handwritten.md'
-    other.write_text('untouched')
+    other.write_text('untouched', encoding='utf-8')
     assert run(raw, out) == 0
     first = {p.name: p.read_bytes() for p in out.iterdir()}
     assert run(raw, out) == 0
     assert {p.name: p.read_bytes() for p in out.iterdir()} == first
-    assert other.read_text() == 'untouched'
+    assert other.read_text(encoding='utf-8') == 'untouched'
     assert set(first) == {'handwritten.md', 'onboarding-checklist_v3.md',
                           'onboarding-checklist_v3.1.md', 'onboarding-checklist_v3.2.md',
                           'ai-security-guide_2026-11-18.md', 'ga-procedure_2026-08-27.md'}
@@ -266,7 +266,7 @@ SUMMARY_WITH_HISTORY = '''## 1. 판별 요약
 
 def test_revision1_summary_skips_out_of_scope_year_only_rows(raw):
     changelog, = raw.glob('02_*/04_*.md')
-    changelog.write_text(SUMMARY_WITH_HISTORY + '## 2. 합성 다음 절\n')
+    changelog.write_text(SUMMARY_WITH_HISTORY + '## 2. 합성 다음 절\n', encoding='utf-8')
     assert build.read_version_dates(changelog) == {
         'v3': date(2026, 7, 1), 'v3.1': date(2026, 9, 3), 'v3.2': date(2026, 11, 19)}
 
@@ -277,7 +277,7 @@ def test_revision1_summary_still_requires_every_supported_version(raw, tmp_path,
     summary = '\n'.join(line for line in SUMMARY_WITH_HISTORY.splitlines()
                         if not any(line.startswith(f'| {version} |') for version in
                                    (build.VERSIONS if missing == 'all' else (missing,))))
-    changelog.write_text(summary + '\n## 2.' + CHANGELOG.split('## 2.', 1)[1])
+    changelog.write_text(summary + '\n## 2.' + CHANGELOG.split('## 2.', 1)[1], encoding='utf-8')
     out = tmp_path / 'knowledge'
     assert run(raw, out) == 1
     assert not out.exists()
@@ -294,7 +294,7 @@ def test_revision1_evidence_skips_undated_rows_and_accepts_both_date_forms(raw, 
                         '| 합성 누락 (합성 문서) | ON-01')
     text = text.replace('| 합성 보안 공지 (2026-11-18) | ON-05',
                         '| 합성 누락 (합성 문서) | ON-05')
-    changelog.write_text(text)
+    changelog.write_text(text, encoding='utf-8')
     assert build.evidence_date(build.read_changes(changelog), version, changelog) == expected
 
 
@@ -304,7 +304,7 @@ def test_revision1_evidence_skips_undated_rows_and_accepts_both_date_forms(raw, 
 ])
 def test_revision1_conflicting_evidence_dates_write_nothing(raw, tmp_path, capsys, version, before, after):
     changelog, = raw.glob('02_*/04_*.md')
-    changelog.write_text(CHANGELOG.replace(before, after))
+    changelog.write_text(CHANGELOG.replace(before, after), encoding='utf-8')
     out = tmp_path / 'knowledge'
     assert run(raw, out) == 1
     assert not out.exists()
@@ -317,7 +317,7 @@ def test_revision1_bold_procedure_paragraph_preserves_inline_body_only(raw, tmp_
     text = text.replace('### 무엇이 바뀌었나\nSYNTHETIC_PROCEDURE',
                         '**무엇이 바뀌었나.** SYNTHETIC_INLINE_PROCEDURE\n\nSYNTHETIC_PROCEDURE')
     text = text.replace('### 이후 설명', '**인사 담당자가 알게 된 경로.** SYNTHETIC_NEXT_PARAGRAPH')
-    changelog.write_text(text)
+    changelog.write_text(text, encoding='utf-8')
     out = tmp_path / 'knowledge'
     assert run(raw, out) == 0
     doc, = load_knowledge(out).get('ga-procedure')
@@ -331,7 +331,7 @@ def test_revision1_bold_procedure_paragraph_preserves_inline_body_only(raw, tmp_
 def test_revision1_dated_guide_heading_preserves_both_parts(raw, tmp_path):
     guide, = raw.glob('00_*/05_*.md')
     guide.write_text(GUIDE.replace('## 1부. 전사 보안 수칙',
-                                  '## 1부. 전사 보안 수칙 (2026-11-18 공지 요지)'))
+                                  '## 1부. 전사 보안 수칙 (2026-11-18 공지 요지)'), encoding='utf-8')
     out = tmp_path / 'knowledge'
     assert run(raw, out) == 0
     doc, = load_knowledge(out).get('ai-security-guide')
@@ -350,10 +350,10 @@ def test_revision1_combined_described_formats_build_five_documents(raw, tmp_path
     text = text.replace('## 3. 합성 절차', '## 3. 사례 1: 합성 사례')
     text = text.replace('### 무엇이 바뀌었나', '**무엇이 바뀌었나.** SYNTHETIC_INLINE')
     text = text.replace('### 이후 설명', '**인사 담당자가 알게 된 경로.** SYNTHETIC_EXCLUDED')
-    changelog.write_text(text)
+    changelog.write_text(text, encoding='utf-8')
     guide, = raw.glob('00_*/05_*.md')
     guide.write_text(GUIDE.replace('## 1부. 전사 보안 수칙',
-                                  '## 1부. 전사 보안 수칙 (2026-11-18 공지 요지)'))
+                                  '## 1부. 전사 보안 수칙 (2026-11-18 공지 요지)'), encoding='utf-8')
     out = tmp_path / 'knowledge'
     assert run(raw, out) == 0
     base = load_knowledge(out)
@@ -368,7 +368,7 @@ def test_revision1_combined_described_formats_build_five_documents(raw, tmp_path
 @pytest.mark.parametrize('column', ['변경', '추가/수정', '구분', '유형'])
 def test_revision2_change_column_and_existing_aliases(raw, tmp_path, column):
     changelog, = raw.glob('02_*/04_*.md')
-    changelog.write_text(CHANGELOG.replace('| 변경 |', f'| {column} |'))
+    changelog.write_text(CHANGELOG.replace('| 변경 |', f'| {column} |'), encoding='utf-8')
     changes = build.read_changes(changelog)
     assert [(change.item_id, change.operation) for change in changes] == [
         ('ON-03', '추가'), ('ON-01', '수정'), ('ON-01', '수정'),
@@ -499,7 +499,7 @@ def test_review1_all_five_files_are_staged_before_replacement(raw, tmp_path, mon
     monkeypatch.setattr(os, 'replace', replace)
     assert run(raw, out) == 0
     assert set(replaced) == set(docs)
-    assert {path.name: path.read_text() for path in out.iterdir()} == docs
+    assert {path.name: path.read_text(encoding='utf-8') for path in out.iterdir()} == docs
 
 
 def test_review1_failed_write_removes_new_output_directory(raw, tmp_path, monkeypatch):
@@ -700,7 +700,7 @@ def test_r64_mixed_precision_and_approximation_per_version(raw):
 | 2026-11-19 | v3.2 | SYNTHETIC | ON-46 | 수정 | SYNTHETIC_OLD_46 | SYNTHETIC_NEW_46 |
 | 2026-11-19 | v3.2 | SYNTHETIC | ON-47 | 수정 | 비고 없음 | 비고: v3.2 SYNTHETIC_NOTE |
 '''
-    changelog.write_text(CHANGELOG.replace('## 3. 합성 절차', extra + '## 3. 합성 절차'))
+    changelog.write_text(CHANGELOG.replace('## 3. 합성 절차', extra + '## 3. 합성 절차'), encoding='utf-8')
     docs = build.build_all(raw)
     versions = r64_history(build.read_template_rows(template), build.read_changes(changelog))
     for version, expected in zip(versions, ('ON-01, ON-31, ON-46', 'ON-01, ON-46', '없음')):
@@ -728,7 +728,7 @@ def test_r64_3_guide_preserves_heading_through_end(raw, part_one_heading):
     guide, = raw.glob('00_*/05_*.md')
     original = GUIDE.replace('## 1부. 전사 보안 수칙', part_one_heading)
     original += '\n# 합성 마지막 절\nSYNTHETIC_END\n'
-    guide.write_text(original)
+    guide.write_text(original, encoding='utf-8')
     docs = build.build_all(raw)
     policy = docs['ai-security-guide_2026-11-18.md']
     body = policy.split('---\n', 2)[2]
@@ -742,7 +742,7 @@ def test_r64_3_guide_preserves_heading_through_end(raw, part_one_heading):
 @pytest.mark.parametrize('leak', ['ON-01', 'ON-56'])
 def test_r64_3_part_two_item_leak_writes_nothing(raw, tmp_path, capsys, leak):
     guide, = raw.glob('00_*/05_*.md')
-    guide.write_text(GUIDE + f'\n{leak} SYNTHETIC_SECRET\n')
+    guide.write_text(GUIDE + f'\n{leak} SYNTHETIC_SECRET\n', encoding='utf-8')
     out = tmp_path / 'knowledge'
     assert run(raw, out) == 1
     assert not out.exists()
@@ -750,3 +750,29 @@ def test_r64_3_part_two_item_leak_writes_nothing(raw, tmp_path, capsys, leak):
     assert '1부~2부: item_ids' in error
     assert leak not in error
     assert 'SYNTHETIC_SECRET' not in error
+
+
+@pytest.mark.parametrize('check', ['arguments', 'bytes'])
+def test_w64_utf8_lf_writes_in_validation_and_staging(raw, tmp_path, monkeypatch, check):
+    out = tmp_path / 'knowledge'
+    original_write = Path.write_text
+    calls = []
+
+    def write(path, content, *args, **kwargs):
+        calls.append((path, kwargs.copy()))
+        if check == 'arguments':
+            assert kwargs.get('encoding') == 'utf-8'
+            assert kwargs.get('newline') == '\n'
+        # Windows 기본 텍스트 개행을 모사하여 다른 OS에서도 결함을 재현한다.
+        if kwargs.get('newline') is None:
+            content = content.replace('\n', '\r\n')
+        return original_write(path, content, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'write_text', write)
+    assert run(raw, out) == 0
+    assert len(calls) == 10
+    assert sum(path.parent == out for path, _ in calls) == 5
+    for path in out.iterdir():
+        content = path.read_bytes()
+        assert b'\r' not in content
+        assert '\n' in content.decode('utf-8')
