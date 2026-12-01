@@ -120,9 +120,9 @@ def cli_inputs(tmp_path, monkeypatch):
     from recon.knowledge import KnowledgeBase, KnowledgeDoc
     mock = tmp_path / "data/mock"
     mock.mkdir(parents=True)
-    (mock / "cases.json").write_text(json.dumps([json.loads(FakeCollector.case.model_dump_json())]))
+    (mock / "cases.json").write_text(json.dumps([json.loads(FakeCollector.case.model_dump_json())]), encoding="utf-8", newline="\n")
     for filename in ("events.jsonl", "distractors.jsonl", "checklist.jsonl"):
-        (mock / filename).write_text("")
+        (mock / filename).write_text("", encoding="utf-8", newline="\n")
     kb_dir = tmp_path / "data/knowledge"
     kb_dir.mkdir()
     kb = KnowledgeBase((KnowledgeDoc(
@@ -130,13 +130,13 @@ def cli_inputs(tmp_path, monkeypatch):
         version="v3", effective_from="2026-07-01", item_ids=("ON-01",),
         access_scope="code_only", body="합성 양식", path=kb_dir / "template.md"),))
     meta = kb.docs[0].model_dump(mode="json", exclude={"body", "path"})
-    (kb_dir / "template.md").write_text("---\n" + yaml.safe_dump(meta) + "---\n합성 양식")
+    (kb_dir / "template.md").write_text("---\n" + yaml.safe_dump(meta) + "---\n합성 양식", encoding="utf-8", newline="\n")
     rules = dict(version=1, template="v3", roles={}, items=[dict(
         id="ON-01", title="합성 항목", phase="첫 주", owner="인사", tier="auto",
         condition=None, due="D+3", evidence=[dict(role="blocker", channel="chat",
                                                    kind="space_post", llm_signal="blocker")])])
     rule_path = tmp_path / "rules.yaml"
-    rule_path.write_text(yaml.safe_dump(rules))
+    rule_path.write_text(yaml.safe_dump(rules), encoding="utf-8", newline="\n")
     monkeypatch.setattr(mod, "ROOT", tmp_path)
     monkeypatch.setattr(mod, "RULES_PATH", rule_path)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
@@ -152,14 +152,14 @@ def test_cli_modes_knowledge_and_safe_output(cli_inputs, mode, capsys, caplog):
     marker = "BODY_SENTINEL_" * 10
     event = dict(ts="2026-09-01T12:00:00+09:00", channel="chat", kind="space_post",
                  actor=FakeCollector.case.name, text="합성 인용 " + marker, ref="synthetic:space")
-    (root / "data/mock/events.jsonl").write_text(json.dumps(event, ensure_ascii=False))
+    (root / "data/mock/events.jsonl").write_text(json.dumps(event, ensure_ascii=False), encoding="utf-8", newline="\n")
     assert mod.main(["--from", "2026-09-01", "--to", "2026-09-02", "--mapper", mode]) == 0
     output = capsys.readouterr()
-    manifest = json.loads((root / "out/replay/pipeline/manifest.json").read_text())
+    manifest = json.loads((root / "out/replay/pipeline/manifest.json").read_text(encoding="utf-8"))
     assert manifest["mapper"] == (None if mode == "none" else "fake-deterministic · map_message.v2 · fake")
-    text = "".join(p.read_text() for p in (root / "out").rglob("*.json"))
+    text = "".join(p.read_text(encoding="utf-8") for p in (root / "out").rglob("*.json"))
     assert marker not in text + output.out + output.err + caplog.text
-    day = json.loads((root / "out/replay/pipeline/2026-09-01/status.json").read_text())
+    day = json.loads((root / "out/replay/pipeline/2026-09-01/status.json").read_text(encoding="utf-8"))
     item = day["cases"][0]["items"][0]
     assert bool(item["evidence"]) == (mode == "fake")
     if mode == "fake":
@@ -177,7 +177,7 @@ def test_cli_knowledge_failure_stops_without_output(cli_inputs, failure, capsys)
         if failure == "missing":
             doc.parent.rmdir()
     else:
-        doc.write_text("SENSITIVE_SENTINEL")
+        doc.write_text("SENSITIVE_SENTINEL", encoding="utf-8", newline="\n")
     assert mod.main(["--from", "2026-09-01", "--to", "2026-09-01"]) != 0
     assert not (root / "out").exists()
     assert "SENSITIVE_SENTINEL" not in capsys.readouterr().err
@@ -209,12 +209,12 @@ def test_live_budget_including_retry_uses_fake_client(cli_inputs, monkeypatch, c
     events = [dict(ts=f"2026-09-01T{hour}:00:00+09:00", channel="chat", kind="space_post",
                    actor=FakeCollector.case.name, text="합성 인용", ref=f"synthetic:{hour}")
               for hour in (10, 11)]
-    (root / "data/mock/events.jsonl").write_text("\n".join(json.dumps(e) for e in events))
+    (root / "data/mock/events.jsonl").write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8", newline="\n")
     assert mod.main(["--from", "2026-09-01", "--to", "2026-09-02",
                      "--mapper", "anthropic", "--max-calls", "1"]) == 0
     assert client.calls == 1
     assert "blocked_events=2" in capsys.readouterr().out
-    assert "INVALID_RAW_SENTINEL" not in (root / "out/replay/pipeline/bundle.json").read_text()
+    assert "INVALID_RAW_SENTINEL" not in (root / "out/replay/pipeline/bundle.json").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("limit,expected_calls,blocked", [(None, 20, 5), ("0", 0, 25)])
@@ -235,14 +235,14 @@ def test_replay_default_and_zero_budget(cli_inputs, monkeypatch, capsys, limit, 
     events = [dict(ts=f"2026-09-01T12:{minute:02d}:00+09:00", channel="chat", kind="space_post",
                    actor=FakeCollector.case.name, text="합성 인용", ref=f"synthetic:{minute}")
               for minute in range(25)]
-    (root / "data/mock/events.jsonl").write_text("\n".join(json.dumps(e) for e in events))
+    (root / "data/mock/events.jsonl").write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8", newline="\n")
     args = ["--from", "2026-09-01", "--to", "2026-09-02", "--mapper", "anthropic"]
     if limit is not None:
         args += ["--max-calls", limit]
     assert mod.main(args) == 0
     assert client.calls == expected_calls
     assert f"blocked_events={blocked}" in capsys.readouterr().out
-    manifest = json.loads((root / "out/replay/pipeline/manifest.json").read_text())
+    manifest = json.loads((root / "out/replay/pipeline/manifest.json").read_text(encoding="utf-8"))
     assert manifest["mapper"] == "synthetic-budget · map_message.v2 · anthropic"
 
 
@@ -347,7 +347,7 @@ def _space_events(root, n=2):
     import json
     events = [dict(ts=f"2026-09-01T12:{m:02d}:00+09:00", channel="chat", kind="space_post",
                    actor=FakeCollector.case.name, text="합성 인용", ref=f"synthetic:{m}") for m in range(n)]
-    (root / "data/mock/events.jsonl").write_text("\n".join(json.dumps(e) for e in events))
+    (root / "data/mock/events.jsonl").write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8", newline="\n")
 
 
 def _scripted_client(monkeypatch, responses, model="synthetic-anthropic"):
@@ -388,10 +388,10 @@ def test_anthropic_fills_cache_and_cached_replays_without_calls(cli_inputs, monk
     out = capsys.readouterr().out
     assert client.calls == 0 and "calls=0" in out and "cache_hits=2" in out
     for day in ("2026-09-01", "2026-09-02"):
-        a, c = (json.loads((root / f"out/{x}/{day}/status.json").read_text()) for x in ("a", "c"))
+        a, c = (json.loads((root / f"out/{x}/{day}/status.json").read_text(encoding="utf-8")) for x in ("a", "c"))
         assert a["cases"] == c["cases"]   # 같은 응답이면 같은 판정
     # 이슈 #31: 같은 모델 · 프롬프트라도 실호출과 저장 응답을 manifest 로 구분한다
-    modes = {x: json.loads((root / f"out/{x}/manifest.json").read_text())["mapper"] for x in ("a", "c")}
+    modes = {x: json.loads((root / f"out/{x}/manifest.json").read_text(encoding="utf-8"))["mapper"] for x in ("a", "c")}
     assert modes == {"a": "synthetic-anthropic · map_message.v2 · anthropic",
                      "c": "synthetic-anthropic · map_message.v2 · cached"}
 
@@ -420,9 +420,9 @@ def test_cache_replays_retries_in_order(cli_inputs, monkeypatch, capsys):
     client.calls = 0
     assert mod.main([*args, "--mapper", "cached", "--out", str(root / "out/c")]) == 0
     assert client.calls == 0
-    day = json.loads((root / "out/c/2026-09-01/status.json").read_text())
+    day = json.loads((root / "out/c/2026-09-01/status.json").read_text(encoding="utf-8"))
     assert day["cases"][0]["items"][0]["mismatch"] == ["막힘 신호"]
-    assert "INVALID_RAW_SENTINEL" not in "".join(p.read_text() for p in (root / "out").rglob("*.json"))
+    assert "INVALID_RAW_SENTINEL" not in "".join(p.read_text(encoding="utf-8") for p in (root / "out").rglob("*.json"))
 
 
 def test_budget_counts_only_real_calls_not_cache_hits(cli_inputs, monkeypatch, capsys):
@@ -442,3 +442,22 @@ def test_cache_dir_must_be_local_mock(tmp_path):
     from eval.replay import CachedMapClient
     with pytest.raises(ValueError, match="data/mock/llm_cache"):
         CachedMapClient(None, tmp_path / "out", "m")
+
+
+@pytest.mark.parametrize("runner_name", ["baseline", "pipeline"])
+def test_replay_writes_daily_reports_with_missing_templates(tmp_path, monkeypatch, runner_name):
+    from recon import report
+    from recon import pipeline
+
+    def missing():
+        raise FileNotFoundError("synthetic missing template")
+
+    monkeypatch.setattr(report, "load_templates", missing)
+    runner = baseline.run if runner_name == "baseline" else pipeline.run
+    replay(FakeCollector(), RULES, date(2026, 9, 12), date(2026, 9, 13), runner=runner,
+           runner_name=runner_name, run_dir=tmp_path)
+    for day in (date(2026, 9, 12), date(2026, 9, 13)):
+        assert status_path(day, tmp_path).exists()
+        text = (tmp_path / day.isoformat() / "report.md").read_text(encoding="utf-8")
+        assert "템플릿을 읽지 못함" in text
+        assert f"runner: {runner_name}" in text

@@ -37,6 +37,7 @@ from recon.knowledge import KnowledgeBase, load_knowledge
 from recon.mapper import LlmClient, Mapper, MappingOutcome, PROMPT_VERSION
 from recon.output import (SCHEMA_VERSION, Bundle, Manifest, ManifestCase, StatusFile, replay_dir, status_path,
                           write_json)
+from recon.report import report_path, write_report
 
 KST = timezone(timedelta(hours=9))
 ROOT = Path(__file__).resolve().parents[1]
@@ -113,7 +114,7 @@ class CachedMapClient:
         response = self.inner.complete(system, user)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(meta | {"responses": [*responses[:n], response]}, ensure_ascii=False),
-                        encoding="utf-8")
+                        encoding="utf-8", newline="\n")
         self.writes += 1
         return response
 
@@ -205,6 +206,7 @@ def replay(collector: Collector, rules: dict, start: date, end: date, *, at: str
             options["memo"] = memo
         status = runner(collector, rules, as_of, prev=prev, mapper=mapper, **options)
         write_json(status, status_path(day, run_dir))
+        write_report(status, report_path(day, run_dir))
         results[day] = status
         prev = status
 
