@@ -371,11 +371,20 @@ def procedure_body(changelog: Path) -> str:
     return '\n'.join(selected).strip()
 
 
+def guide_body(guide: Path) -> str:
+    """1부 본문 검증을 유지하고 1부 제목부터 문서 끝까지 보존한다."""
+    extract_section(guide, '1부', '2부')
+    lines = read_text(guide).splitlines()
+    start = next(i for i, line in enumerate(lines)
+                 if (h := heading(line)) and h[1].startswith('1부'))
+    return '\n'.join(lines[start:]).strip()
+
+
 def reference_docs(raw, guide, changelog, changes) -> dict[str, str]:
     docs = {}
     procedure = procedure_body(changelog)
     for identifier, kind, path, section, body in (
-        ('ai-security-guide', 'policy', guide, '1부', extract_section(guide, '1부', '2부')),
+        ('ai-security-guide', 'policy', guide, '1부~2부', guide_body(guide)),
         ('ga-procedure', 'procedure', changelog, '3/무엇이 바뀌었나', procedure),
     ):
         if re.search(r'ON-\d+', body):

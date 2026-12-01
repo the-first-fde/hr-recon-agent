@@ -44,7 +44,7 @@ SYNTHETIC_POLICY
 ### 합성 세부 절
 합성 가이드 세부 내용
 ## 2부. 담당자 메모
-SYNTHETIC_MEMO_EXCLUDED
+SYNTHETIC_MEMO
 '''
 
 
@@ -139,7 +139,7 @@ def test_reverse_history_and_section_boundaries(raw, tmp_path):
     procedure, = base.get('ga-procedure')
     assert 'SYNTHETIC_POLICY' in policy.body
     assert '합성 가이드 세부 내용' in policy.body
-    assert 'SYNTHETIC_MEMO_EXCLUDED' not in policy.body
+    assert 'SYNTHETIC_MEMO' in policy.body
     assert 'SYNTHETIC_PROCEDURE' in procedure.body
     assert 'SYNTHETIC_PROCEDURE_EXCLUDED' not in procedure.body
     assert 'SYNTHETIC_OTHER_EXCLUDED' not in procedure.body
@@ -328,7 +328,7 @@ def test_revision1_bold_procedure_paragraph_preserves_inline_body_only(raw, tmp_
     assert 'SYNTHETIC_PROCEDURE_EXCLUDED' not in doc.body
 
 
-def test_revision1_dated_guide_heading_preserves_only_part_one(raw, tmp_path):
+def test_revision1_dated_guide_heading_preserves_both_parts(raw, tmp_path):
     guide, = raw.glob('00_*/05_*.md')
     guide.write_text(GUIDE.replace('## 1부. 전사 보안 수칙',
                                   '## 1부. 전사 보안 수칙 (2026-11-18 공지 요지)'))
@@ -337,7 +337,7 @@ def test_revision1_dated_guide_heading_preserves_only_part_one(raw, tmp_path):
     doc, = load_knowledge(out).get('ai-security-guide')
     assert 'SYNTHETIC_POLICY' in doc.body
     assert '합성 가이드 세부 내용' in doc.body
-    assert 'SYNTHETIC_MEMO_EXCLUDED' not in doc.body
+    assert 'SYNTHETIC_MEMO' in doc.body
 
 
 def test_revision1_combined_described_formats_build_five_documents(raw, tmp_path):
@@ -718,3 +718,35 @@ def test_r64_mixed_precision_and_approximation_per_version(raw):
             assert by_id['ON-47'].cells[-1] == ''
             assert by_id['ON-24'].cells[1] == 'D+0'
             assert by_id['ON-47'].cells[1] == 'D+0'
+
+
+@pytest.mark.parametrize('part_one_heading', [
+    '## 1부. 전사 보안 수칙',
+    '## 1부. 전사 보안 수칙 (2026-11-18 공지 요지)',
+])
+def test_r64_3_guide_preserves_heading_through_end(raw, part_one_heading):
+    guide, = raw.glob('00_*/05_*.md')
+    original = GUIDE.replace('## 1부. 전사 보안 수칙', part_one_heading)
+    original += '\n# 합성 마지막 절\nSYNTHETIC_END\n'
+    guide.write_text(original)
+    docs = build.build_all(raw)
+    policy = docs['ai-security-guide_2026-11-18.md']
+    body = policy.split('---\n', 2)[2]
+    provenance, content = body.strip().split('\n', 1)
+    assert '#1부~2부' in provenance
+    assert content.strip() == original[original.index(part_one_heading):].strip()
+    assert '# Synthetic guide' not in body
+    assert 'ON-' not in body
+
+
+@pytest.mark.parametrize('leak', ['ON-01', 'ON-56'])
+def test_r64_3_part_two_item_leak_writes_nothing(raw, tmp_path, capsys, leak):
+    guide, = raw.glob('00_*/05_*.md')
+    guide.write_text(GUIDE + f'\n{leak} SYNTHETIC_SECRET\n')
+    out = tmp_path / 'knowledge'
+    assert run(raw, out) == 1
+    assert not out.exists()
+    error = capsys.readouterr().err
+    assert '1부~2부: item_ids' in error
+    assert leak not in error
+    assert 'SYNTHETIC_SECRET' not in error
