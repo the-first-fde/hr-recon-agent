@@ -217,7 +217,11 @@ def test_add_retro_daily_recalculation_and_null_allowed(kb):
     assert result.reflection.new_item_id == 'ON-03'
     assert result.retro[0].item_id == 'ON-03' and result.retro[0].status == '반영됨'
     pending = module.reflect(p, knowledge, [person(False)], rules, instant(11), {})
-    assert pending.retro[0].item_id is None and pending.retro[0].status == '확인 필요'
+    assert pending.retro[0].item_id == 'ON-03' and pending.retro[0].status == '남음'
+    assert pending.retro[0].due == date(2026, 2, 20)
+    without_due = module.reflect(p, knowledge, [person(False)], {'items': [{'id': 'ON-03'}]}, instant(11), {})
+    assert without_due.retro[0].item_id is None and without_due.retro[0].status == '확인 필요'
+    assert without_due.retro[0].due is None
     declined = module.reflect(result, knowledge, [person()], rules, instant(12), {p.proposal_id: decision(p.proposal_id)})
     assert declined.reflection.status == '반영하지 않음' and declined.retro[0].item_id is None
     rollback = module.reflect(result, knowledge, [person()], rules, instant(), {})
