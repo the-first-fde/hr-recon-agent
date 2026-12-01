@@ -15,7 +15,7 @@ from recon.knowledge import KnowledgeBase, KnowledgeError
 from recon.mapper import redact
 from recon.output import (
     SCHEMA_VERSION, ChangeProposal, ChangeSignal, Decision, FreshnessFile, KnowledgeRef,
-    Reflection, RetroTarget, Target, make_proposal_id,
+    Reflection, RetroTarget, Target, make_proposal_id, normalize_text,
 )
 from recon.reflection import known_decisions, reflect
 
@@ -70,7 +70,9 @@ def to_proposals(signal: SignalLink, drafts: Sequence[DraftItem], kb, cases, rul
         _LOG.warning("proposal_template_unavailable")
         return ()
     proposals, seen, new_number = [], set(), 0
-    ordered = sorted(drafts, key=lambda d: (d.op, d.proposed or "", d.section or "", d.item_id or ""))
+    ordered = sorted(drafts, key=lambda d: (
+        d.op, d.section or "", d.item_id or "",
+        tuple(sorted(normalize_text(word) for word in d.check.keywords))))
     for draft in ordered:
         # 같은 항목·연산 중복은 하나만 유지한다. add는 제목/본문과 위치로 구분한다.
         key = (draft.item_id, draft.op, draft.proposed if draft.op == "add" else None,

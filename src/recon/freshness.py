@@ -22,7 +22,7 @@ SIGNAL_KNOWLEDGE_KINDS = frozenset({"policy", "procedure"})
 _ITEM_ROW = re.compile(r"^\| (ON-\d{2}) \|")
 Judgement = Literal["확정", "확인 필요"]
 Operation = Literal["add", "modify", "remove"]
-RetroStatus = Literal["반영됨", "확인 필요"]
+RetroStatus = Literal["반영됨", "남음", "확인 필요"]
 
 
 @dataclass(frozen=True)
@@ -226,6 +226,9 @@ def _retro_state(item: str | None, rule: dict | None, case: Case,
     except KnowledgeError:
         return None, None, "확인 필요", "케이스 양식 지식 판 없음 또는 이력 적용일 불일치"
     if item not in active:
+        if rule is not None and rule.get("retro_due") is not None:
+            due = rule["retro_due"]
+            return item, date.fromisoformat(due) if isinstance(due, str) else due, "남음", None
         return None, None, "확인 필요", "케이스 활성 항목에 아직 없음"
     if rule is None:
         return item, None, "확인 필요", "규칙 없음: 적용 범위와 소급 기한 확인 필요"
@@ -259,7 +262,8 @@ def retro_targets(impact: Impact, cases: Sequence[Case], rules: dict,
                 continue
         except ValueError:
             unknown_condition = True
-        item_id, due, status, reason = _retro_state(item, rule, case, kb, day)
+        item_id, due, status, reason = _retro_state(
+            item, None if unknown_condition else rule, case, kb, day)
         if unknown_condition:
             due, status, reason = None, "확인 필요", "알 수 없는 condition: 적용 범위 확인 필요"
         refs = _refs(impact.evidence_refs, (_ref(impact.knowledge),
