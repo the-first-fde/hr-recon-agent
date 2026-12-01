@@ -180,7 +180,7 @@ def test_r68_missing_effective_document_names_owner(owner):
     data['target']['owner'] = owner
     result = module.check_reflection(ChangeProposal.model_validate(data), KnowledgeBase(()), instant().date())
     assert result.status == '확인 필요'
-    assert result.reason == f'그날 유효한 원본 판 없음 — {owner} 확인'
+    assert result.reason == f'원본과 수정 기록이 없어 대조할 수 없음 — {owner} 확인'
     assert result.checked_on == instant().date() and result.observed_version is None
 
 

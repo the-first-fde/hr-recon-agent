@@ -189,7 +189,7 @@ def check_reflection(proposal, kb: KnowledgeBase, day: date) -> Reflection:
         template = kb.effective(proposal.target.doc_id, day)
     except KnowledgeError:
         return _result(day, status='확인 필요',
-                       reason=f'그날 유효한 원본 판 없음 — {proposal.target.owner} 확인')
+                       reason=f'원본과 수정 기록이 없어 대조할 수 없음 — {proposal.target.owner} 확인')
     check = proposal.check
     if check.method == 'item_presence':
         matches = (check.item_id in template.item_ids) == check.expect_present
