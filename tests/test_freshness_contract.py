@@ -63,14 +63,16 @@ def test_samples_are_generated_by_script():
 
 def test_v32_story_across_days():
     # docs/08 6절 기준값: 신호 11-18 · 체크리스트 고칠 곳 5 (수정 3 · 추가 2) · 소급 채다온 · 11-19 반영 ·
-    # 보충 13 2-2: 온보딩 페이지 양식(확인 필요) · 규정 페이지 「신규 입사자 보안 교육」(경영관리팀, 남음)
+    # 보충 13 2-2: 온보딩 페이지 양식(인사 담당자) · 규정 페이지 「신규 입사자 보안 교육」(경영관리팀) — 둘 다 원본이
+    # 없어 엔진은 확인 필요. 「11-23 에도 규정 페이지 안 옮김」은 11-23 기록이라 샘플에 쓰면 사후 정보 (#78 리뷰)
     f18, f19, f23 = (read_freshness(freshness_path(d, SAMPLES)) for d in DAYS)
     tpl = [p for p in f18.proposals if p.target.doc_id == "onboarding-checklist"]
     assert sorted(((p.target.item_id or ""), p.op) for p in tpl) == [
         ("", "add"), ("", "add"), ("ON-24", "modify"), ("ON-46", "modify"), ("ON-47", "modify")]
-    # 반영 확인은 만든 날부터 (E8-06): 온보딩 페이지 양식은 원본이 없어 첫날부터 확인 필요, 나머지는 남음
+    # 반영 확인은 만든 날부터 (E8-06): 원본이 없는 두 곳은 첫날부터 확인 필요, 체크리스트는 남음
     assert {(p.target.doc_id, p.reflection.status) for p in f18.proposals} == {
-        ("onboarding-checklist", "남음"), ("onboarding-page-template", "확인 필요"), ("security-training-page", "남음")}
+        ("onboarding-checklist", "남음"), ("onboarding-page-template", "확인 필요"),
+        ("security-training-page", "확인 필요")}
     assert all(p.reflection.checked_on == DAYS[0] for p in f18.proposals)
     # E8-03: 근거 정책 문서 item_ids 가 비어 있으면 RAG 후보일 뿐 → 11-18 은 모두 확인 필요 + 이유
     assert all(p.judgement == "확인 필요" and p.reason for p in f18.proposals)
@@ -85,11 +87,15 @@ def test_v32_story_across_days():
     assert sorted(new.values()) == ["ON-30", "ON-32"]
     assert sorted((r.item_id, r.due, r.status) for p in f19.proposals for r in p.retro) == [
         ("ON-30", date(2026, 11, 25), "반영됨"), ("ON-32", date(2026, 11, 25), "반영됨")]
+    for f in (f18, f19, f23):
+        # 원본을 볼 수 없는 곳은 「남음」으로 짐작하지 않는다. 사유는 E8-06 reflect 문구 그대로, 고칠 사람이 붙는다
+        unsure = {p.target.doc_id: (p.target.owner, p.reflection.reason) for p in f.proposals
+                  if p.reflection.status == "확인 필요"}
+        assert unsure == {
+            "onboarding-page-template": ("인사 담당자", "원본과 수정 기록이 없어 대조할 수 없음 — 인사 담당자 확인"),
+            "security-training-page": ("경영관리팀", "원본과 수정 기록이 없어 대조할 수 없음 — 경영관리팀 확인")}
     for f in (f19, f23):
-        left = [p for p in f.proposals if p.reflection.status == "남음"]
-        assert [(p.target.doc_id, p.target.owner) for p in left] == [("security-training-page", "경영관리팀")]
-        unsure = [p for p in f.proposals if p.reflection.status == "확인 필요"]
-        assert [p.target.doc_id for p in unsure] == ["onboarding-page-template"] and unsure[0].reflection.reason
+        assert not [p for p in f.proposals if p.reflection.status == "남음"]
     # 13 2-2 · 14 3절: 이미 입사한 사람의 온보딩 페이지는 고치지 않는다 — 고칠 곳에 넣지 않는다
     assert {p.target.doc_id for p in f18.proposals} == {
         "onboarding-checklist", "onboarding-page-template", "security-training-page"}
@@ -171,7 +177,7 @@ def test_field_contains_matches_after_normalization():
     (lambda s: s["signals"][0].update(knowledge=None), "지식 판을 연결하지 못했으면"),
     (lambda s: s["signals"][0].update(channel="chat", kind="dm"), "개인 메시지"),     # docs/04 S4
     (lambda s: s["signals"][0]["knowledge"].update(effective_to="2026-11-01"), "effective_to"),
-    (lambda s: s["summary"]["reflection"].update({"남음": 5}), "summary"),
+    (lambda s: s["summary"]["reflection"].update({"남음": s["summary"]["reflection"]["남음"] + 1}), "summary"),
     (lambda s: s["summary"]["retro"].pop("확인 필요"), "키가 모두"),
 ])
 def test_contract_rejects(d18, mutate, match):
@@ -197,7 +203,7 @@ def test_not_reflected_needs_decision_of_same_proposal(d19):
     decision = {"proposal_id": p["proposal_id"], "decision": "반영하지 않음", "by": "경영관리 담당",
                 "at": "2026-11-19T10:00:00+09:00", "note": "규정 페이지는 연말 개편 때 정리",
                 "ref": "data/mock/decisions.jsonl#1"}
-    p["reflection"].update(status="반영하지 않음", decision=decision)
+    p["reflection"].update(status="반영하지 않음", decision=decision, reason=None)
     _resum(d19)
     assert FreshnessFile.model_validate(d19).summary.reflection["반영하지 않음"] == 1
 
