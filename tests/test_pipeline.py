@@ -171,9 +171,13 @@ def test_naive_as_of_is_value_error():
         pipeline.run(SyntheticCollector(), make_rules(), stamp().replace(tzinfo=None))
 
 
-def test_mapper_is_explicitly_unsupported():
-    with pytest.raises(NotImplementedError, match="mapper 연결은 E4-01 · E5-04 에서 구현"):
-        pipeline.run(SyntheticCollector(), make_rules(), stamp(), mapper=lambda *args: None)
+def test_mapper_without_candidates_preserves_result(version_knowledge):
+    collector, rules = SyntheticCollector(), make_rules()
+    plain = pipeline.run(collector, rules, stamp(), knowledge=version_knowledge)
+    mapper = SyntheticMapper(version_knowledge)
+    assert pipeline.run(collector, rules, stamp(), mapper=mapper,
+                        knowledge=version_knowledge) == plain
+    assert mapper.calls == []
 
 
 def test_rule_interpretation_error_is_not_hidden():
@@ -334,6 +338,145 @@ def test_on15_retro_due_depends_on_first_case_version(version_knowledge):
                           datetime(2026, 9, 3, 18, tzinfo=KST), knowledge=version_knowledge)
     assert [case.items[0].item_id for case in result.cases] == ["ON-15", "ON-15"]
     assert [case.items[0].due for case in result.cases] == [date(2026, 11, 25), date(2026, 9, 3)]
+
+
+class SyntheticMapper:
+    general_affairs = ()
+
+    def __init__(self, kb, status="accepted", **changes):
+        self.kb, self.status, self.changes, self.calls = kb, status, changes, []
+
+    def map(self, event, **kwargs):
+        from recon.mapper import MappingOutcome
+        from recon.models import MappingResult
+        self.calls.append((event, kwargs))
+        result = MappingResult(**(dict(case=kwargs["cases"][0].name, item_id="ON-01",
+                                      signal="blocker", confidence=0.9, quote="합성 인용",
+                                      reason="RAW_SENTINEL") | self.changes))
+        return MappingOutcome(status=self.status, result=result, event_ref=event.ref,
+                              model="synthetic", attempts=1)
+
+
+def mapping_rule(item_id="ON-01", signal="blocker"):
+    return make_rule(item_id, evidence=[dict(role=signal, channel="chat", kind="space_post",
+                                            llm_signal=signal)])
+
+
+def mapping_event(**fields):
+    return make_event(**(dict(channel="chat", kind="space_post", actor="가온", title=None,
+                             text="합성 인용 BODY_SENTINEL") | fields))
+
+
+@pytest.mark.parametrize("status,changes,adopt", [
+    ("accepted", {}, True), ("needs_review", {}, False), ("rejected", {}, False),
+    ("filtered", {}, False), ("accepted", {"signal": "done"}, False),
+    ("accepted", {"item_id": "ON-56"}, False),
+    ("accepted", {"case": "다른 가상인"}, False),
+    ("accepted", {"confidence": 0.6}, False),
+])
+def test_mapped_evidence_adoption(version_knowledge, status, changes, adopt, caplog):
+    mapper = SyntheticMapper(version_knowledge, status, **changes)
+    collector, rules = SyntheticCollector(events=[mapping_event()]), make_rules(mapping_rule())
+    plain = pipeline.run(collector, rules, stamp(), knowledge=version_knowledge).cases[0].items[0]
+    result = pipeline.run(collector, rules, stamp(), mapper=mapper,
+                          knowledge=version_knowledge)
+    item = result.cases[0].items[0]
+    assert len(mapper.calls) == 1
+    assert bool(item.evidence) == adopt
+    assert item.mismatch == (["막힘 신호"] if adopt else [])
+    assert (item.status, item.completed_on, item.days_wrong) == (
+        plain.status, plain.completed_on, plain.days_wrong)
+    if adopt:
+        evidence = item.evidence[0]
+        assert (evidence.grade, evidence.role, evidence.ref, evidence.quote,
+                evidence.confidence) == ("B", "blocker", "mail:done", "합성 인용", 0.9)
+    assert "BODY_SENTINEL" not in result.model_dump_json() + caplog.text
+    assert "RAW_SENTINEL" not in result.model_dump_json() + caplog.text
+
+
+def test_mapping_event_time_history_memo_and_dm(version_knowledge):
+    event = mapping_event()
+    prior = mapping_event(ref="prior", ts=stamp(2, 10))
+    others = [mapping_event(ref="dm", kind="dm"),
+              mapping_event(ref="foreign", ts=stamp(2), case_hint="다른 가상인"),
+              mapping_event(ref="future", ts=stamp(5)),
+              mapping_event(ref="labels/answer", ts=stamp(2))]
+    mapper, memo = SyntheticMapper(version_knowledge), {}
+    collector = SyntheticCollector(cases=[evolving_case()], events=[event, prior, *others, event])
+    rules = make_rules(mapping_rule())
+    first = pipeline.run(collector, rules, stamp(), mapper=mapper,
+                         knowledge=version_knowledge, memo=memo)
+    second = pipeline.run(collector, rules, stamp(4), mapper=mapper,
+                          knowledge=version_knowledge, memo=memo)
+    assert len(mapper.calls) == 2
+    current = next(kwargs for e, kwargs in mapper.calls if e.ref == event.ref)
+    assert current["as_of"] == event.ts.date()
+    assert [e.ref for e in current["history"]] == ["prior"]
+    assert first.cases[0].items[0].evidence == second.cases[0].items[0].evidence
+    assert len(first.cases[0].items[0].evidence) == 2
+
+
+def test_no_candidates_or_dm_never_calls_mapper(version_knowledge):
+    mapper = SyntheticMapper(version_knowledge)
+    events = [mapping_event(kind="dm"), make_event(),
+              mapping_event(ref="inactive", ts=stamp(2))]
+    result = pipeline.run(SyntheticCollector(cases=[evolving_case()], events=events),
+                          make_rules(mapping_rule("ON-15")), stamp(4), mapper=mapper,
+                          knowledge=version_knowledge)
+    assert not mapper.calls
+    assert all(not item.evidence for item in result.cases[0].items)
+
+
+def test_mapper_requires_explicit_knowledge(version_knowledge):
+    mapper = SyntheticMapper(version_knowledge)
+    collector = SyntheticCollector(events=[mapping_event()])
+    with pytest.raises(ValueError, match="knowledge"):
+        pipeline.run(collector, make_rules(mapping_rule()), stamp(), mapper=mapper)
+    assert collector.queries == []
+    assert mapper.calls == []
+
+
+@pytest.mark.parametrize("invalid", [None, "case", "item"])
+def test_concurrent_cases_keep_b_evidence_isolated(version_knowledge, invalid):
+    from recon.mapper import MappingOutcome
+    from recon.models import MappingResult
+    first = evolving_case()
+    second = evolving_case(case_id="synthetic-2", name="가상여름")
+    events = [mapping_event(ref="shared-ref", actor=case.name, case_hint=case.name,
+                            text=f"합성 인용 업무 {number}")
+              for case, number in ((first, "하나"), (second, "둘"))]
+    rules = make_rules(mapping_rule("ON-01"), mapping_rule("ON-02"))
+    for rule, number in zip(rules["items"], ("하나", "둘")):
+        rule["evidence"][0]["text_contains"] = [f"업무 {number}"]
+
+    class CaseMapper(SyntheticMapper):
+        def map(self, event, **kwargs):
+            self.calls.append((event, kwargs))
+            case = kwargs["cases"][0]
+            expected = "ON-01" if case.case_id == first.case_id else "ON-02"
+            assert [item.item_id for item in kwargs["candidates"]] == [expected]
+            assert all(e.case_hint == case.name for e in kwargs["history"])
+            result = MappingResult(
+                case=second.name if invalid == "case" and case == first else case.name,
+                item_id="ON-02" if invalid == "item" and case == first else expected,
+                signal="blocker", confidence=0.9, quote="합성 인용", reason="합성 검증")
+            return MappingOutcome(status="accepted", result=result, event_ref=event.ref,
+                                  model="synthetic", attempts=1)
+
+    mapper, memo = CaseMapper(version_knowledge), {}
+    collector = SyntheticCollector(cases=[first, second], events=events)
+    result = pipeline.run(collector, rules, stamp(), mapper=mapper,
+                          knowledge=version_knowledge, memo=memo)
+    again = pipeline.run(collector, rules, stamp(4), mapper=mapper,
+                         knowledge=version_knowledge, memo=memo)
+    assert len(mapper.calls) == len(memo) == 2
+    for case_index, own_item in ((0, "ON-01"), (1, "ON-02")):
+        for item, repeated in zip(result.cases[case_index].items, again.cases[case_index].items):
+            expected = item.item_id == own_item and (case_index == 1 or invalid is None)
+            assert bool(item.evidence) == expected
+            assert item.evidence == repeated.evidence
+            assert item.mismatch == (["막힘 신호"] if expected else [])
+            assert item.completed_on is None
 
 
 @pytest.mark.parametrize("holiday_type", [set, frozenset])
