@@ -37,7 +37,7 @@ def kb(tmp_path):
         meta = dict(id=doc_id, kind=kind, title="Synthetic", source=f"synthetic/{i}",
                     version=version, effective_from=start, effective_to=end,
                     item_ids=items, access_scope=scope)
-        (tmp_path / f"{i}.md").write_text("---\n" + yaml.safe_dump(meta) + "---\n" + body)
+        (tmp_path / f"{i}.md").write_text("---\n" + yaml.safe_dump(meta) + "---\n" + body, encoding="utf-8")
     return load_knowledge(tmp_path)
 
 
@@ -144,7 +144,7 @@ def test_cache_roundtrip_miss_and_model_isolation(tmp_path):
         offline.complete("system", "changed")
     with pytest.raises(LookupError):
         CachedClient(None, directory, model="other").complete("system", "user")
-    metadata = json.loads(next(directory.glob("*.json")).read_text())
+    metadata = json.loads(next(directory.glob("*.json")).read_text(encoding="utf-8"))
     assert metadata["model"] == client.model and metadata["prompt_version"] == "draft_change.v3"
     assert "user" not in metadata and "system" not in metadata
 
@@ -183,7 +183,7 @@ def test_corrupt_cache_is_a_miss_and_can_be_replaced(tmp_path):
     cached = CachedClient(client, directory)
     cached.complete("system", "user")
     path, = directory.glob("*.json")
-    path.write_text("bad JSON")
+    path.write_text("bad JSON", encoding="utf-8")
     with pytest.raises(LookupError):
         CachedClient(None, directory, model=client.model).complete("system", "user")
     assert cached.complete("system", "user") == client.response and len(client.calls) == 2
@@ -209,9 +209,9 @@ def test_r1_legacy_invalid_cached_response_is_not_reused(tmp_path):
     cached = CachedClient(FakeClient(), directory)
     cached.complete("system", "user")
     path, = directory.glob("*.json")
-    metadata = json.loads(path.read_text())
+    metadata = json.loads(path.read_text(encoding="utf-8"))
     metadata["response"] = '{"drafts": ['
-    path.write_text(json.dumps(metadata))
+    path.write_text(json.dumps(metadata), encoding="utf-8")
     with pytest.raises(LookupError):
         CachedClient(None, directory, model=cached.model).complete("system", "user")
 
@@ -381,7 +381,7 @@ def test_r3_prompt_v3_few_shots_are_in_s2_and_validate(kb):
     prompt_dir = Path(module.__file__).resolve().parents[2] / "prompts"
     assert (prompt_dir / "draft_change.v1.md").is_file()
     assert (prompt_dir / "draft_change.v2.md").is_file()
-    assert "```" not in (prompt_dir / "draft_change.v3.md").read_text()
+    assert "```" not in (prompt_dir / "draft_change.v3.md").read_text(encoding="utf-8")
     assert [entry["source"]["body"] for entry in examples] == [
         "샘플 점검표 확인을 기존 단계에 추가한다.",
         "연습 문서에 샘플 안내표 확인 단계를 새로 넣는다."]
