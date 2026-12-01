@@ -79,6 +79,12 @@ class CachedMapClient:
     misses: int = 0
     writes: int = 0
     _uses: Counter[str] = field(default_factory=Counter, init=False, repr=False)
+    _missed: bool = field(default=False, init=False, repr=False)
+
+    def take_miss(self) -> bool:
+        """마지막 확인 뒤 응답이 없었는지 돌려주고 지운다 (Mapper 는 클라이언트 예외를 삼키므로 캐시가 직접 알린다)."""
+        missed, self._missed = self._missed, False
+        return missed
 
     def __post_init__(self) -> None:
         if self.cache_dir.resolve().parts[-3:] != CACHE_PARTS:
@@ -102,6 +108,7 @@ class CachedMapClient:
             return responses[n]
         if self.inner is None:
             self.misses += 1
+            self._missed = True
             raise LookupError("mapper_cache_miss")
         response = self.inner.complete(system, user)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -117,6 +124,7 @@ class _ReplayMapper:
 
     mapper: Mapper
     meter: mapper_eval.MeteredClient
+    mode: str
     cache: CachedMapClient | None = None
     blocked_events: int = 0
 
@@ -129,10 +137,9 @@ class _ReplayMapper:
         return self.mapper.client
 
     def map(self, event, **kwargs) -> MappingOutcome:
-        misses = self.cache.misses if self.cache else 0
         outcome, blocked = self.meter.map_with_budget_status(self.mapper, event, **kwargs)
-        if self.cache and self.cache.misses > misses:
-            raise MapperCacheMiss("mapper_cache_miss")   # Mapper 는 클라이언트 예외를 삼키므로 여기서 멈춘다
+        if self.cache is not None and self.cache.take_miss():
+            raise MapperCacheMiss("mapper_cache_miss")   # 조용히 「거부」로 넘기지 않고 멈춘다
         if blocked:
             self.blocked_events += 1
             return outcome.model_copy(update={"status": "rejected", "result": None,
@@ -166,7 +173,7 @@ def _make_mapper(mode: str, kb: KnowledgeBase, max_calls: int, *, rules: dict | 
         client = mapper_eval.make_client(
             "fake", allow_live=False, signal_lookup=lambda ref, case, item: signals.get(item, frozenset()))
         meter = mapper_eval.MeteredClient(client)
-        return _ReplayMapper(Mapper(meter, kb, ()), meter)
+        return _ReplayMapper(Mapper(meter, kb, ()), meter, mode)
     cache_dir = cache_dir or ROOT.joinpath(*CACHE_PARTS)
     if mode == "anthropic":
         meter = mapper_eval.MeteredClient(mapper_eval.make_client("live", allow_live=True), max_calls=max_calls)
@@ -174,7 +181,7 @@ def _make_mapper(mode: str, kb: KnowledgeBase, max_calls: int, *, rules: dict | 
     else:   # 키 · SDK 없이 모델 이름만 읽는다 (AnthropicClient 는 호출할 때 SDK 를 불러온다)
         cache = CachedMapClient(None, cache_dir, mapper_eval.AnthropicClient().model)
         meter = mapper_eval.MeteredClient(cache)   # 실호출 없음. 차단 여부 집계 자리만 맞춘다
-    return _ReplayMapper(Mapper(cache, kb, ()), meter, cache)
+    return _ReplayMapper(Mapper(cache, kb, ()), meter, mode, cache)
 
 
 def replay(collector: Collector, rules: dict, start: date, end: date, *, at: str = DEFAULT_AT,
@@ -186,7 +193,9 @@ def replay(collector: Collector, rules: dict, start: date, end: date, *, at: str
     prev: StatusFile | None = None
     memo = {}
     if mapper is not None and mapper_name is None:
-        mapper_name = f"{mapper.client.model} · {PROMPT_VERSION}"
+        # 이슈 #31: 모드까지 남긴다. 같은 모델이라도 cached(저장 응답) · anthropic(실호출)을 구분해야 한다
+        mode = getattr(mapper, "mode", None)
+        mapper_name = " · ".join(filter(None, (mapper.client.model, PROMPT_VERSION, mode)))
     for day in days(start, end):
         as_of = datetime.combine(day, time(hh, mm), tzinfo=KST)
         options = {}

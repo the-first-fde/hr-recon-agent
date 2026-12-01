@@ -156,7 +156,7 @@ def test_cli_modes_knowledge_and_safe_output(cli_inputs, mode, capsys, caplog):
     assert mod.main(["--from", "2026-09-01", "--to", "2026-09-02", "--mapper", mode]) == 0
     output = capsys.readouterr()
     manifest = json.loads((root / "out/replay/pipeline/manifest.json").read_text())
-    assert manifest["mapper"] == (None if mode == "none" else "fake-deterministic · map_message.v2")
+    assert manifest["mapper"] == (None if mode == "none" else "fake-deterministic · map_message.v2 · fake")
     text = "".join(p.read_text() for p in (root / "out").rglob("*.json"))
     assert marker not in text + output.out + output.err + caplog.text
     day = json.loads((root / "out/replay/pipeline/2026-09-01/status.json").read_text())
@@ -243,7 +243,7 @@ def test_replay_default_and_zero_budget(cli_inputs, monkeypatch, capsys, limit, 
     assert client.calls == expected_calls
     assert f"blocked_events={blocked}" in capsys.readouterr().out
     manifest = json.loads((root / "out/replay/pipeline/manifest.json").read_text())
-    assert manifest["mapper"] == "synthetic-budget · map_message.v2"
+    assert manifest["mapper"] == "synthetic-budget · map_message.v2 · anthropic"
 
 
 def test_custom_knowledge_is_passed_to_runner(cli_inputs, monkeypatch):
@@ -390,8 +390,10 @@ def test_anthropic_fills_cache_and_cached_replays_without_calls(cli_inputs, monk
     for day in ("2026-09-01", "2026-09-02"):
         a, c = (json.loads((root / f"out/{x}/{day}/status.json").read_text()) for x in ("a", "c"))
         assert a["cases"] == c["cases"]   # 같은 응답이면 같은 판정
-    manifest = json.loads((root / "out/c/manifest.json").read_text())
-    assert manifest["mapper"] == "synthetic-anthropic · map_message.v2"
+    # 이슈 #31: 같은 모델 · 프롬프트라도 실호출과 저장 응답을 manifest 로 구분한다
+    modes = {x: json.loads((root / f"out/{x}/manifest.json").read_text())["mapper"] for x in ("a", "c")}
+    assert modes == {"a": "synthetic-anthropic · map_message.v2 · anthropic",
+                     "c": "synthetic-anthropic · map_message.v2 · cached"}
 
 
 def test_cached_miss_stops_instead_of_silent_rejection(cli_inputs, monkeypatch, capsys):
