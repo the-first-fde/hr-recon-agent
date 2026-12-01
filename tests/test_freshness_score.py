@@ -22,9 +22,13 @@ def sample(day: str):
     return read_freshness(SAMPLES / day / "freshness.json")
 
 
+AFTER = {"ON-30": "합성: 「보안 수칙 · AI 사용 기준」 안내", "ON-32": "합성: 보안 수칙 공지 읽음 회신"}
+
+
 def change(version, item, op, basis_date, date, in_scope=True):
     return dict(version=version, date=date, doc_id="onboarding-checklist", item_id=item, op=op,
-                basis="합성 근거", basis_date=basis_date, in_scope=in_scope, reflection="반영됨")
+                basis="합성 근거", basis_date=basis_date, in_scope=in_scope, reflection="반영됨",
+                after=AFTER.get(item, "합성 변경"))
 
 
 def truth(*, page_template=False):
@@ -93,10 +97,48 @@ def test_before_new_template_reflection_truth_is_remaining():
     assert all(v == "보류" for k, v in results(s, "고칠 곳").items() if k.startswith("v3.2"))
 
 
-def test_add_without_new_item_id_pairs_in_order_and_is_marked():
-    s = fs.score(sample("2026-11-18"), truth())
-    row = next(r for r in s.rows if r.metric == "고칠 곳" and r.key == "v3.2 ON-30 add")
-    assert row.engine.endswith("번호 미확정")
+def test_add_without_new_item_id_pairs_by_content_not_order():
+    # 번호가 없는 새 항목은 핵심어가 정답 「변경 후」에 모두 있어야 짝이다. 순서를 뒤집어도 같은 짝
+    day = sample("2026-11-18")
+    by_kw = {tuple(p.check.keywords): p.proposal_id for p in day.proposals if p.check.method == "new_item"}
+    for proposals in (day.proposals, list(reversed(day.proposals))):
+        s = fs.score(day.model_copy(update={"proposals": proposals}), truth())
+        rows = {r.key: r.engine for r in s.rows if r.metric == "고칠 곳"}
+        assert rows["v3.2 ON-30 add"].startswith(by_kw[("보안 수칙", "AI 사용")])
+        assert rows["v3.2 ON-32 add"].startswith(by_kw[("보안 수칙", "회신")])
+        assert rows["v3.2 ON-30 add"].endswith("번호 미확정 (핵심어 일치)")
+
+
+def _without_number(day, keywords, judgement):
+    """11-23 의 새 항목 제안 하나를 번호 없는 상태로 되돌리고 핵심어 · 판정을 바꾼다 (합성)."""
+    doc = sample(day)
+    i = next(k for k, p in enumerate(doc.proposals) if p.reflection.new_item_id == "ON-30")
+    p = doc.proposals[i]
+    doc.proposals[i] = p.model_copy(update={
+        "judgement": judgement, "reason": None if judgement == "확정" else "합성",
+        "check": p.check.model_copy(update={"keywords": keywords}),
+        "reflection": p.reflection.model_copy(update={"new_item_id": None})})
+    return doc
+
+
+def test_wrong_new_proposal_same_day_is_not_paired_by_order():
+    # 같은 근거 날짜에 내용이 다른 새 항목 제안이 들어오면 정답과 잇지 않는다: 정답은 놓침, 제안은 오탐
+    s = fs.score(_without_number("2026-11-23", ["주차 등록"], "확정"), truth())
+    where = results(s, "고칠 곳")
+    assert where["v3.2 ON-30 add"] == "놓침" and where["v3.2 ON-32 add"] == "일치"
+    assert [r.result for r in s.rows if r.metric == "고칠 곳" and r.truth == fs.NO_TRUTH and
+            r.engine == "확정"] == ["오탐"]
+    s = fs.score(_without_number("2026-11-23", [], "확정"), truth())        # 핵심어가 없으면 내용 확인 불가 → 짝 없음
+    assert results(s, "고칠 곳")["v3.2 ON-30 add"] == "놓침"
+
+
+@pytest.mark.parametrize("judgement, expected", [("확정", "오탐"), ("확인 필요", "보류")])
+def test_retro_of_unpaired_proposal_is_counted_outside_denominator(judgement, expected):
+    s = fs.score(_without_number("2026-11-23", ["주차 등록"], judgement), truth())
+    extra = [r for r in s.rows if r.metric == "소급 대상" and r.truth == fs.NO_TRUTH]
+    assert [r.result for r in extra] == [expected] and "채다온" in extra[0].key
+    assert results(s, "소급 대상")["v3.2 채다온 ON-30"] == "놓침"
+    assert s.denominator("소급 대상") == 3
 
 
 def test_change_before_signal_date_is_not_scored():
@@ -126,6 +168,65 @@ def test_cli_defaults_write_markdown_and_missing_truth_stops(repo, capsys):
     (repo / "data/ground_truth/freshness_truth.json").unlink()
     assert fs.main(["--out", str(repo / "out/x.md")]) == 1
     assert not (repo / "out/x.md").exists()
+
+
+def _manifest(repo, start="2026-08-10", end="2026-11-23", dates=("2026-11-18", "2026-11-19", "2026-11-23"),
+              runner="sample"):
+    run = repo / "out/replay/pipeline"
+    (run / "manifest.json").write_text(json.dumps({
+        "schema_version": "1.0", "generated_at": "2026-12-01T18:00:00+09:00", "from": start, "to": end,
+        "at": "18:00", "cases": [], "dates": list(dates), "runner": runner, "mapper": None,
+        "rules_version": "합성"}), encoding="utf-8")
+    return run
+
+
+def _run_json(run, limits=()):
+    (run / "run.json").write_text(json.dumps({"limits": list(limits)}), encoding="utf-8")
+
+
+def test_full_range_matches_replay():
+    from eval import replay
+    assert (fs.FULL_FROM, fs.FULL_TO) == (replay.DEFAULT_FROM, replay.DEFAULT_TO)
+
+
+def test_run_conditions_measurement_only_for_full_last_day_with_run_info(repo):
+    run = _manifest(repo)
+    day = sample("2026-11-23")
+    assert any("run.json 없음" in r for r in fs.run_conditions(run, fs.FULL_TO, day))
+    _run_json(run)
+    assert fs.run_conditions(run, fs.FULL_TO, day) == []                        # 측정
+    _run_json(run, ["draft_disabled"])
+    assert fs.run_conditions(run, fs.FULL_TO, day) == ["실행 조건 미달: draft_disabled"]
+
+
+@pytest.mark.parametrize("manifest, needle", [
+    (dict(start="2026-11-01"), "부분 기간"),
+    (dict(end="2026-11-30"), "마지막 날"),
+    (dict(dates=("2026-11-18", "2026-11-19")), "이전 실행이 남긴 파일"),
+    (dict(runner="baseline"), "판정기가 다름"),
+])
+def test_run_conditions_flag_partial_or_stale_runs(repo, manifest, needle):
+    run = _manifest(repo, **manifest)
+    _run_json(run)
+    assert any(needle in r for r in fs.run_conditions(run, fs.FULL_TO, sample("2026-11-23")))
+
+
+def test_samples_and_missing_manifest_are_not_measurements():
+    reasons = fs.run_conditions(SAMPLES, fs.FULL_TO, sample("2026-11-23"))
+    assert any("공개 샘플" in r for r in reasons) and any("manifest.json 없음" in r for r in reasons)
+
+
+def test_cli_report_marks_function_check_and_measurement(repo, capsys):
+    assert fs.main([]) == 0
+    text = (repo / "out/freshness_score.md").read_text(encoding="utf-8")
+    assert "기능 검증용 — 실제 측정값으로 쓰지 않는다" in text and "기능 검증용" in capsys.readouterr().out
+    _run_json(_manifest(repo))
+    assert fs.main([]) == 0
+    text = (repo / "out/freshness_score.md").read_text(encoding="utf-8")
+    assert "기능 검증용" not in text and "→ 측정" in text
+    (repo / "out/replay/pipeline/manifest.json").write_text("{ 깨짐", encoding="utf-8")
+    assert fs.main([]) == 0
+    assert "실행 정보를 읽지 못함" in (repo / "out/freshness_score.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("option,where", [("--run", "outside_run"), ("--truth", "outside.json"),
@@ -172,6 +273,7 @@ SYNTHETIC_LOG = """# 합성 변경 기록
 
 def test_truth_builder_scope_ops_retro_and_rule_page():
     t = bt.parse(SYNTHETIC_LOG)
+    assert t["changes"][2]["after"] == "합성"                                   # 「변경 후」 칸 (내용 짝짓기에 씀)
     assert [(c["item_id"], c["op"], c["basis_date"], c["in_scope"]) for c in t["changes"]] == [
         ("ON-15", "add", "2026-08-27", True), ("ON-24", "modify", None, False),
         ("ON-30", "add", "2026-11-18", True), ("ON-47", "modify", "2026-11-18", True)]

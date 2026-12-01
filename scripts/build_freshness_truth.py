@@ -3,6 +3,7 @@
 python scripts/build_freshness_truth.py [--src 파일] [--out 파일] [--supplement 폴더]
 
 - 2절 「변경 목록」 표의 한 줄 = 고칠 곳 하나 (양식 onboarding-checklist).
+  「변경 후」 칸(after)은 번호가 아직 없는 새 항목 제안을 내용으로 짝지을 때 쓴다 (채점기 핵심어 비교).
   근거 칸에 날짜가 있는 줄(「총무 절차 변경 (2026-08-27 공지)」)만 지식 변경으로 본다.
   날짜가 없는 줄(v3.1 ON-24 「첫날 권한 누락」)은 체크리스트 안에서 생긴 일이라 범위 밖으로 남긴다.
 - 소급 대상: 3 · 4절 「진행 중인 입사자 반영」 문단의 이름 × 그 판에서 추가된 항목.
@@ -82,7 +83,7 @@ def parse(text: str) -> dict:
         basis = BASIS_DATE.search(row["근거"])
         changes.append({
             "version": row["판"], "date": row["날짜"], "doc_id": CHECKLIST,
-            "item_id": row["항목 ID"], "op": OPS[row["변경"]], "basis": row["근거"],
+            "item_id": row["항목 ID"], "op": OPS[row["변경"]], "basis": row["근거"], "after": row["변경 후"],
             "basis_date": basis.group(1) if basis else None,
             "in_scope": basis is not None, "reflection": "반영됨"})
     cases = {"3": "v3.1", "4": "v3.2"}

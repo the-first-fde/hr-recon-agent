@@ -9,6 +9,8 @@ python -m eval.freshness_score [--run out/replay/pipeline] [--truth data/ground_
   그때까지의 제안이 모두 있다.
 - 엔진의 「확인 필요」는 맞고 틀림에 넣지 않고 「보류」로 따로 센다. 정답 자체가 「확인 필요」인 곳
   (원본이 없는 문서)에서 엔진도 「확인 필요」면 일치다.
+- 실행 조건(manifest · run.json)을 보고, 전체 기간 · 마지막 날 · limits 없음이 아니면 보고서에 「기능 검증용」으로
+  적는다 (run_conditions). 숫자는 그대로 계산한다.
 """
 from __future__ import annotations
 
@@ -20,7 +22,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-from recon.output import ChangeProposal, FreshnessFile, read_freshness
+from recon.clock import kst_date
+from recon.output import ChangeProposal, FreshnessFile, Manifest, read_freshness
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TRUTH = ROOT / "data/ground_truth/freshness_truth.json"
@@ -61,12 +64,21 @@ def _basis(p: ChangeProposal) -> str:
     return p.source.effective_from.isoformat()
 
 
+def _content_matches(p: ChangeProposal, change: dict) -> bool:
+    """번호 없는 새 항목 제안이 이 정답 줄을 말하는가: 핵심어가 모두 「변경 후」에 있다."""
+    keywords = p.check.keywords if p.check.method == "new_item" else []
+    after = change.get("after") or ""
+    return bool(keywords) and all(k in after for k in keywords)
+
+
 def _pair_changes(proposals: list[ChangeProposal], changes: list[dict]
                   ) -> tuple[dict[int, ChangeProposal], list[ChangeProposal]]:
     """정답 양식 줄(index) ↔ 엔진 제안. 남은 제안은 짝 없음.
 
-    기존 항목: (근거 날짜, item_id, op) 가 같으면 짝. 새 항목(add): 반영 뒤 찾은 new_item_id 가 같으면 짝,
-    아직 번호가 없는 add 는 같은 근거 날짜의 남은 add 정답과 순서대로 짝짓는다 (보고에 「번호 미확정」).
+    기존 항목: (근거 날짜, item_id, op) 가 같으면 짝. 새 항목(add): 반영 뒤 찾은 new_item_id 가 같으면 짝.
+    아직 번호가 없는 add 는 내용으로 확인한다: 제안의 반영 확인 핵심어(check.keywords)가 같은 근거 날짜 add
+    정답의 「변경 후」에 모두 들어 있을 때만 짝 (보고에 「번호 미확정」). 핵심어가 없거나 어느 정답과도 맞지 않으면
+    짝 없음 — 순서만으로 잇지 않는다 (#83 리뷰).
     """
     pairs: dict[int, ChangeProposal] = {}
     left = list(proposals)
@@ -83,7 +95,8 @@ def _pair_changes(proposals: list[ChangeProposal], changes: list[dict]
         if i in pairs or c["op"] != "add":
             continue
         for p in left:
-            if p.op == "add" and _basis(p) == c["basis_date"] and p.reflection.new_item_id is None:
+            if p.op == "add" and _basis(p) == c["basis_date"] and p.reflection.new_item_id is None \
+                    and _content_matches(p, c):
                 pairs[i] = p
                 left.remove(p)
                 break
@@ -104,8 +117,8 @@ def _reflection(p: ChangeProposal | None, truth: str) -> str:
 
 
 def score(freshness: FreshnessFile, truth: dict) -> Score:
-    result = Score(day=freshness.as_of.date())
-    result.signals = [f"{s.signal_id} · {s.ts.date()} · {s.knowledge.doc_id + '@' + s.knowledge.version if s.knowledge else '지식 없음'}"
+    result = Score(day=kst_date(freshness.as_of))
+    result.signals = [f"{s.signal_id} · {kst_date(s.ts)} ·{s.knowledge.doc_id + '@' + s.knowledge.version if s.knowledge else '지식 없음'}"
                       f" · {s.judgement}" for s in freshness.signals]
     changes = [c for c in truth["changes"] if c["in_scope"]]
     result.out_of_scope = [f"{c['version']} {c['item_id']} {c['op']} — {c['basis']}"
@@ -121,7 +134,7 @@ def score(freshness: FreshnessFile, truth: dict) -> Score:
         key = f"{c['version']} {c['item_id']} {c['op']}"
         engine = "-" if p is None else f"{p.proposal_id} · {p.judgement}"
         if p is not None and p.op == "add" and p.reflection.new_item_id is None:
-            engine += " · 번호 미확정"
+            engine += " · 번호 미확정 (핵심어 일치)"
         reflected = c["reflection"] if c["date"] <= today else "남음"
         result.rows.append(Row("고칠 곳", key, _where(p), engine, c["op"]))
         result.rows.append(Row("반영 확인", key, _reflection(p, reflected),
@@ -141,11 +154,18 @@ def score(freshness: FreshnessFile, truth: dict) -> Score:
         result.rows.append(Row("고칠 곳", key, where, engine, t["source"]))
         result.rows.append(Row("반영 확인", key, _reflection(p, t["reflection"]),
                                "-" if p is None else p.reflection.status, t["reflection"]))
-    for p in [*unpaired, *(p for p in others if p.proposal_id not in used)]:
+    extra = [*unpaired, *(p for p in others if p.proposal_id not in used)]
+    for p in extra:
         result.rows.append(Row("고칠 곳", p.proposal_id, HOLD if p.judgement == UNSURE else FALSE,
                                p.judgement, NO_TRUTH))
 
     _score_retro(result, truth, changes, pairs, today)
+    # 정답과 짝이 없는 제안의 소급 대상도 센다: 확인 필요면 보류, 아니면 오탐. 분모에는 넣지 않는다 (#83 리뷰)
+    for p in extra:
+        for r in p.retro:
+            unsure = p.judgement == UNSURE or r.status == UNSURE
+            result.rows.append(Row("소급 대상", f"{p.proposal_id} · {r.name} {r.item_id or '(번호 전)'}",
+                                   HOLD if unsure else FALSE, f"{r.status} · 기한 {r.due or '-'}", NO_TRUTH))
     return result
 
 
@@ -170,14 +190,58 @@ def _score_retro(result: Score, truth: dict, changes: list[dict], pairs: dict[in
                                    text, NO_TRUTH))
 
 
+FULL_FROM, FULL_TO = date(2026, 8, 10), date(2026, 11, 23)   # eval.replay 전체 기간과 같다 (테스트가 확인)
+
+
+def run_conditions(run: Path, day: date, freshness: FreshnessFile) -> list[str]:
+    """이 결과를 실제 측정값으로 써도 되는가. 못 쓰는 이유를 돌려준다 (비면 측정). 판정 결과는 바꾸지 않는다.
+
+    docs/05 6절: 전체 기간 리플레이의 마지막 날 · 초안(drafter)을 켠 실행만 측정이다. 부분 실행 · 이전 실행의
+    남은 파일 · 샘플은 기능 검증으로 표시한다 (#83 리뷰). 실행 조건은 리플레이가 남긴 run.json(#79)에서 읽는다."""
+    reasons: list[str] = []
+    if run.resolve().is_relative_to((ROOT / "docs" / "samples").resolve()):
+        reasons.append("공개 샘플 (엔진 실행이 아님)")
+    if kst_date(freshness.as_of) != day:
+        reasons.append(f"freshness.json 의 as_of({kst_date(freshness.as_of)})가 폴더 날짜와 다름")
+    manifest_path = run / "manifest.json"
+    if not manifest_path.exists():
+        reasons.append("manifest.json 없음 (리플레이 실행 범위를 확인할 수 없음)")
+    else:
+        m = Manifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+        if (m.from_, m.to) != (FULL_FROM, FULL_TO):
+            reasons.append(f"부분 기간 실행 ({m.from_} ~ {m.to})")
+        if day != m.to:
+            reasons.append(f"실행의 마지막 날({m.to})이 아님")
+        if day not in m.dates:
+            reasons.append("manifest 에 없는 날 (이전 실행이 남긴 파일)")
+        if freshness.runner != m.runner:
+            reasons.append(f"판정기가 다름 (freshness {freshness.runner} · manifest {m.runner})")
+    run_json = run / "run.json"
+    if not run_json.exists():
+        reasons.append("run.json 없음 (초안 · 매퍼 상한 등 실행 조건을 확인할 수 없음)")
+    else:
+        info = json.loads(run_json.read_text(encoding="utf-8"))
+        limits = info.get("limits")
+        if not isinstance(limits, list):
+            reasons.append("run.json 형식이 다름")
+        elif limits:
+            reasons.append("실행 조건 미달: " + " · ".join(map(str, limits)))
+    return reasons
+
+
 def _rate(c: Counter, n: int) -> str:
     return f"{c[MATCH]}/{n}" + (f" ({c[MATCH] / n:.0%})" if n else "")
 
 
-def render(s: Score, run: Path, truth_path: Path) -> str:
+def render(s: Score, run: Path, truth_path: Path, conditions: list[str] | None = None) -> str:
     lines = [f"# 최신화 채점 — {s.day}", "",
              f"- 입력: `{run.name}/{s.day}/freshness.json` · 정답 `{truth_path.name}`",
-             "- 기준: docs/05_evaluation.md 6절. 「보류」는 엔진의 확인 필요 (맞고 틀림에 넣지 않음)", "",
+             "- 기준: docs/05_evaluation.md 6절. 「보류」는 엔진의 확인 필요 (맞고 틀림에 넣지 않음)", ""]
+    if conditions:
+        lines += ["> **기능 검증용 — 실제 측정값으로 쓰지 않는다.**", ">"] + [f"> - {r}" for r in conditions] + [""]
+    elif conditions is not None:
+        lines += ["- 실행 조건: 전체 기간 · 마지막 날 · 실행 조건 충족 (run.json limits 없음) → 측정", ""]
+    lines += [
              "| 지표 | 일치 / 정답 | 보류 | 불일치 | 놓침 | 오탐 |", "|---|---|---|---|---|---|"]
     for m in ("고칠 곳", "소급 대상", "반영 확인"):
         c = s.counts(m)
@@ -232,8 +296,14 @@ def main(argv: list[str] | None = None) -> int:
               "python scripts/build_freshness_truth.py · python -m eval.replay", file=sys.stderr)
         return 1
     s = score(freshness, truth)
+    try:
+        conditions = run_conditions(run, day, freshness)
+    except (OSError, ValueError) as error:          # manifest · run.json 이 깨졌으면 측정으로 보지 않는다
+        conditions = [f"실행 정보를 읽지 못함 ({type(error).__name__})"]
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(render(s, run, truth_path), encoding="utf-8", newline="\n")
+    out.write_text(render(s, run, truth_path, conditions), encoding="utf-8", newline="\n")
+    if conditions:
+        print("기능 검증용 (측정 아님): " + " / ".join(conditions))
     for m in ("고칠 곳", "소급 대상", "반영 확인"):
         c = s.counts(m)
         print(f"{m}: {_rate(c, s.denominator(m))} · 보류 {c[HOLD]} · 불일치 {c[WRONG]} · 놓침 {c[MISS]} · 오탐 {c[FALSE]}")
