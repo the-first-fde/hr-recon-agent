@@ -98,7 +98,7 @@ def test_cells_sections_and_normalized_values(kb):
     assert module.check_reflection(proposal('field_values', fields={'담당': 'Other'}), kb, instant(11).date()).status == '남음'
 
 
-@pytest.mark.parametrize('method', ['field_contains', 'text', 'new_item'])
+@pytest.mark.parametrize('method', ['text', 'new_item'])
 def test_changed_language_needs_review(kb, method):
     p = proposal(method)
     data = p.model_dump()
@@ -106,13 +106,14 @@ def test_changed_language_needs_review(kb, method):
         data['check']['keywords'] = ['other wording']
     elif method == 'text':
         data['check']['text'] = 'other wording'
-    else:
-        data['check']['fields'] = {'비고': 'other wording'}
     result = module.check_reflection(ChangeProposal.model_validate(data), kb, instant(11).date())
-    if method == 'field_contains':
-        assert result.status == '반영됨' and result.reason is None
-    else:
-        assert result.status == '확인 필요' and result.reason
+    assert result.status == '확인 필요' and result.reason
+
+
+def test_changed_field_language_is_reflected(kb):
+    p = proposal(fields={'비고': 'other wording'})
+    result = module.check_reflection(p, kb, instant(11).date())
+    assert result.status == '반영됨' and result.reason is None
 
 
 def test_unchanged_relevant_field_stays_pending(kb):
@@ -558,4 +559,52 @@ def test_e814_changed_then_reverted_column_is_not_confirmed(e814_kb):
     p = e814_pending(proposal(fields={'비고': 'different draft'}))
     result = module.reflect(p, knowledge, [], {}, instant(12), {})
     assert result.reflection.status == '남음'
+    assert (result.judgement, result.reason) == (p.judgement, p.reason)
+
+
+@pytest.mark.parametrize('missing_row', [False, True])
+def test_e814_r2_promoted_proposal_rejudged_after_reversion(e814_kb, missing_row):
+    p = e814_pending(proposal(fields={'비고': 'different draft'}))
+    promoted = module.reflect(p, e814_kb, [], {}, instant(11), {})
+    assert promoted.reflection.status == '반영됨' and promoted.judgement == '확정'
+    third = e814_kb.docs[2].model_copy(update={
+        'body': HEADER if missing_row else OLD,
+        'item_ids': () if missing_row else ('ON-01', 'ON-02')})
+    knowledge = KnowledgeBase((e814_kb.docs[0], e814_kb.docs[1], third, e814_kb.docs[3]))
+    result = module.reflect(promoted, knowledge, [], {}, instant(12), {})
+    assert result.reflection.status == ('확인 필요' if missing_row else '남음')
+    assert result.judgement == '확인 필요' and result.reason == '대상 항목 메타데이터 없음 — 후보'
+    unpromoted = module.reflect(p, knowledge, [], {}, instant(12), {})
+    assert result.reflection == unpromoted.reflection
+    assert (unpromoted.judgement, unpromoted.reason) == (p.judgement, p.reason)
+    assert result == module.reflect(result, knowledge, [], {}, instant(12), {})
+
+
+@pytest.mark.parametrize('method', ['field_contains', 'field_values'])
+def test_e814_r2_missing_baseline_row_does_not_confirm(kb, method):
+    old = kb.docs[0].model_copy(update={'body': HEADER})
+    knowledge = KnowledgeBase((old,) + kb.docs[1:])
+    p = e814_pending(proposal(method, fields={'비고': 'different draft'}))
+    result = module.reflect(p, knowledge, [], {}, instant(11), {})
+    assert result.reflection.status == ('확인 필요' if method == 'field_contains' else '남음')
+    assert (result.judgement, result.reason) == (p.judgement, p.reason)
+
+
+def test_e814_r2_nonreflected_metadata_confirmation_is_preserved(kb):
+    source = kb.docs[2].model_copy(update={'item_ids': ('ON-01',)})
+    knowledge = KnowledgeBase(kb.docs[:2] + (source,))
+    result = module.reflect(proposal(), knowledge, [], {}, instant(), {})
+    assert result.reflection.status == '남음'
+    assert result.judgement == '확정' and result.reason is None
+
+
+@pytest.mark.parametrize('declined', [False, True])
+def test_e814_r2_pending_judgement_does_not_recalculate(kb, monkeypatch, declined):
+    def forbidden(*args, **kwargs):
+        raise AssertionError('pending proposal must not be rejudged')
+    monkeypatch.setattr(module, 'judge_impacts', forbidden)
+    p = e814_pending(proposal())
+    decisions = {p.proposal_id: decision(p.proposal_id)} if declined else {}
+    result = module.reflect(p, kb, [], {}, instant(11) if declined else instant(), decisions)
+    assert result.reflection.status == ('반영하지 않음' if declined else '남음')
     assert (result.judgement, result.reason) == (p.judgement, p.reason)
