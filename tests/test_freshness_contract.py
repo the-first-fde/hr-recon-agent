@@ -68,7 +68,16 @@ def test_v32_story_across_days():
     tpl = [p for p in f18.proposals if p.target.doc_id == "onboarding-checklist"]
     assert sorted(((p.target.item_id or ""), p.op) for p in tpl) == [
         ("", "add"), ("", "add"), ("ON-24", "modify"), ("ON-46", "modify"), ("ON-47", "modify")]
-    assert {p.reflection.status for p in f18.proposals} == {"남음"}
+    # 반영 확인은 만든 날부터 (E8-06): 온보딩 페이지 양식은 원본이 없어 첫날부터 확인 필요, 나머지는 남음
+    assert {(p.target.doc_id, p.reflection.status) for p in f18.proposals} == {
+        ("onboarding-checklist", "남음"), ("onboarding-page-template", "확인 필요"), ("security-training-page", "남음")}
+    assert all(p.reflection.checked_on == DAYS[0] for p in f18.proposals)
+    # E8-03: 근거 정책 문서 item_ids 가 비어 있으면 RAG 후보일 뿐 → 11-18 은 모두 확인 필요 + 이유
+    assert all(p.judgement == "확인 필요" and p.reason for p in f18.proposals)
+    for f in (f19, f23):   # v3.2 부터 체크리스트는 판 차이로 확정, 판이 없는 문서 2곳은 여전히 후보
+        assert sorted((p.target.doc_id, p.judgement) for p in f.proposals) == [
+            *[("onboarding-checklist", "확정")] * 5, ("onboarding-page-template", "확인 필요"),
+            ("security-training-page", "확인 필요")]
     assert {(r.name, r.item_id, r.due, r.status) for p in f18.proposals for r in p.retro} == {
         ("채다온", None, None, "확인 필요")}
 
@@ -124,8 +133,8 @@ def test_field_contains_matches_after_normalization():
     (lambda s: _p(s, "ON-24").update(evidence_refs=[]), "at least 1"),               # 근거 없는 제안 없음
     (lambda s: _p(s, "ON-24").update(proposed=None), "modify 는 current · proposed"),
     (lambda s: _p(s, "ON-24").update(quote="가" * 61), "at most 60"),
-    (lambda s: _p(s, "ON-24").update(judgement="확인 필요"), "reason"),             # 확인 필요엔 이유
-    (lambda s: _p(s, "ON-24").update(reason="왜"), "reason"),                        # 확정엔 이유 없음
+    (lambda s: _p(s, "ON-24").update(reason=None), "reason"),                        # 확인 필요엔 이유
+    (lambda s: _p(s, "ON-24").update(judgement="확정"), "reason"),                   # 확정엔 이유 없음
     (lambda s: _p(s, "ON-24")["target"].pop("owner"), "Field required"),             # 초안을 받을 사람
     (lambda s: _p(s, "ON-24")["reflection"].update(status="고침"), "Input should be"),
     (lambda s: _p(s, "ON-24")["reflection"].update(status="반영하지 않음"), "decision"),
@@ -211,10 +220,11 @@ def test_unresolved_signal_keeps_only_reason(d18):
 
 def test_reflection_needs_reason_when_unsure(d18):
     # 원본이 기준과 다르게 바뀌면 확인 필요 + 이유 (ADR-006 4 · ADR-007 3)
+    before = d18["summary"]["reflection"]["확인 필요"]   # 온보딩 페이지 양식은 첫날부터 확인 필요
     _p(d18, "ON-47")["reflection"].update(status="확인 필요", observed="비고: 1회차에 승인 도구 안내",
                                           reason="비고가 바뀌었지만 제안 문장이 그대로 들어 있지 않음")
     _resum(d18)
-    assert FreshnessFile.model_validate(d18).summary.reflection["확인 필요"] == 1
+    assert FreshnessFile.model_validate(d18).summary.reflection["확인 필요"] == before + 1
 
 
 def test_source_must_match_signal_knowledge(d18):
