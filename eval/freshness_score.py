@@ -23,7 +23,6 @@ from pathlib import Path
 from recon.output import ChangeProposal, FreshnessFile, read_freshness
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_RUN = ROOT / "out/replay/pipeline"
 DEFAULT_TRUTH = ROOT / "data/ground_truth/freshness_truth.json"
 DEFAULT_OUT = ROOT / "out/freshness_score.md"
 UNSURE = "확인 필요"
@@ -199,28 +198,46 @@ def last_day(run: Path) -> date:
     return date.fromisoformat(days[-1])
 
 
+def _inside(path: Path, *roots: Path) -> Path:
+    """링크를 풀어 저장소의 허용 폴더 안인지 본다. 밖이면 ValueError (Sonar S8707, mapper_eval 과 같은 방식)."""
+    resolved = path.resolve()
+    if resolved.is_symlink():
+        raise ValueError("unresolved_symlink")
+    if not any(resolved.is_relative_to(root.resolve()) for root in roots):
+        raise ValueError("path_outside_repo")
+    return resolved
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="최신화 채점 → out/freshness_score.md")
-    ap.add_argument("--run", type=Path, default=DEFAULT_RUN, help="리플레이 출력 폴더 (날짜별 freshness.json)")
-    ap.add_argument("--truth", type=Path, default=DEFAULT_TRUTH)
+    ap.add_argument("--run", type=Path, help="리플레이 출력 폴더 (out 또는 docs/samples 아래, 기본 out/replay/pipeline)")
+    ap.add_argument("--truth", type=Path, help="정답 JSON (data 아래, 기본 data/ground_truth/freshness_truth.json)")
     ap.add_argument("--day", type=date.fromisoformat, help="채점할 날 (기본: 실행의 마지막 날)")
-    ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--out", type=Path, help="보고서 (out 아래, 기본 out/freshness_score.md)")
     args = ap.parse_args(argv)
+    out_root = ROOT / "out"
     try:
-        truth = json.loads(args.truth.read_text(encoding="utf-8"))
-        day = args.day or last_day(args.run)
-        freshness = read_freshness(args.run / day.isoformat() / "freshness.json")
+        run = _inside(args.run or out_root / "replay" / "pipeline", out_root, ROOT / "docs" / "samples")
+        truth_path = _inside(args.truth or ROOT / "data" / "ground_truth" / DEFAULT_TRUTH.name, ROOT / "data")
+        out = _inside(args.out or out_root / DEFAULT_OUT.name, out_root)
+    except (OSError, ValueError):
+        print("invalid_path: --run 은 out · docs/samples, --truth 는 data, --out 은 out 아래", file=sys.stderr)
+        return 1
+    try:
+        truth = json.loads(truth_path.read_text(encoding="utf-8"))
+        day = args.day or last_day(run)
+        freshness = read_freshness(run / day.isoformat() / "freshness.json")
     except (OSError, ValueError, KeyError) as error:
         print(f"freshness_score_input_unavailable: {type(error).__name__} → "
               "python scripts/build_freshness_truth.py · python -m eval.replay", file=sys.stderr)
         return 1
     s = score(freshness, truth)
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(render(s, args.run, args.truth), encoding="utf-8", newline="\n")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(render(s, run, truth_path), encoding="utf-8", newline="\n")
     for m in ("고칠 곳", "소급 대상", "반영 확인"):
         c = s.counts(m)
         print(f"{m}: {_rate(c, s.denominator(m))} · 보류 {c[HOLD]} · 불일치 {c[WRONG]} · 놓침 {c[MISS]} · 오탐 {c[FALSE]}")
-    print(f"→ {args.out}")
+    print(f"→ {out.relative_to(ROOT.resolve()).as_posix()}")
     return 0
 
 

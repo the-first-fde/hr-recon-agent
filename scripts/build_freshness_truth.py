@@ -54,10 +54,25 @@ def _table(body: str) -> list[dict[str, str]]:
 
 
 def _retro_name(body: str) -> str:
-    m = re.search(r"적용 대상은 (\S+?) 한 명", body) or re.search(r"(\S+?)에게 소급 적용", body)
-    if not m:
-        raise ValueError("「진행 중인 입사자 반영」에서 소급 대상 이름을 찾지 못함")
-    return m.group(1)
+    """「적용 대상은 이름 한 명」 또는 「이름에게 소급 적용」. 정규식 대신 나눠 읽는다 (Sonar S8786)."""
+    _, sep, tail = body.partition("적용 대상은 ")
+    words = tail.split()
+    if sep and words[1:2] == ["한"]:
+        return words[0]
+    head, sep, _ = body.partition("에게 소급 적용")
+    if sep and head.split():
+        return head.split()[-1]
+    raise ValueError("「진행 중인 입사자 반영」에서 소급 대상 이름을 찾지 못함")
+
+
+def _inside(path: Path, *roots: Path) -> Path:
+    """링크를 풀어 저장소의 허용 폴더 안인지 본다. 밖이면 ValueError (Sonar S8707, mapper_eval 과 같은 방식)."""
+    resolved = path.resolve()
+    if resolved.is_symlink():
+        raise ValueError("unresolved_symlink")
+    if not any(resolved.is_relative_to(root.resolve()) for root in roots):
+        raise ValueError("path_outside_repo_data")
+    return resolved
 
 
 def parse(text: str) -> dict:
@@ -98,22 +113,30 @@ def add_supplement(truth: dict, folder: Path) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--src", type=Path)
-    ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
-    ap.add_argument("--supplement", type=Path, help="보충 자료 폴더 (예: data/raw/보충)")
+    ap.add_argument("--src", type=Path, help="04 변경 기록 (data/raw 아래)")
+    ap.add_argument("--out", type=Path, help="정답 JSON (data/ground_truth 아래, 기본 freshness_truth.json)")
+    ap.add_argument("--supplement", type=Path, help="보충 자료 폴더 (data/raw 아래, 예: data/raw/보충)")
     args = ap.parse_args(argv)
-    src = args.src or next(iter(sorted(ROOT.glob(DEFAULT_GLOB))), None)
+    raw, truth_dir = ROOT / "data" / "raw", ROOT / "data" / "ground_truth"
+    try:
+        src = args.src or next(iter(sorted(ROOT.glob(DEFAULT_GLOB))), None)
+        src = _inside(src, raw) if src is not None else None
+        out = _inside(args.out or truth_dir / DEFAULT_OUT.name, truth_dir)
+        supplement = _inside(args.supplement, raw) if args.supplement is not None else None
+    except (OSError, ValueError):
+        print("invalid_path: --src · --supplement 는 data/raw, --out 은 data/ground_truth 아래", file=sys.stderr)
+        return 1
     if src is None or not src.exists():
         print("04 변경 기록이 없습니다 (data/raw/02_온보딩/04_*)", file=sys.stderr)
         return 1
     truth = parse(src.read_text(encoding="utf-8"))
-    if args.supplement is not None:
-        truth = add_supplement(truth, args.supplement)
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(truth, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+    if supplement is not None:
+        truth = add_supplement(truth, supplement)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(truth, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
     scope = [c for c in truth["changes"] if c["in_scope"]]
     print(f"고칠 곳 {len(scope)} (범위 밖 {len(truth['changes']) - len(scope)}) · 다른 문서 {len(truth['targets'])}"
-          f" · 소급 {len(truth['retro'])} → {args.out}")
+          f" · 소급 {len(truth['retro'])} → {out.relative_to(ROOT.resolve()).as_posix()}")
     return 0
 
 

@@ -105,17 +105,36 @@ def test_change_before_signal_date_is_not_scored():
     assert not any("v9" in r.key for r in fs.score(sample("2026-11-23"), early).rows)
 
 
-def test_cli_writes_markdown_and_rejects_missing_truth(tmp_path, capsys):
-    path = tmp_path / "truth.json"
-    path.write_text(json.dumps(truth(), ensure_ascii=False), encoding="utf-8")
-    out = tmp_path / "score.md"
-    assert fs.main(["--run", str(SAMPLES), "--truth", str(path), "--out", str(out)]) == 0
-    text = out.read_text(encoding="utf-8")
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    """합성 저장소: 샘플을 out/replay 로, 합성 정답을 data/ground_truth 로."""
+    import shutil
+    shutil.copytree(SAMPLES, tmp_path / "out/replay/pipeline")
+    (tmp_path / "data/ground_truth").mkdir(parents=True)
+    (tmp_path / "data/ground_truth/freshness_truth.json").write_text(
+        json.dumps(truth(), ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(fs, "ROOT", tmp_path)
+    return tmp_path
+
+
+def test_cli_defaults_write_markdown_and_missing_truth_stops(repo, capsys):
+    assert fs.main([]) == 0
+    text = (repo / "out/freshness_score.md").read_text(encoding="utf-8")
     assert "# 최신화 채점 — 2026-11-23" in text and "| 고칠 곳 | 5/7 (71%) |" in text
-    assert "고칠 곳: 5/7" in capsys.readouterr().out
-    assert fs.main(["--run", str(SAMPLES), "--truth", str(tmp_path / "none.json"),
-                    "--out", str(tmp_path / "x.md")]) == 1
-    assert not (tmp_path / "x.md").exists()
+    out = capsys.readouterr().out
+    assert "고칠 곳: 5/7" in out and str(repo) not in out      # 로컬 절대 경로를 찍지 않는다
+    (repo / "data/ground_truth/freshness_truth.json").unlink()
+    assert fs.main(["--out", str(repo / "out/x.md")]) == 1
+    assert not (repo / "out/x.md").exists()
+
+
+@pytest.mark.parametrize("option,where", [("--run", "outside_run"), ("--truth", "outside.json"),
+                                          ("--out", "data/score.md"), ("--run", "data")])
+def test_cli_rejects_paths_outside_allowed_folders(repo, tmp_path_factory, capsys, option, where):
+    outside = tmp_path_factory.mktemp("outside") / where if not where.startswith("data") else repo / where
+    assert fs.main([option, str(outside)]) == 1
+    assert "invalid_path" in capsys.readouterr().err
+    assert not (repo / "out/freshness_score.md").exists()
 
 
 def test_empty_engine_output_is_flagged_as_not_a_measurement(tmp_path):
@@ -170,10 +189,28 @@ def test_truth_builder_rule_page_only_when_stated_and_supplement_needs_13(tmp_pa
     assert bt.add_supplement(t, tmp_path)["targets"][-1]["reflection"] == "확인 필요"
 
 
-def test_truth_builder_cli_writes_utf8_lf(tmp_path):
-    src = tmp_path / "04_합성_변경기록.md"
-    src.write_text(SYNTHETIC_LOG, encoding="utf-8")
-    out = tmp_path / "truth.json"
-    assert bt.main(["--src", str(src), "--out", str(out)]) == 0
-    raw = out.read_bytes()
+def test_truth_builder_cli_writes_utf8_lf(tmp_path, monkeypatch):
+    raw_dir = tmp_path / "data/raw/02_합성"
+    raw_dir.mkdir(parents=True)
+    (raw_dir / "04_합성_변경기록.md").write_text(SYNTHETIC_LOG, encoding="utf-8")
+    monkeypatch.setattr(bt, "ROOT", tmp_path)
+    assert bt.main([]) == 0
+    raw = (tmp_path / "data/ground_truth/freshness_truth.json").read_bytes()
     assert b"\r\n" not in raw and json.loads(raw.decode("utf-8"))["changes"][0]["item_id"] == "ON-15"
+
+
+@pytest.mark.parametrize("option,where", [("--src", "elsewhere/04.md"), ("--out", "out/truth.json"),
+                                          ("--supplement", "data/ground_truth"), ("--out", "data/raw/t.json")])
+def test_truth_builder_rejects_paths_outside_data(tmp_path, monkeypatch, capsys, option, where):
+    raw_dir = tmp_path / "data/raw/02_합성"
+    raw_dir.mkdir(parents=True)
+    (raw_dir / "04_합성_변경기록.md").write_text(SYNTHETIC_LOG, encoding="utf-8")
+    monkeypatch.setattr(bt, "ROOT", tmp_path)
+    assert bt.main([option, str(tmp_path / where)]) == 1
+    assert "invalid_path" in capsys.readouterr().err
+    assert not (tmp_path / "data/ground_truth").exists()
+
+
+def test_retro_name_needs_one_of_two_phrases():
+    with pytest.raises(ValueError):
+        bt._retro_name("진행 중인 입사자 반영 문단이 없음")
