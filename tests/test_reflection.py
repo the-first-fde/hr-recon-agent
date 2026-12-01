@@ -1,0 +1,405 @@
+"""E8-06: 합성 지식과 결정으로 일별 반영 확인을 검증한다."""
+import socket
+from datetime import date, datetime
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from recon import reflection as module
+from recon.judge import KST
+from recon.knowledge import KnowledgeBase, KnowledgeDoc
+from recon.models import Case
+from recon.output import ChangeProposal, Decision
+
+
+def instant(day=10):
+    return datetime(2026, 2, day, 18, tzinfo=KST)
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    def blocked(*args, **kwargs):
+        raise AssertionError('network forbidden')
+    monkeypatch.setattr(socket, 'socket', blocked)
+
+
+def document(version, start, end, body, items=('ON-01',), id_='synthetic-template'):
+    return KnowledgeDoc(id=id_, kind='template' if id_ == 'synthetic-template' else 'policy',
+                        title='Synthetic', source='synthetic:source', version=version,
+                        effective_from=date(2026, 2, start), effective_to=date(2026, 2, end) if end else None,
+                        item_ids=items, access_scope='code_only', body=body, path=Path('synthetic.md'))
+
+
+HEADER = '| ID | 항목 | 담당 | 비고 |\n| --- | --- | --- | --- |\n'
+OLD = '## Alpha\n' + HEADER + '| ON-01 | Setup | HR | original |\n| ON-02 | Remove | HR | old |\n## Beta\n' + HEADER
+NEW = '## Alpha\n' + HEADER + '| ON-01 | Setup | HR | safer setup (v2). |\n| ON-03 | security training | HR | new |\n## Beta\n' + HEADER + '| ON-04 | security training | HR | other section |\n'
+
+
+@pytest.fixture
+def kb():
+    return KnowledgeBase((document('v1', 1, 11, OLD, ('ON-01', 'ON-02')),
+                          document('v2', 11, None, NEW, ('ON-01', 'ON-03', 'ON-04')),
+                          document('p1', 5, None, 'Synthetic policy', ('ON-03',), 'synthetic-policy')))
+
+
+def proposal(method='field_contains', **check):
+    op = 'add' if method == 'new_item' else 'remove' if method == 'item_presence' else 'modify'
+    item = None if op == 'add' or method in {'text', 'template_version'} else 'ON-02' if op == 'remove' else 'ON-01'
+    defaults = dict(method=method, item_id=item, expect_present=None, keywords=[], fields={}, version=None, text=None)
+    defaults.update({'field_contains': dict(fields={'비고': 'safer setup'}),
+                     'field_values': dict(fields={'담당': 'HR'}),
+                     'new_item': dict(keywords=['security', 'training']),
+                     'item_presence': dict(expect_present=False),
+                     'text': dict(text='safer setup'),
+                     'template_version': dict(version='v2')}[method])
+    defaults.update(check)
+    anchor = 'new-1' if op == 'add' else item or 'part-1'
+    return ChangeProposal.model_validate(dict(
+        proposal_id=f'synthetic-template@synthetic-policy@p1/{anchor}/{op}', signal_id=None,
+        source=dict(doc_id='synthetic-policy', version='p1', effective_from=date(2026, 2, 5), effective_to=None),
+        target=dict(doc_id='synthetic-template', title='Synthetic', version='v1', item_id=item, section='Alpha', owner='HR'),
+        op=op, current=None if op == 'add' else 'original', proposed=None if op == 'remove' else 'Synthetic proposed',
+        check=defaults, evidence_refs=['synthetic:source'], quote=None, judgement='확정', reason=None, retro=[],
+        reflection=dict(status='남음', checked_on=None, observed_version=None, observed=None, new_item_id=None, reason=None, decision=None)))
+
+
+def decision(pid, day=11, note=None):
+    return Decision(proposal_id=pid, decision='반영하지 않음', by='Synthetic owner', at=instant(day), note=note, ref='synthetic:decision')
+
+
+def person(updated=True):
+    return Case(case_id='synthetic-1', name='Synthetic Person', confirmed_on=date(2026, 1, 1),
+                start_on=date(2026, 2, 1), first_office_day=date(2026, 2, 2), leader='Synthetic Leader',
+                career=False, laptop=False, template_version='v1',
+                template_history=[{'from': '2026-02-01', 'version': 'v1'}] +
+                ([{'from': '2026-02-11', 'version': 'v2'}] if updated else []))
+
+
+@pytest.mark.parametrize('method', ['field_contains', 'new_item', 'item_presence', 'text', 'template_version'])
+def test_daily_methods(kb, method):
+    p = proposal(method)
+    before = module.check_reflection(p, kb, instant().date())
+    after = module.check_reflection(p, kb, instant(11).date())
+    assert before.status == '남음'
+    assert after.status == '반영됨' and after.checked_on == date(2026, 2, 11)
+    assert after.observed_version == 'v2'
+    assert after.new_item_id == ('ON-03' if method == 'new_item' else None)
+
+
+def test_cells_sections_and_normalized_values(kb):
+    template = kb.effective('synthetic-template', instant(11).date())
+    assert module.row_cells(template, 'ON-01')['담당'] == 'HR'
+    assert module.row_cells(template, 'ON-56') is None
+    assert module.section_items(template, 'Alpha (v2).') == ('ON-01', 'ON-03')
+    assert module.section_items(template, 'absent') == ()
+    assert module.check_reflection(proposal('field_values', fields={'비고': 'safer setup'}), kb, instant(11).date()).status == '반영됨'
+    assert module.check_reflection(proposal('field_values', fields={'담당': 'Other'}), kb, instant(11).date()).status == '남음'
+
+
+@pytest.mark.parametrize('method', ['field_contains', 'text', 'new_item'])
+def test_changed_language_needs_review(kb, method):
+    p = proposal(method)
+    data = p.model_dump()
+    if method == 'new_item':
+        data['check']['keywords'] = ['other wording']
+    elif method == 'text':
+        data['check']['text'] = 'other wording'
+    else:
+        data['check']['fields'] = {'비고': 'other wording'}
+    result = module.check_reflection(ChangeProposal.model_validate(data), kb, instant(11).date())
+    assert result.status == '확인 필요' and result.reason
+
+
+def test_unchanged_relevant_field_stays_pending(kb):
+    p = proposal(fields={'담당': 'Other'})
+    assert module.check_reflection(p, kb, instant(11).date()).status == '남음'
+
+
+@pytest.mark.parametrize('fields', [{'missing': 'x'}, {'비고': 'x', 'missing': 'x'}])
+def test_missing_column(kb, fields):
+    result = module.check_reflection(proposal(fields=fields), kb, instant(11).date())
+    assert result.status == '확인 필요' and result.reason
+
+
+def test_missing_row_and_document(kb):
+    data = proposal().model_dump()
+    data['target']['item_id'] = data['check']['item_id'] = 'ON-56'
+    data['proposal_id'] = data['proposal_id'].replace('ON-01', 'ON-56')
+    assert module.check_reflection(ChangeProposal.model_validate(data), kb, instant(11).date()).status == '확인 필요'
+    result = module.check_reflection(proposal(), KnowledgeBase(()), instant().date())
+    assert result.status == '확인 필요' and result.reason and result.observed_version is None
+
+
+def test_ambiguous_new_items(kb):
+    second = kb.docs[1].model_dump()
+    second['body'] = NEW.replace('## Beta\n', '| ON-05 | security training | HR | duplicate |\n## Beta\n')
+    second['item_ids'] += ('ON-05',)
+    result = module.check_reflection(proposal('new_item'), KnowledgeBase((kb.docs[0], KnowledgeDoc.model_validate(second))), instant(11).date())
+    assert result.status == '확인 필요' and result.reason and result.new_item_id is None
+
+
+def test_old_keyword_item_is_not_new(kb):
+    p = proposal('new_item', keywords=['Setup'])
+    assert module.check_reflection(p, kb, instant(11).date()).status == '확인 필요'
+
+
+def test_decisions_loading_time_duplicates_and_safe_logs(tmp_path, caplog):
+    p = proposal()
+    path = tmp_path / 'decisions.jsonl'
+    assert module.load_decisions(path, instant(11)) == {}
+    first = decision(p.proposal_id, 10)
+    lines = [decision(p.proposal_id, 12).model_dump_json(), '{PRIVATE broken',
+             first.model_dump_json(), decision(p.proposal_id, 11).model_dump_json(),
+             decision('synthetic-unknown', 10).model_dump_json(),
+             first.model_dump_json().replace('+09:00', '')]
+    path.write_text('\n'.join(lines))
+    loaded = module.load_decisions(path, instant(11))
+    assert loaded[p.proposal_id] == first
+    module.reflect(p, kb=KnowledgeBase(()), cases=[], rules={}, as_of=instant(11), decisions=loaded)
+    assert 'PRIVATE' not in caplog.text and 'synthetic-unknown' not in caplog.text
+    assert 'line=2' in caplog.text and 'line=6' in caplog.text
+
+
+def test_decision_wins_without_reading_target(kb, monkeypatch):
+    p = proposal()
+    def forbidden(*args):
+        raise AssertionError('target comparison forbidden')
+    monkeypatch.setattr(module, 'check_reflection', forbidden)
+    d = decision(p.proposal_id, note='synthetic@example.com')
+    result = module.reflect(p, kb, [], {}, instant(11), {p.proposal_id: d})
+    assert result.reflection.status == '반영하지 않음'
+    assert 'synthetic@example.com' not in result.reflection.decision.note
+    assert result.target == p.target and result.current == p.current
+
+
+def test_future_decision_ignored(kb):
+    p = proposal()
+    result = module.reflect(p, kb, [], {}, instant(11), {p.proposal_id: decision(p.proposal_id, 12)})
+    assert result.reflection.status == '반영됨'
+
+
+def test_add_retro_daily_recalculation_and_null_allowed(kb):
+    # E8-03 uses the checklist document ID for case activation.
+    docs = [d.model_dump() for d in kb.docs]
+    for d in docs[:2]:
+        d['id'] = 'onboarding-checklist'
+    knowledge = KnowledgeBase(tuple(KnowledgeDoc.model_validate(d) for d in docs))
+    data = proposal('new_item').model_dump()
+    data['target']['doc_id'] = 'onboarding-checklist'
+    data['proposal_id'] = data['proposal_id'].replace('synthetic-template', 'onboarding-checklist')
+    p = ChangeProposal.model_validate(data)
+    rules = {'items': [{'id': 'ON-03', 'retro_due': '2026-02-20'}]}
+    result = module.reflect(p, knowledge, [person()], rules, instant(11), {})
+    assert result.reflection.new_item_id == 'ON-03'
+    assert result.retro[0].item_id == 'ON-03' and result.retro[0].status == '반영됨'
+    pending = module.reflect(p, knowledge, [person(False)], rules, instant(11), {})
+    assert pending.retro[0].item_id is None and pending.retro[0].status == '확인 필요'
+    declined = module.reflect(result, knowledge, [person()], rules, instant(12), {p.proposal_id: decision(p.proposal_id)})
+    assert declined.reflection.status == '반영하지 않음' and declined.retro[0].item_id is None
+    rollback = module.reflect(result, knowledge, [person()], rules, instant(), {})
+    assert rollback.reflection.status == '남음' and all(r.item_id is None for r in rollback.retro)
+    for field in ('current', 'proposed', 'check', 'judgement', 'source', 'target'):
+        assert getattr(result, field) == getattr(p, field)
+
+
+@pytest.mark.parametrize('always', [False, True])
+def test_validation_failure_fallback(kb, monkeypatch, caplog, always):
+    p = proposal()
+    original = module.check_reflection
+    def broken(*args):
+        return original(*args).__class__.model_validate({})
+    monkeypatch.setattr(module, 'check_reflection', broken)
+    if always:
+        def bad(*args, **kwargs):
+            raise ValidationError.from_exception_data('Synthetic', [])
+        monkeypatch.setattr(module, '_rebuild', bad)
+    result = module.reflect(p, kb, [], {}, instant(11), {})
+    assert result == p if always else result.reflection.status == '확인 필요'
+    assert 'fields=' in caplog.text
+
+
+def test_internal_error_is_not_swallowed(kb, monkeypatch):
+    def broken(*args):
+        raise RuntimeError('synthetic bug')
+    monkeypatch.setattr(module, 'check_reflection', broken)
+    with pytest.raises(RuntimeError):
+        module.reflect(proposal(), kb, [], {}, instant(11), {})
+
+
+def with_docs(kb, **updates):
+    docs = list(kb.docs)
+    docs[1] = KnowledgeDoc.model_validate(docs[1].model_dump() | updates)
+    return KnowledgeBase(tuple(docs))
+
+
+@pytest.mark.parametrize('method', ['field_contains', 'field_values'])
+def test_all_fields_must_match_and_observed_is_redacted(kb, method):
+    private = 'synthetic@example.com'
+    knowledge = with_docs(kb, body=NEW.replace('safer setup (v2).', 'safer setup ' + private))
+    p = proposal(method, fields={'담당': 'Other', '비고': 'safer setup'})
+    result = module.check_reflection(p, knowledge, instant(11).date())
+    assert result.status == ('남음' if method == 'field_values' else '확인 필요')
+    assert private not in result.observed and '[가림]' in result.observed
+
+
+def test_template_order_is_effective_date_not_version_string(kb):
+    knowledge = with_docs(kb, version='v0')
+    assert module.check_reflection(proposal('template_version', version='v1'), knowledge, instant(11).date()).status == '반영됨'
+    assert module.check_reflection(proposal('template_version', version='missing'), knowledge, instant(11).date()).status == '남음'
+
+
+@pytest.mark.parametrize('method', ['new_item', 'text'])
+def test_missing_section_needs_review(kb, method):
+    data = proposal(method).model_dump()
+    data['target']['section'] = 'absent'
+    result = module.check_reflection(ChangeProposal.model_validate(data), kb, instant(11).date())
+    assert result.status == '확인 필요' and result.reason
+
+
+def test_text_matches_only_selected_section_or_full_document(kb):
+    data = proposal('text', text='other section').model_dump()
+    assert module.check_reflection(ChangeProposal.model_validate(data), kb, instant(11).date()).status == '확인 필요'
+    data['target']['section'] = None
+    data['target']['item_id'] = 'ON-01'
+    data['proposal_id'] = data['proposal_id'].replace('part-1', 'ON-01')
+    assert module.check_reflection(ChangeProposal.model_validate(data), kb, instant(11).date()).status == '반영됨'
+
+
+@pytest.mark.parametrize('method', ['field_contains', 'text', 'new_item'])
+def test_unchanged_version_bump_stays_pending(kb, method):
+    knowledge = with_docs(kb, body=OLD, item_ids=kb.docs[0].item_ids)
+    assert module.check_reflection(proposal(method), knowledge, instant(11).date()).status == '남음'
+
+
+def test_new_item_keywords_match_title_only(kb):
+    knowledge = with_docs(kb, body=NEW.replace('| ON-03 | security training | HR | new |',
+                                                             '| ON-03 | unrelated | HR | security training |'))
+    assert module.check_reflection(proposal('new_item'), knowledge, instant(11).date()).status == '확인 필요'
+
+
+def test_missing_baseline_does_not_invent_new_item(kb):
+    knowledge = KnowledgeBase(kb.docs[1:])
+    result = module.check_reflection(proposal('new_item'), knowledge, instant(11).date())
+    assert result.status == '확인 필요' and result.reason
+
+
+def test_new_item_missing_title_column(kb):
+    knowledge = with_docs(kb, body=NEW.replace('항목', 'Other'))
+    result = module.check_reflection(proposal('new_item'), knowledge, instant(11).date())
+    assert result.status == '확인 필요' and result.reason
+
+
+def test_decision_read_error_is_safe(tmp_path, caplog):
+    assert module.load_decisions(tmp_path, instant()) == {}
+    assert 'code=read' in caplog.text and str(tmp_path) not in caplog.text
+
+
+@pytest.mark.parametrize('method', ['field_contains', 'new_item', 'item_presence', 'text', 'template_version'])
+def test_repeated_same_input_and_future_version_isolation(kb, method):
+    p = proposal(method)
+    first = module.reflect(p, kb, [], {}, instant(), {})
+    without_future = KnowledgeBase((kb.docs[0], kb.docs[2]))
+    assert first == module.reflect(p, without_future, [], {}, instant(), {})
+    assert first == module.reflect(first, kb, [], {}, instant(), {})
+    later = module.reflect(first, kb, [], {}, instant(11), {})
+    assert later == module.reflect(later, kb, [], {}, instant(11), {})
+
+
+@pytest.mark.parametrize('always', [False, True])
+def test_add_retro_contract_failure_retries_with_null(kb, monkeypatch, caplog, always):
+    p = proposal('new_item')
+    original, calls = module.retro_targets, []
+    def invalid_once(impact, *args):
+        calls.append(impact.candidate.item_id)
+        if always or len(calls) == 1:
+            raise ValidationError.from_exception_data('Synthetic', [])
+        return original(impact, *args)
+    monkeypatch.setattr(module, 'retro_targets', invalid_once)
+    result = module.reflect(p, kb, [], {}, instant(11), {})
+    assert calls == ['ON-03', None]
+    assert result == p if always else result.reflection.status == '확인 필요'
+    assert 'fields=' in caplog.text
+
+
+def test_modify_and_remove_preserve_retro(kb):
+    for method in ('field_contains', 'item_presence'):
+        p = proposal(method)
+        data = p.model_dump()
+        data['retro'] = [dict(case_id='synthetic-1', name='Synthetic Person', item_id=p.target.item_id,
+                              due=date(2026, 2, 20), status='남음', reason=None, evidence_refs=['synthetic:case'])]
+        p = ChangeProposal.model_validate(data)
+        assert module.reflect(p, kb, [], {}, instant(11), {}).retro == p.retro
+
+
+def test_reject_naive_as_of(kb, tmp_path):
+    with pytest.raises(ValueError, match='timezone-aware'):
+        module.load_decisions(tmp_path / 'absent', datetime(2026, 2, 10))
+    with pytest.raises(ValueError, match='timezone-aware'):
+        module.reflect(proposal(), kb, [], {}, datetime(2026, 2, 10), {})
+
+
+def test_reflected_add_is_rechecked_after_next_day_removal(kb):
+    p = proposal('new_item')
+    reflected = module.reflect(p, kb, [], {}, instant(11), {})
+    second = KnowledgeDoc.model_validate(kb.docs[1].model_dump() | {'effective_to': date(2026, 2, 12)})
+    third = document('v3', 12, None, OLD, ('ON-01', 'ON-02'))
+    knowledge = KnowledgeBase((kb.docs[0], second, third, kb.docs[2]))
+    updated = module.reflect(reflected, knowledge, [], {}, instant(12), {})
+    assert updated.reflection.status == '남음' and updated.reflection.new_item_id is None
+    assert updated.reflection.observed_version == 'v3'
+
+
+def test_r1_missing_retro_source_isolated_and_freshness_written(kb, tmp_path, caplog):
+    from test_proposals import SyntheticCollector
+    from recon.output import FreshnessFile, read_freshness, write_json
+    from recon.proposals import build_freshness
+    data = proposal('new_item').model_dump()
+    data['retro'] = [dict(case_id='synthetic-1', name='Synthetic Person', item_id=None,
+                          due=None, status='확인 필요', reason='Synthetic pending',
+                          evidence_refs=['synthetic:case'])]
+    pending = ChangeProposal.model_validate(data)
+    normal = proposal()
+    proposals = sorted([pending, normal], key=lambda p: p.proposal_id)
+    previous = FreshnessFile(schema_version='1.0', as_of=instant(), runner='pipeline',
+                             rules_version='synthetic', knowledge_version='synthetic',
+                             signals=[], proposals=proposals, summary=FreshnessFile.summarize([], proposals))
+    knowledge = KnowledgeBase(kb.docs[:2])
+    result = build_freshness(SyntheticCollector(), {}, knowledge, instant(11), prev=previous,
+                             drafter=None, runner='pipeline', rules_version='synthetic')
+    path = tmp_path / 'freshness.json'
+    write_json(result, path)
+    restored = read_freshness(path)
+    by_id = {p.proposal_id: p for p in restored.proposals}
+    failed = by_id[pending.proposal_id]
+    assert failed.reflection.status == '확인 필요' and failed.reflection.reason
+    assert failed.reflection.new_item_id is None and failed.retro == pending.retro
+    assert by_id[normal.proposal_id].reflection.status == '반영됨'
+    assert restored.summary.reflection['확인 필요'] == restored.summary.reflection['반영됨'] == 1
+    assert 'synthetic-policy' not in caplog.text
+
+
+def test_r1_escaped_pipe_does_not_split_cells(kb):
+    knowledge = with_docs(kb, body=NEW.replace('| Setup |', r'| Setup \| extended |'))
+    cells = module.row_cells(knowledge.docs[1], 'ON-01')
+    assert cells == {'ID': 'ON-01', '항목': r'Setup \| extended', '담당': 'HR', '비고': 'safer setup (v2).'}
+    assert module.check_reflection(proposal(), knowledge, instant(11).date()).status == '반영됨'
+
+
+@pytest.mark.parametrize('keywords, status', [(['security', 'training'], '반영됨'), (['unmatched'], '확인 필요')])
+def test_r1_unreadable_new_row_does_not_hide_match(kb, keywords, status):
+    knowledge = with_docs(kb, body=NEW.replace('## Alpha\n' + HEADER, '## Alpha\n' + HEADER + '| ON-05 |\n'),
+                          item_ids=kb.docs[1].item_ids + ('ON-05',))
+    result = module.check_reflection(proposal('new_item', keywords=keywords), knowledge, instant(11).date())
+    assert result.status == status
+    assert result.new_item_id == ('ON-03' if status == '반영됨' else None)
+    if status == '확인 필요':
+        assert result.reason == '대상 행 또는 항목 열 없음'
+
+
+def test_r1_retro_internal_error_is_not_swallowed(kb, monkeypatch):
+    def broken(*args):
+        raise RuntimeError('synthetic internal retro bug')
+    monkeypatch.setattr(module, 'retro_targets', broken)
+    with pytest.raises(RuntimeError, match='synthetic internal retro bug'):
+        module.reflect(proposal('new_item'), kb, [], {}, instant(11), {})
