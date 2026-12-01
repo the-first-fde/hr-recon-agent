@@ -334,3 +334,73 @@ def test_on15_retro_due_depends_on_first_case_version(version_knowledge):
                           datetime(2026, 9, 3, 18, tzinfo=KST), knowledge=version_knowledge)
     assert [case.items[0].item_id for case in result.cases] == ["ON-15", "ON-15"]
     assert [case.items[0].due for case in result.cases] == [date(2026, 11, 25), date(2026, 9, 3)]
+
+
+@pytest.mark.parametrize("holiday_type", [set, frozenset])
+@pytest.mark.parametrize(("due_expr", "holidays", "expected"), [
+    ("D+3", {date(2026, 9, 4)}, date(2026, 9, 3)),
+    ("D+6", {date(2026, 9, 4), date(2026, 9, 7)}, date(2026, 9, 3)),
+    ("D-3", {date(2026, 8, 28)}, date(2026, 8, 27)),
+])
+def test_holidays_adjust_regular_due_for_every_case_and_item(
+        holiday_type, due_expr, holidays, expected):
+    collector = SyntheticCollector(cases=[make_case(), make_case("synthetic-2")])
+    rules = make_rules(make_rule(due=due_expr), make_rule("ON-02", due=due_expr))
+    holidays = holiday_type(holidays)
+    before = deepcopy((rules, collector._cases, holidays))
+
+    result = pipeline.run(collector, rules, stamp(7), holidays=holidays)
+
+    assert len(result.cases) == 2
+    for case in result.cases:
+        assert [item.item_id for item in case.items] == ["ON-01", "ON-02"]
+        assert [item.due for item in case.items] == [expected, expected]
+        assert [item.status for item in case.items] == ["지연", "지연"]
+    assert (rules, collector._cases, holidays) == before
+
+
+@pytest.mark.parametrize("holidays", [None, set(), frozenset()])
+def test_no_holidays_preserves_default_result(holidays):
+    collector = SyntheticCollector(cases=[evolving_case()])
+    rules = version_rules()
+    default = pipeline.run(collector, rules, stamp())
+
+    assert pipeline.run(collector, rules, stamp(), holidays=holidays) == default
+
+
+@pytest.mark.parametrize("with_knowledge", [False, True])
+@pytest.mark.parametrize("retro_due", [date(2026, 11, 25), "2026-11-25"])
+def test_holidays_preserve_retro_due(version_knowledge, with_knowledge, retro_due):
+    rules = make_rules(make_rule("ON-30", due="D+0", retro_due=retro_due))
+    result = pipeline.run(
+        SyntheticCollector(cases=[evolving_case()]), rules,
+        datetime(2026, 11, 25, 18, tzinfo=KST),
+        knowledge=version_knowledge if with_knowledge else None,
+        holidays={date(2026, 11, 25), date(2026, 9, 1)})
+
+    assert result.cases[0].items[0].due == date(2026, 11, 25)
+
+
+def test_holidays_adjust_regular_due_of_new_case_with_retro_rule(version_knowledge):
+    case = make_case(start_on=date(2026, 11, 19), template_version="v3.2",
+                     template_history=[])
+    rules = make_rules(make_rule("ON-30", due="D+0", retro_due="2026-11-25"))
+    result = pipeline.run(
+        SyntheticCollector(cases=[case]), rules,
+        datetime(2026, 11, 19, 18, tzinfo=KST), knowledge=version_knowledge,
+        holidays=frozenset({date(2026, 11, 19)}))
+
+    assert result.cases[0].items[0].due == date(2026, 11, 18)
+
+
+@pytest.mark.parametrize("condition", ["career", "laptop"])
+def test_holidays_leave_nonapplicable_due_none(condition):
+    rule = make_rule(condition=condition, due="invalid", retro_due="invalid",
+                     evidence=[{"role": "invalid"}])
+    collector = SyntheticCollector(cases=[make_case(career=False, laptop=False)],
+                                   events=[make_event()])
+    item = pipeline.run(collector, make_rules(rule), stamp(),
+                        holidays={date(2026, 9, 3)}).cases[0].items[0]
+
+    assert (item.applies, item.status, item.due) == (False, "해당 없음", None)
+    assert item.evidence == []
