@@ -35,9 +35,9 @@ def test_cli_drafter_modes_use_synthetic_paths_only(tmp_path, kb, monkeypatch, m
     root = tmp_path / "root"
     mock = root / "data/mock"
     mock.mkdir(parents=True)
-    (mock / "cases.json").write_text("[]")
+    (mock / "cases.json").write_text("[]", encoding="utf-8")
     rules_path = tmp_path / "rules.yaml"
-    rules_path.write_text(yaml.safe_dump({"version": "synthetic", "template": "v1", "items": []}))
+    rules_path.write_text(yaml.safe_dump({"version": "synthetic", "template": "v1", "items": []}), encoding="utf-8")
     monkeypatch.setattr(module, "ROOT", root)
     monkeypatch.setattr(module, "RULES_PATH", rules_path)
     monkeypatch.setattr(module, "MockCollector", lambda path: SyntheticCollector())
@@ -59,9 +59,9 @@ def test_cli_without_knowledge_preserves_status(tmp_path, monkeypatch):
     from eval import replay as module
     mock = tmp_path / "data/mock"
     mock.mkdir(parents=True)
-    (mock / "cases.json").write_text("[]")
+    (mock / "cases.json").write_text("[]", encoding="utf-8")
     rules_path = tmp_path / "rules.yaml"
-    rules_path.write_text(yaml.safe_dump({"version": "synthetic", "template": "v1", "items": []}))
+    rules_path.write_text(yaml.safe_dump({"version": "synthetic", "template": "v1", "items": []}), encoding="utf-8")
     monkeypatch.setattr(module, "ROOT", tmp_path)
     monkeypatch.setattr(module, "RULES_PATH", rules_path)
     monkeypatch.setattr(module, "MockCollector", lambda path: SyntheticCollector())
@@ -83,12 +83,12 @@ def test_r1_bad_knowledge_preserves_default_status(tmp_path, monkeypatch, caplog
     from eval import replay as module
     mock = tmp_path / "data/mock"
     mock.mkdir(parents=True)
-    (mock / "cases.json").write_text("[]")
+    (mock / "cases.json").write_text("[]", encoding="utf-8")
     knowledge = tmp_path / "knowledge"
     knowledge.mkdir()
-    (knowledge / "broken.md").write_text("PRIVATE BAD KNOWLEDGE")
+    (knowledge / "broken.md").write_text("PRIVATE BAD KNOWLEDGE", encoding="utf-8")
     rules_path = tmp_path / "rules.yaml"
-    rules_path.write_text(yaml.safe_dump({"version": "synthetic", "template": "v1", "items": []}))
+    rules_path.write_text(yaml.safe_dump({"version": "synthetic", "template": "v1", "items": []}), encoding="utf-8")
     monkeypatch.setattr(module, "ROOT", tmp_path)
     monkeypatch.setattr(module, "RULES_PATH", rules_path)
     monkeypatch.setattr(module, "MockCollector", lambda path: SyntheticCollector())
