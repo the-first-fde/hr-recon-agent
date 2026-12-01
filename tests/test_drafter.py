@@ -25,9 +25,9 @@ def no_network(monkeypatch):
 def kb(tmp_path):
     entries = [
         ("onboarding-checklist", "template", "v1", "2026-01-01", "2026-02-11",
-         ["ON-01"], "llm_allowed", "| ID | 제목 | 담당 |\n| --- | --- | --- |\n| ON-01 | Old | HR |\n"),
+         ["ON-01"], "llm_allowed", "## Synthetic section\n| ID | 제목 | 담당 |\n| --- | --- | --- |\n| ON-01 | Old | HR |\n"),
         ("onboarding-checklist", "template", "v2", "2026-02-11", None,
-         ["ON-01"], "llm_allowed", "| ID | 제목 | 담당 |\n| --- | --- | --- |\n| ON-01 | Future | HR |\n"),
+         ["ON-01"], "llm_allowed", "## Synthetic section\n| ID | 제목 | 담당 |\n| --- | --- | --- |\n| ON-01 | Future | HR |\n"),
         ("sample-policy", "policy", "v1", "2026-02-10", None,
          [], "llm_allowed", "Synthetic policy requires safer setup and training.\n"),
         ("private-rule", "rule", "v1", "2026-01-01", None,
@@ -129,7 +129,7 @@ def test_drafter_success_metadata(kb):
     outcome = Drafter(client, max_attempts=2).draft(
         kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0])
     assert len(outcome.drafts) == 1 and outcome.attempts == 1
-    assert outcome.model == client.model and outcome.prompt_version == "draft_change.v2"
+    assert outcome.model == client.model and outcome.prompt_version == "draft_change.v3"
 
 
 def test_cache_roundtrip_miss_and_model_isolation(tmp_path):
@@ -145,7 +145,7 @@ def test_cache_roundtrip_miss_and_model_isolation(tmp_path):
     with pytest.raises(LookupError):
         CachedClient(None, directory, model="other").complete("system", "user")
     metadata = json.loads(next(directory.glob("*.json")).read_text())
-    assert metadata["model"] == client.model and metadata["prompt_version"] == "draft_change.v2"
+    assert metadata["model"] == client.model and metadata["prompt_version"] == "draft_change.v3"
     assert "user" not in metadata and "system" not in metadata
 
 
@@ -162,8 +162,8 @@ def test_context_default_date_and_private_columns_are_blocked(kb):
 
 
 def test_mixed_candidates_keep_valid_and_check_add_leakage(kb):
-    invalid = draft(op="add", item_id=None, section="Synthetic", proposed="training", check=check(
-        method="new_item", item_id=None, fields={}, keywords=["unseen phrase"]))
+    invalid = draft(op="add", item_id=None, section="Synthetic section", proposed="training", check=check(
+        method="new_item", item_id=None, fields={}, keywords=["unseen word"]))
     result = DraftResult(drafts=[invalid, draft()])
     valid, rejected = validate_drafts(result, kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0])
     assert valid == (result.drafts[1],) and rejected == ((1, "check_not_in_proposed"),)
@@ -362,12 +362,12 @@ def test_r2_invalid_envelope_never_enters_cache(tmp_path, response):
     assert not list(cached.cache_dir.glob("*.json"))
 
 
-def test_r2_prompt_v2_few_shots_are_in_s2_and_validate(kb):
+def test_r3_prompt_v3_few_shots_are_in_s2_and_validate(kb):
     import recon.drafter as module
     from pathlib import Path
     source, template = kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0]
     system, user = build_draft_context(source, template)
-    assert module.PROMPT_VERSION == "draft_change.v2"
+    assert module.PROMPT_VERSION == "draft_change.v3"
     assert "코드 펜스 없이 JSON 객체 하나만" in system
     examples = json.loads(user.split("[S2: Few-shot Examples]\n", 1)[1].split("\n\n[S4:", 1)[0])
     assert len(examples) == 2
@@ -380,7 +380,11 @@ def test_r2_prompt_v2_few_shots_are_in_s2_and_validate(kb):
         assert len(valid) == 1 and not rejected
     prompt_dir = Path(module.__file__).resolve().parents[2] / "prompts"
     assert (prompt_dir / "draft_change.v1.md").is_file()
-    assert "```" not in (prompt_dir / "draft_change.v2.md").read_text()
+    assert (prompt_dir / "draft_change.v2.md").is_file()
+    assert "```" not in (prompt_dir / "draft_change.v3.md").read_text()
+    assert [entry["source"]["body"] for entry in examples] == [
+        "샘플 점검표 확인을 기존 단계에 추가한다.",
+        "연습 문서에 샘플 안내표 확인 단계를 새로 넣는다."]
 
 
 def test_r2_draft_model_defaults_and_environment_are_separate(tmp_path, monkeypatch):
@@ -422,3 +426,131 @@ def test_r2_cache_uses_draft_model_and_prompt_identity(tmp_path, monkeypatch):
     with pytest.raises(LookupError):
         CachedClient(None, directory).complete("system", "user")
     assert len(client.calls) == 1
+
+
+@pytest.fixture
+def section_template(kb):
+    return kb.get("onboarding-checklist")[0].model_copy(update={
+        "item_ids": ("ON-01", "ON-02"),
+        "body": "| ON-01 | Outside |\n## Later Z\n| ON-02 | Two |\n"
+                "### Nested\n| ON-01 | One |\n## Earlier A\n"
+                "| ON-55 | Excluded |\n## Empty\n"})
+
+
+def test_r3_sections_follow_body_order_and_restrict_item_ids(kb, section_template):
+    from recon.drafter import template_sections
+    expected = (("Later Z", ("ON-02", "ON-01")), ("Earlier A", ()), ("Empty", ()))
+    assert template_sections(section_template) == expected
+    _, user = build_draft_context(kb.get("sample-policy")[0], section_template)
+    selected = json.loads(user.split("[S6: Redacted Input]\n", 1)[1])
+    assert selected["sections"] == [dict(section=name, item_ids=list(items)) for name, items in expected]
+    assert template_sections(section_template.model_copy(update={"body": "# Only title\n"})) == ()
+
+
+def r3_add(keywords=None, **fields):
+    words = ["training"] if keywords is None else keywords
+    return draft(op="add", item_id=None, section="Synthetic section",
+                 proposed="training " + " ".join(words), check=check(
+                     method="new_item", item_id=None, fields={}, keywords=words), **fields)
+
+
+@pytest.mark.parametrize("op", ["add", "modify", "remove"])
+def test_r3_unknown_sections_rejected_for_all_operations(kb, op):
+    value = r3_add() if op == "add" else draft()
+    if op == "remove":
+        value.update(op="remove", proposed=None, check=check(
+            method="item_presence", fields={}, expect_present=False))
+    value["section"] = "Unknown section"
+    valid, rejected = validate_drafts(DraftResult(drafts=[value]), kb.get("sample-policy")[0],
+                                      kb.get("onboarding-checklist")[0])
+    assert valid == () and rejected == ((1, "section_unknown"),)
+
+
+def test_r3_normalized_section_name_matches(kb):
+    value = r3_add()
+    value["section"] = "  Synthetic   section (v3.2).  "
+    valid, rejected = validate_drafts(DraftResult(drafts=[value]), kb.get("sample-policy")[0],
+                                      kb.get("onboarding-checklist")[0])
+    assert len(valid) == 1 and rejected == ()
+
+
+@pytest.mark.parametrize("words", [["a", "b", "c", "d"], ["x" * 13], [" "],
+                                    ["a:b"], ["a·b"], ["a,b"]])
+def test_r3_keyword_format_violations_rejected(kb, words):
+    valid, rejected = validate_drafts(DraftResult(drafts=[r3_add(words)]),
+                                      kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0])
+    assert valid == () and rejected == ((1, "keywords_format"),)
+
+
+@pytest.mark.parametrize("words", [["a"], ["a", "b"], ["a", "b", "x" * 12]])
+def test_r3_keyword_boundaries_pass(kb, words):
+    from recon.drafter import KEYWORD_MAX_CHARS
+    assert KEYWORD_MAX_CHARS == 12
+    valid, rejected = validate_drafts(DraftResult(drafts=[r3_add(words)]),
+                                      kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0])
+    assert len(valid) == 1 and rejected == ()
+
+
+def test_r3_empty_keywords_remain_schema_rejection(kb):
+    client = FakeClient(json.dumps({"drafts": [r3_add([])]}))
+    outcome = Drafter(client).draft(kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0])
+    assert outcome.rejected == ((1, "item_schema"),)
+
+
+def test_r3_prompt_rules_examples_and_v2_cache_isolation(kb, tmp_path, monkeypatch):
+    import recon.drafter as module
+    system, user = build_draft_context(kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0])
+    assert "S6 sections" in system and "글자 그대로 복사" in system
+    assert "1 ~ 3개" in system and "각 12자 이하" in system
+    assert "S6 headers 값 그대로" in system and "proposed에 그대로" in system
+    examples = json.loads(user.split("[S2: Few-shot Examples]\n", 1)[1].split("\n\n[S4:", 1)[0])
+    for entry in examples:
+        template = kb.get("onboarding-checklist")[0].model_copy(update=entry["template"])
+        sections = [dict(section=name, item_ids=list(items)) for name, items in module.template_sections(template)]
+        assert entry["template"]["sections"] == sections
+    directory = tmp_path / "data/mock/llm_cache"
+    inner = FakeClient()
+    cached = CachedClient(inner, directory)
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "PROMPT_VERSION", "draft_change.v2")
+        cached.complete("system", "user")
+    with pytest.raises(LookupError):
+        CachedClient(None, directory, model=inner.model).complete("system", "user")
+
+
+@pytest.mark.parametrize("op", ["modify", "remove"])
+@pytest.mark.parametrize("section", ["", " \t\n"])
+def test_r4_blank_section_allows_existing_item_operations(kb, op, section):
+    value = draft(section=section)
+    if op == "remove":
+        value.update(op=op, proposed=None, check=check(
+            method="item_presence", fields={}, expect_present=False))
+    result = DraftResult(drafts=[value])
+    valid, rejected = validate_drafts(result, kb.get("sample-policy")[0],
+                                      kb.get("onboarding-checklist")[0])
+    assert valid == tuple(result.drafts) and rejected == ()
+
+
+@pytest.mark.parametrize("op", ["modify", "remove", "add"])
+def test_r4_sectionless_template_skips_only_existing_item_section_check(kb, op):
+    template = kb.get("onboarding-checklist")[0]
+    template = template.model_copy(update={
+        "body": template.body.replace("## Synthetic section\n", "")})
+    value = r3_add() if op == "add" else draft(section="Unknown section")
+    if op == "remove":
+        value.update(op=op, proposed=None, check=check(
+            method="item_presence", fields={}, expect_present=False))
+    result = DraftResult(drafts=[value])
+    valid, rejected = validate_drafts(result, kb.get("sample-policy")[0], template)
+    if op == "add":
+        assert valid == () and rejected == ((1, "section_unknown"),)
+    else:
+        assert valid == tuple(result.drafts) and rejected == ()
+
+
+@pytest.mark.parametrize("words", [["  a  "], ["a  b"], ["a\tb"], ["a."],
+                                    ["a (v3.2)"], ["a", "a"], ["a", "b", "a"]])
+def test_r4_noncanonical_and_duplicate_keywords_are_rejected(kb, words):
+    valid, rejected = validate_drafts(DraftResult(drafts=[r3_add(words)]),
+                                      kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0])
+    assert valid == () and rejected == ((1, "keywords_format"),)

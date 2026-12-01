@@ -17,9 +17,10 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from recon.context import ContextError
 from recon.knowledge import KnowledgeDoc
 from recon.mapper import LlmClient, redact
-from recon.output import ReflectionCheck
+from recon.output import ReflectionCheck, normalize_text
 
-PROMPT_VERSION = "draft_change.v2"
+PROMPT_VERSION = "draft_change.v3"
+KEYWORD_MAX_CHARS = 12
 DRAFT_MODEL = "claude-sonnet-5-5"
 DRAFT_MAX_TOKENS = 4096
 _LOG = logging.getLogger(__name__)
@@ -99,6 +100,18 @@ def template_rows(template: KnowledgeDoc) -> dict[str, str]:
             if (match := _ROW.match(line)) and match[1] in template.item_ids}
 
 
+def template_sections(template: KnowledgeDoc) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """## 제목과 그 아래 허용된 항목을 본문 순서로 선택한다."""
+    sections: list[tuple[str, list[str]]] = []
+    for line in template.body.splitlines():
+        heading = re.fullmatch(r"##[ \t]+(.+?)\s*", line)
+        if heading:
+            sections.append((heading[1], []))
+        elif sections and (row := _ROW.match(line)) and row[1] in template.item_ids:
+            sections[-1][1].append(row[1])
+    return tuple((section, tuple(items)) for section, items in sections)
+
+
 def template_headers(template: KnowledgeDoc) -> tuple[str, ...]:
     for line in template.body.splitlines():
         if not line.startswith("|") or _ROW.match(line):
@@ -134,7 +147,9 @@ def build_draft_context(source: KnowledgeDoc, template: KnowledgeDoc, *,
     system = f"[S1: Instructions]\n{instructions}\n\n[S3: Output Schema]\n"
     system += json.dumps(DraftResult.model_json_schema(), ensure_ascii=False, sort_keys=True)
     selected = {"id": template.id, "version": template.version, "headers": headers,
-                "rows": template_rows(template)}
+                "rows": template_rows(template),
+                "sections": [{"section": name, "item_ids": items}
+                             for name, items in template_sections(template)]}
     user = f"[S2: Few-shot Examples]\n{examples.strip()}\n\n[S4: Authorized History]\n[]"
     user += "\n\n[S5: Retrieved Knowledge]\n" + json.dumps(
         {"id": source.id, "version": source.version, "body": redact(source.body)}, ensure_ascii=False)
@@ -157,10 +172,28 @@ def _operation_error(item: DraftItem, template: KnowledgeDoc) -> str | None:
         return "proposed_operation"
     if item.op == "add" and not (item.section and item.section.strip()):
         return "section_required"
+    sections = {normalize_text(name) for name, _ in template_sections(template)}
+    check_section = item.op == "add" or bool(item.section and item.section.strip() and sections)
+    if check_section and normalize_text(item.section) not in sections:
+        return "section_unknown"
+    return None
+
+
+def _keywords_error(item: DraftItem) -> str | None:
+    if item.check.method != "new_item":
+        return None
+    keywords = [normalize_text(word) for word in item.check.keywords]
+    if (keywords != item.check.keywords or len(set(keywords)) != len(keywords)
+            or not 1 <= len(keywords) <= 3 or any(
+            not 1 <= len(word) <= KEYWORD_MAX_CHARS or any(mark in word for mark in ":·,")
+            for word in keywords)):
+        return "keywords_format"
     return None
 
 
 def _check_content_error(item: DraftItem, template: KnowledgeDoc) -> str | None:
+    if error := _keywords_error(item):
+        return error
     if set(item.check.fields) - set(template_headers(template)):
         return "unknown_field"
     values = list(item.check.fields.values()) + item.check.keywords
