@@ -199,3 +199,18 @@ def test_rejects_outside_allowed_dirs(tmp_path):
     shutil.copy(freshness_path(D19, SAMPLE_DIR), path)
     with pytest.raises(ValueError, match="허용된 폴더"):
         load_source(path)
+
+
+def test_folder_with_mixed_runners_is_rejected(tmp_path):
+    # 날짜별 runner 가 섞이면(앞 날짜는 sample, 마지막 날은 pipeline) 열지 않는다. 엔진 결과로 보이지 않게 (#87 리뷰)
+    run_dir = tmp_path / "pipeline"
+    for day in (D18, D19):
+        freshness_path(day, run_dir).parent.mkdir(parents=True)
+        shutil.copy(freshness_path(day, SAMPLE_DIR), freshness_path(day, run_dir))
+    raw = json.loads(freshness_path(D23, SAMPLE_DIR).read_text(encoding="utf-8")) | {"runner": "pipeline"}
+    freshness_path(D23, run_dir).parent.mkdir(parents=True)
+    freshness_path(D23, run_dir).write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(ValueError, match="판정기가 섞여"):
+        load_source(run_dir, allowed=(tmp_path,))
+    freshness_path(D23, run_dir).unlink()                      # 같은 runner 만 남으면 연다
+    assert load_source(run_dir, allowed=(tmp_path,)).runner == "sample"

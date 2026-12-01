@@ -69,6 +69,10 @@ def load_source(path: str | Path, allowed: tuple[Path, ...] = ALLOWED_DIRS) -> F
         if path.is_dir() and freshness_path(day, path) != f:
             raise ValueError(f"폴더 날짜와 as_of 가 다릅니다: {f}")
         days[day] = doc
+    runners = sorted({doc.runner for doc in days.values()})
+    if len(runners) > 1:
+        # 마지막 날 runner 만 보고 경고하면 앞 날짜의 샘플 · 기준선이 엔진 결과로 보인다 (#87 리뷰). 섞이면 열지 않는다
+        raise ValueError(f"한 폴더에 판정기가 섞여 있습니다: {' · '.join(runners)}")
     return FreshnessSource(path, days)
 
 
