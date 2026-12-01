@@ -179,8 +179,9 @@ def test_retro_before_after_activation_and_onboarding_boundary(kb):
     later = case("later", template_history=[], start_on=date(2026, 2, 11))
     rules = {"items": [{"id": "ON-03", "condition": None, "retro_due": "2026-02-17"}]}
     before, = retro_targets(impact, [later, earlier, same], rules, kb, instant())
-    assert (before.case_id, before.item_id, before.due, before.status) == ("fake-1", None, None, "확인 필요")
-    assert before.reason and before.evidence_refs
+    assert (before.case_id, before.item_id, before.due, before.status) == (
+        "fake-1", "ON-03", date(2026, 2, 17), "남음")
+    assert before.reason is None and before.evidence_refs
     updated = earlier.model_copy(update={"template_history": earlier.template_history + [
         {"from": "2026-02-10", "version": "v2"}]})
     after, = retro_targets(impact, [updated], rules, kb, instant())
@@ -275,7 +276,7 @@ def test_r1_reason_only_for_uncertain_results(kb):
     assert link.reason is None and impact.reason is None and retro.reason is None
     ambiguous = detect_signals([event(ref="one"), event(ref="two")], kb, instant())
     uncertain, = judge_impacts([candidate(item_id=None)], kb, instant())
-    pending, = retro_targets(impact, [case()], rules, kb, instant())
+    pending, = retro_targets(impact, [case()], {}, kb, instant())
     assert all(isinstance(result.reason, str) and result.reason
                for result in (*ambiguous, uncertain, pending))
 
@@ -364,4 +365,25 @@ def test_r1_retro_state_status_annotation_matches_result():
     from recon.freshness import RetroJudgement, _retro_state
     status_type = get_args(get_type_hints(_retro_state)["return"])[2]
     assert status_type == get_type_hints(RetroJudgement)["status"]
-    assert set(get_args(status_type)) == {"반영됨", "확인 필요"}
+    assert set(get_args(status_type)) == {"반영됨", "남음", "확인 필요"}
+
+
+@pytest.mark.parametrize("origin", ["candidate", "template_diff"])
+@pytest.mark.parametrize("due", ["2026-02-17", date(2026, 2, 17)])
+def test_r66_inactive_item_with_retro_due_remains_pending(kb, origin, due):
+    fields = {} if origin == "candidate" else dict(source_doc_id="onboarding-checklist", source_version="v2")
+    impact, = judge_impacts([candidate(origin=origin, **fields)], kb, instant())
+    rules = {"items": [{"id": "ON-03", "retro_due": due}]}
+    result, = retro_targets(impact, [case()], rules, kb, instant())
+    assert (result.item_id, result.due, result.status, result.reason) == (
+        "ON-03", date(2026, 2, 17), "남음", None)
+    assert {"rules/evidence_rules.yaml#ON-03", "cases:fake-1#template_history"} <= set(result.evidence_refs)
+
+
+@pytest.mark.parametrize("rule", [None, {"id": "ON-03"}, {"id": "ON-03", "retro_due": None}])
+def test_r66_inactive_item_without_rule_or_due_needs_review(kb, rule):
+    impact, = judge_impacts([candidate()], kb, instant())
+    rules = {"items": [] if rule is None else [rule]}
+    result, = retro_targets(impact, [case()], rules, kb, instant())
+    assert (result.item_id, result.due, result.status) == (None, None, "확인 필요")
+    assert result.reason and result.evidence_refs
