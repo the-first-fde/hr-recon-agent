@@ -546,3 +546,39 @@ def test_client_exception_is_not_cached_and_keeps_response_order(tmp_path):
     assert [cached.complete("s", "u"), cached.complete("s", "u")] == ["R2", "R3"]
     with pytest.raises(LookupError):
         cached.complete("s", "u")
+
+
+@pytest.mark.parametrize("where", ["outside", "out", "data/x"])
+def test_cli_out_must_be_inside_repo_out(cli_inputs, tmp_path_factory, capsys, where):
+    # 성공하면 출력 폴더의 날짜 폴더 · manifest 를 지우고 바꾸므로 out/ 아래만 받는다 (Sonar S8707)
+    mod, root, kb, rules = cli_inputs
+    target = tmp_path_factory.mktemp("elsewhere") if where == "outside" else root / where
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "manifest.json").write_text("KEEP", encoding="utf-8")
+    assert mod.main(["--from", "2026-09-01", "--to", "2026-09-01", "--out", str(target)]) == 1
+    assert "invalid_path" in capsys.readouterr().err
+    assert (target / "manifest.json").read_text(encoding="utf-8") == "KEEP"
+
+
+def test_publish_failure_restores_previous_output(cli_inputs, monkeypatch):
+    # 결과를 옮기는 도중 실패하면 새 결과는 지우고 이전 결과를 그대로 되돌린다 (#79 리뷰)
+    from pathlib import Path as P
+    mod, root, kb, rules = cli_inputs
+    out = root / "out/run"
+    (out / "2026-08-01").mkdir(parents=True)
+    (out / "2026-08-01/status.json").write_text("OLD", encoding="utf-8")
+    (out / "manifest.json").write_text("OLD", encoding="utf-8")
+    (out / "notes.txt").write_text("keep", encoding="utf-8")
+    real_rename = P.rename
+
+    def flaky(self, target):
+        if P(target).name == "run.json" and P(target).parent == out:      # 마지막 파일에서 실패
+            raise PermissionError("synthetic lock")
+        return real_rename(self, target)
+    monkeypatch.setattr(P, "rename", flaky)
+    with pytest.raises(PermissionError):
+        mod.main(["--from", "2026-09-01", "--to", "2026-09-02", "--out", str(out)])
+    assert sorted(p.name for p in out.iterdir()) == ["2026-08-01", "manifest.json", "notes.txt"]
+    assert (out / "manifest.json").read_text(encoding="utf-8") == "OLD"
+    assert (out / "2026-08-01/status.json").read_text(encoding="utf-8") == "OLD"
+    assert not list(out.parent.glob(".run.*"))                          # 작업 · 백업 폴더도 남기지 않는다

@@ -58,11 +58,11 @@ def test_cli_drafter_modes_use_synthetic_paths_only(tmp_path, kb, monkeypatch, m
     client = FakeClient()
     monkeypatch.setattr(module, "AnthropicClient", lambda: client)
     arguments = ["--runner", "baseline", "--from", "2026-02-10", "--to", "2026-02-11",
-                 "--out", str(tmp_path / "output"), "--knowledge", str(tmp_path)]
+                 "--out", str(root / "out/output"), "--knowledge", str(tmp_path)]
     if mode != "none":
         arguments.extend(["--drafter", mode])
     assert module.main(arguments) == 0
-    result = read_freshness(freshness_path(date(2026, 2, 11), tmp_path / "output"))
+    result = read_freshness(freshness_path(date(2026, 2, 11), root / "out/output"))
     assert bool(result.proposals) == (mode == "anthropic")
     assert len(client.calls) == (1 if mode == "anthropic" else 0)
     assert bool(list((mock / "llm_cache").glob("*.json"))) == (mode == "anthropic")
@@ -79,9 +79,9 @@ def test_cli_without_knowledge_preserves_status(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "RULES_PATH", rules_path)
     monkeypatch.setattr(module, "MockCollector", lambda path: SyntheticCollector())
     assert module.main(["--runner", "baseline", "--from", "2026-02-10", "--to", "2026-02-10",
-                        "--out", str(tmp_path / "output")]) == 0
-    assert status_path(date(2026, 2, 10), tmp_path / "output").exists()
-    assert not freshness_path(date(2026, 2, 10), tmp_path / "output").exists()
+                        "--out", str(tmp_path / "out/output")]) == 0
+    assert status_path(date(2026, 2, 10), tmp_path / "out/output").exists()
+    assert not freshness_path(date(2026, 2, 10), tmp_path / "out/output").exists()
 
 
 def test_r1_cli_uses_draft_adapter(tmp_path, monkeypatch):
@@ -106,10 +106,10 @@ def test_r1_bad_knowledge_preserves_default_status(tmp_path, monkeypatch, caplog
     monkeypatch.setattr(module, "RULES_PATH", rules_path)
     monkeypatch.setattr(module, "MockCollector", lambda path: SyntheticCollector())
     assert module.main(["--runner", "baseline", "--from", "2026-02-10", "--to", "2026-02-11",
-                        "--knowledge", str(knowledge), "--out", str(tmp_path / "output")]) == 0
+                        "--knowledge", str(knowledge), "--out", str(tmp_path / "out/output")]) == 0
     for day in (date(2026, 2, 10), date(2026, 2, 11)):
-        assert status_path(day, tmp_path / "output").exists()
-        assert not freshness_path(day, tmp_path / "output").exists()
+        assert status_path(day, tmp_path / "out/output").exists()
+        assert not freshness_path(day, tmp_path / "out/output").exists()
     assert "freshness_knowledge_failed" in caplog.text
     assert "PRIVATE BAD KNOWLEDGE" not in caplog.text
 

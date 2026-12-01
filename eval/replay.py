@@ -226,15 +226,35 @@ def _staging_dir(run_dir: Path) -> Path:
 def _publish(work: Path, run_dir: Path) -> None:
     """run_dir 에서 리플레이가 만드는 것(날짜 폴더 · manifest · bundle · run.json)만 지우고 새 결과로 바꾼다.
 
-    --out 에 다른 파일이 있어도 건드리지 않는다. 지난 실행의 날짜 폴더가 남아 새 결과와 섞이는 일도 없다."""
+    --out 에 다른 파일이 있어도 건드리지 않는다. 지난 실행의 날짜 폴더가 남아 새 결과와 섞이는 일도 없다.
+
+    옮기는 도중 실패하면(파일이 잠김 등) 옮긴 새 결과를 지우고 이전 결과를 제자리로 되돌린 뒤 예외를 올린다.
+    이전 결과는 지우지 않고 .<이름>.previous 로 옮겨 두었다가, 모두 성공한 뒤에만 지운다 (#79 리뷰)."""
     run_dir.mkdir(parents=True, exist_ok=True)
-    for old in run_dir.iterdir():
-        if _is_day_dir(old):
-            shutil.rmtree(old)
-        elif old.name in _RUN_FILES:
-            old.unlink()
-    for new in sorted(work.iterdir()):
-        new.rename(run_dir / new.name)
+    backup = run_dir.parent / f".{run_dir.name}.previous"
+    if backup.exists():
+        shutil.rmtree(backup)
+    backup.mkdir()
+    old_names: list[str] = []
+    new_names: list[str] = []
+    try:
+        for old in sorted(run_dir.iterdir()):
+            if _is_day_dir(old) or (old.is_file() and old.name in _RUN_FILES):
+                old.rename(backup / old.name)
+                old_names.append(old.name)
+        for new in sorted(work.iterdir()):
+            new.rename(run_dir / new.name)
+            new_names.append(new.name)
+    except OSError:
+        for name in new_names:
+            placed = run_dir / name
+            shutil.rmtree(placed) if placed.is_dir() else placed.unlink()
+        for name in old_names:
+            (backup / name).rename(run_dir / name)
+        shutil.rmtree(backup, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+    shutil.rmtree(backup)
     work.rmdir()
 
 
@@ -345,7 +365,7 @@ def _arguments(argv):
     ap.add_argument("--from", dest="start", type=date.fromisoformat, default=DEFAULT_FROM)
     ap.add_argument("--to", dest="end", type=date.fromisoformat, default=DEFAULT_TO)
     ap.add_argument("--at", default=DEFAULT_AT, help="매일 실행 시각 HH:MM (KST)")
-    ap.add_argument("--out", type=Path, help="출력 폴더 (기본 out/replay/<runner>)")
+    ap.add_argument("--out", type=Path, help="출력 폴더 (저장소 out/ 아래만, 기본 out/replay/<runner>)")
     ap.add_argument("--mapper", choices=MAPPER_MODES, default="none",
                     help="none = 매퍼 없음 (기본) · fake = 규칙으로 답하는 가짜 (기능 검증) · "
                          "cached = data/mock/llm_cache 응답만 · anthropic = 실호출하고 응답 저장")
@@ -374,6 +394,17 @@ def _load_freshness_knowledge(path: Path) -> KnowledgeBase | None:
     except (KnowledgeError, ValueError) as error:
         _LOG.warning("freshness_knowledge_failed exception=%s", type(error).__name__)
         return None
+
+
+def _inside_out(path: Path) -> Path:
+    """링크를 풀어 저장소 out/ 안인지 본다. 밖이거나 out/ 자체면 ValueError (mapper_eval · freshness_score 와 같은 방식)."""
+    resolved = path.resolve()
+    if resolved.is_symlink():
+        raise ValueError("unresolved_symlink")
+    out_root = (ROOT / "out").resolve()
+    if resolved == out_root or not resolved.is_relative_to(out_root):
+        raise ValueError("path_outside_out")
+    return resolved
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -408,7 +439,11 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError):
         print("input_or_mapper_unavailable", file=sys.stderr)
         return 1
-    run_dir = args.out or replay_dir(args.runner, ROOT / "out")
+    try:   # 성공하면 이 폴더의 날짜 폴더 · manifest 등을 지우고 바꾸므로 저장소 out/ 아래만 받는다 (Sonar S8707)
+        run_dir = _inside_out(args.out or replay_dir(args.runner, ROOT / "out"))
+    except (OSError, ValueError):
+        print("invalid_path: --out 은 저장소 out/ 아래 폴더여야 합니다", file=sys.stderr)
+        return 1
     if not is_full_range(args.start, args.end):
         print(f"주의: 부분 기간 {args.start} ~ {args.end} — 개발 · 디버깅용. 채점 · 제출은 전체 기간 결과만 쓴다")
 
