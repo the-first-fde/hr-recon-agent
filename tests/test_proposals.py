@@ -390,3 +390,45 @@ def test_e813_r1_same_day_previous_knowledge_proposal_is_not_redrafted(kb, event
     assert carried.reflection.checked_on == instant().date()
     assert [s.signal_id for s in second.signals] == (['mail:synthetic'] if event_arrives else [])
     assert FreshnessFile.model_validate_json(second.model_dump_json()) == second
+
+
+def e813_r2_previous_run(as_of):
+    return FreshnessFile(
+        schema_version='1.0', as_of=as_of, runner='pipeline', rules_version='synthetic',
+        knowledge_version='synthetic', signals=[], proposals=[],
+        summary=FreshnessFile.summarize([], []))
+
+
+def test_e813_r2_catches_revision_since_previous_run(kb):
+    previous = e813_r2_previous_run(instant(9))
+    client = FakeClient()
+    result = build(kb, client, previous, 11, KnowledgeOnlyCollector())
+    assert result is not None
+    proposal, = result.proposals
+    assert proposal.source.doc_id == 'sample-policy' and proposal.signal_id is None
+    assert proposal.source.effective_from == date(2026, 2, 10)
+    assert len(client.calls) == 1
+    assert FreshnessFile.model_validate_json(result.model_dump_json()) == result
+    carried = build(kb, client, result, 11, KnowledgeOnlyCollector())
+    assert carried.proposals == result.proposals and len(client.calls) == 1
+
+
+@pytest.mark.parametrize('response', [None, 'broken', '{"drafts": []}'])
+def test_e813_r2_previous_run_day_is_not_retried(kb, response, caplog):
+    client = None if response is None else FakeClient(response)
+    assert build(kb, client, collector=KnowledgeOnlyCollector()) is None
+    assert ('draft_disabled' if response is None else 'draft_no_proposals') in caplog.text
+    previous = e813_r2_previous_run(instant())
+    next_client = FakeClient()
+    assert build(kb, next_client, previous, 11, KnowledgeOnlyCollector()) is None
+    assert not next_client.calls
+
+
+def test_e813_r2_previous_run_date_uses_kst(kb):
+    from datetime import timezone
+
+    # UTC 02-09 15:00 is already 02-10 in KST: that day's revision is outside the window.
+    previous = e813_r2_previous_run(datetime(2026, 2, 9, 15, tzinfo=timezone.utc))
+    client = FakeClient()
+    assert build(kb, client, previous, 11, KnowledgeOnlyCollector()) is None
+    assert not client.calls

@@ -9,6 +9,7 @@ from datetime import date, datetime
 from typing import Literal
 
 from recon.deadlines import applies
+from recon.drafter import ANSWER_MARKERS
 from recon.judge import KST
 from recon.knowledge import (
     CHECKLIST_DOC_ID, KnowledgeBase, KnowledgeDoc, KnowledgeError,
@@ -135,20 +136,21 @@ def _rows(doc: KnowledgeDoc) -> dict[str, str]:
 
 
 def unlinked_knowledge(kb: KnowledgeBase, links: Sequence[SignalLink],
-                       as_of: datetime) -> tuple[KnowledgeDoc, ...]:
-    """적용일 당일의 공개 지식 중 확정·모호 이벤트 후보에 없는 판을 고른다."""
+                       as_of: datetime, since: date | None = None) -> tuple[KnowledgeDoc, ...]:
+    """지정한 적용일 창의 공개 지식 중 확정·모호 이벤트 후보에 없는 판을 고른다."""
     day = _day(as_of)
+    start = since if since is not None else day
     linked_refs = {ref for link in links for ref in link.evidence_refs}
     linked_refs.update(_ref(link.knowledge) for link in links if link.knowledge is not None)
     selected = []
     for doc in kb.docs:
         if (doc.kind not in SIGNAL_KNOWLEDGE_KINDS or doc.access_scope != "llm_allowed"
-                or doc.effective_from != day or not _effective(doc, day)
+                or not start <= doc.effective_from <= day or not _effective(doc, day)
                 or _ref(doc) in linked_refs):
             continue
         values = (doc.id, doc.source, str(doc.path), doc.body)
         if any(marker in value.replace("\\", "/").casefold()
-               for value in values for marker in ("ground_truth/", "labels.jsonl")):
+               for value in values for marker in ANSWER_MARKERS):
             continue
         selected.append(doc)
     return tuple(sorted(selected, key=lambda doc: (doc.id, doc.version)))

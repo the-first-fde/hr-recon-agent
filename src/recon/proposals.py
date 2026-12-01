@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from pydantic import ValidationError
 
@@ -177,7 +177,9 @@ def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
             proposals.setdefault(proposal.proposal_id, proposal)
         if key is not None:
             attempted.add(key)
-    for doc in unlinked_knowledge(kb, links, as_of):
+    day = as_of.date()
+    since = min(prev.as_of.astimezone(KST).date() + timedelta(days=1), day) if prev else day
+    for doc in unlinked_knowledge(kb, links, as_of, since=since):
         # 대상 문서의 새 판은 변경 원본이 아니라 반영 확인 대상이다.
         if doc.id in TARGET_DOCS or (doc.id, doc.version) in attempted:
             continue

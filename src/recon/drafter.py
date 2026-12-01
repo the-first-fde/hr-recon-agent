@@ -25,7 +25,7 @@ DRAFT_MODEL = "claude-sonnet-5-5"
 DRAFT_MAX_TOKENS = 4096
 _LOG = logging.getLogger(__name__)
 _ROW = re.compile(r"^\|\s*(ON-\d{2})\s*\|")
-_ANSWER_MARKERS = ("ground_truth/", "labels.jsonl")
+ANSWER_MARKERS = ("ground_truth/", "labels.jsonl")
 _CONTEXT_CODES = frozenset({"knowledge_access_denied", "future_knowledge", "answer_markers",
                             "private_template_columns"})
 _STOP_REASONS = frozenset({"end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal"})
@@ -129,7 +129,7 @@ def _guard_document(doc: KnowledgeDoc, as_of: date | None) -> None:
         raise ContextError("future_knowledge")
     values = (doc.id, doc.source, str(doc.path), doc.body)
     if any(marker in value.replace("\\", "/").casefold()
-           for value in values for marker in _ANSWER_MARKERS):
+           for value in values for marker in ANSWER_MARKERS):
         raise ContextError("answer_markers")
 
 
