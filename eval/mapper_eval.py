@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -11,7 +11,6 @@ import json
 import os
 from pathlib import Path
 import sys
-from types import MappingProxyType
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -19,9 +18,9 @@ import yaml
 
 from recon.collectors import Collector, MockCollector, is_collectable
 from recon.context import CandidateItem
-from recon.evidence import evaluate_rule
+from recon.pipeline import RuleCandidates, _answer_marker, _timestamp, candidates_for
 from recon import knowledge
-from recon.mapper import (AnthropicClient, LlmClient, Mapper, OutcomeStatus, PROMPT_VERSION,
+from recon.mapper import (AnthropicClient, LlmClient, Mapper, MappingOutcome, OutcomeStatus, PROMPT_VERSION,
                           should_map)
 from recon.models import Case, Event
 from recon.output import write_json
@@ -95,27 +94,6 @@ SYNTHETIC_EVENTS: tuple[Event, ...] = tuple(
 )
 
 
-def _timestamp(event: Event) -> datetime:
-    return (event.ts.replace(tzinfo=KST) if event.ts.tzinfo is None else event.ts).astimezone(KST)
-
-
-def _answer_marker(event: Event) -> bool:
-    return any(marker in (value or "").casefold() for value in (event.ref, event.source)
-               for marker in ("labels", "ground_truth"))
-
-
-@dataclass(frozen=True)
-class RuleCandidates:
-    items: tuple[CandidateItem, ...]
-    signals: Mapping[str, frozenset[str]]
-
-    def __iter__(self) -> Iterator[CandidateItem]:
-        return iter(self.items)
-
-    def __len__(self) -> int:
-        return len(self.items)
-
-
 @dataclass
 class CandidateRegistry:
     """같은 규칙 평가에서 얻은 signal을 fake의 읽기 전용 조회 함수로 제공한다."""
@@ -130,25 +108,6 @@ class CandidateRegistry:
         return selection.signals.get(item_id, frozenset()) if selection else frozenset()
 
 
-def candidates_for(event: Event, case: Case, rules: dict, events: Sequence[Event],
-                   as_of: datetime, *, kb: knowledge.KnowledgeBase) -> RuleCandidates:
-    """당일 양식의 활성 항목에서 현재 ref의 후보와 signal을 함께 계산한다."""
-    active = knowledge.active_items(kb, case, _timestamp(event).date())
-    pool = [e for e in events if is_collectable(e) and not _answer_marker(e)
-            and (e.case_hint is None or e.case_hint == case.name)]
-    candidates, signals = [], {}
-    for rule in sorted(rules["items"], key=lambda r: r["id"]):
-        if rule["id"] not in active:
-            continue
-        match = evaluate_rule(rule, rules["roles"], case, pool, as_of)
-        selected = frozenset(hit.signal for hit in match.candidates if hit.event.ref == event.ref)
-        if selected:
-            candidates.append(CandidateItem(item_id=rule["id"], name=rule["title"],
-                                            owner=rule["owner"]))
-            signals[rule["id"]] = selected
-    return RuleCandidates(tuple(candidates), MappingProxyType(signals))
-
-
 class CallBudgetExceeded(RuntimeError):
     """원문 없이 호출 상한 도달만 나타낸다."""
 
@@ -160,6 +119,7 @@ class MeteredClient:
     counts: Counter[str] = field(default_factory=Counter, init=False)
     dataset: Dataset = field(default="datapack", init=False)
     denials: int = field(default=0, init=False)
+    _map_blocked: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.max_calls is not None and self.max_calls < 0:
@@ -176,9 +136,17 @@ class MeteredClient:
     def complete(self, system: str, user: str) -> str:
         if self.max_calls is not None and self.total_calls >= self.max_calls:
             self.denials += 1
+            self._map_blocked = True
             raise CallBudgetExceeded("call_budget_exceeded")
         self.counts[self.dataset] += 1
         return self.client.complete(system, user)
+
+    def map_with_budget_status(self, mapper: Mapper, event: Event, **kwargs
+                               ) -> tuple[MappingOutcome, bool]:
+        """한 map 호출에서 재시도를 포함한 상한 차단 여부를 함께 반환한다."""
+        self._map_blocked = False
+        outcome = mapper.map(event, **kwargs)
+        return outcome, self._map_blocked
 
 
 def _metered(mapper: Mapper, max_calls: int | None = None) -> tuple[Mapper, MeteredClient]:
@@ -192,15 +160,15 @@ def _map_row(mapper: Mapper, event: Event, case: Case, candidates: Sequence[Cand
              history: Sequence[Event], dataset: Dataset) -> EvalRow:
     mapper, meter = _metered(mapper)
     previous_dataset = meter.dataset
-    before, denials = meter.total_calls, meter.denials
+    before = meter.total_calls
     meter.dataset = dataset
     try:
-        outcome = mapper.map(event, cases=[case], candidates=candidates, history=history,
-                             query=RetrievalQuery(item_ids=tuple(c.item_id for c in candidates)),
-                             as_of=_timestamp(event).date())
+        outcome, blocked = meter.map_with_budget_status(
+            mapper, event, cases=[case], candidates=candidates, history=history,
+            query=RetrievalQuery(item_ids=tuple(c.item_id for c in candidates)),
+            as_of=_timestamp(event).date())
     finally:
         meter.dataset = previous_dataset
-    blocked = meter.denials > denials
     result = None if blocked else outcome.result
     return EvalRow(dataset=dataset, event_ref=event.ref, case_id=case.case_id,
                    candidate_ids=tuple(c.item_id for c in candidates),

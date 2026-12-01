@@ -92,12 +92,21 @@ M4가 "알림이 아니라 대사"를 보여 주는 숫자다. 예를 들어 ON-
 
 ```bash
 python scripts/build_ground_truth.py
+python scripts/build_knowledge.py           # E8-10 지식 데이터 → data/knowledge (엔진 리플레이에 필수)
 python -m eval.replay                       # E5-01 엔진(pipeline.run), 08-10 ~ 11-23 → out/replay/pipeline/
 python -m eval.replay --runner baseline     # 체크박스만 믿는 기준선 → out/replay/baseline/
+python -m eval.replay --mapper anthropic    # E5-04 매퍼 실호출(상한 --max-calls 20) · 응답을 data/mock/llm_cache 에 저장
+python -m eval.replay --mapper cached       # 저장한 응답만으로 같은 결과를 다시 낸다. 없는 응답이 있으면 멈춘다
 python -m eval.score  --truth data/ground_truth/chae_daon_2026-11-23.csv   # E5-02
 ```
 
 결과는 판정기별 폴더 `out/replay/<runner>/` 에 날짜별 `status.json` 과 `manifest.json` · `bundle.json` 으로 남고(형식: 07), 뷰어(`streamlit run ui/app.py`)가 읽는다. 판정기는 명시적으로 고른다: 기본은 엔진 `recon.pipeline.run` 이고, 엔진이 구현 전이면 기준선으로 바꾸지 않고 멈춘다. **채점 · 제출 수치는 전체 기간(08-10 ~ 11-23) 실행 결과만 쓴다.** 부분 기간 실행은 첫날을 이전 결과 없이 시작해 이력 · 누적 불일치 일수가 달라지므로 개발 · 디버깅용이다. 기준선은 「체크박스가 체크되면 완료, 아니면 예정」만 하므로 README 의 「체크리스트 알림」과 같은 시각이고, 엔진 결과와의 차이가 M4 다. 채점 표는 `out/score.md` 로 나온다. 제출용 수치는 `submission/` 로 옮긴다.
+
+매퍼(`--mapper`)는 `--drafter`(E8-05)와 같은 이름을 쓴다: `none`(기본, 매퍼 없음) · `cached` · `anthropic`, 그리고 규칙으로 답하는 가짜 `fake`(기능 검증용, 성과 수치로 쓰지 않음). manifest `mapper` 에 `<model> · <prompt_version> · <mode>` 로 남겨, 같은 모델이라도 실호출과 저장 응답 결과를 구분한다. 호출 상한은 실제 API 호출에만 세고 캐시 적중은 세지 않는다. 캐시는 같은 프롬프트의 응답을 순서대로 저장해 매퍼 재시도까지 그대로 재현한다. 타임아웃 · 호출 상한 같은 클라이언트 예외는 저장하지 않고 순번도 쓰지 않으므로 재현 범위 밖이다 (cached 실행에서는 그 호출이 다음 저장 응답을 받거나 mapper_cache_miss 로 멈춘다). 매퍼가 붙인 등급 B 증거는 막힘 신호만 만들고 상태 · 완료일 · 체크 제안은 바꾸지 않는다 (02 5절).
+
+리플레이는 작업 폴더(`out/replay/.<runner>.partial`)에 다 쓴 뒤에만 출력 폴더로 옮긴다. 중간에 실패하면 출력 폴더는 이전 실행 그대로이고, 성공하면 날짜 폴더 · manifest · bundle · run.json 만 새 것으로 바꾼다. 그래서 `--out` 은 저장소 `out/` 아래 폴더만 받는다. 옮기는 도중 실패하면 옮긴 새 결과를 지우고 이전 결과를 되돌린다.
+
+**엔진 리플레이는 지식 폴더가 필요하다 (E5-04 부터).** 기본 판정기 `pipeline` 은 시점별 양식 판을 지식(`--knowledge`, 기본 `data/knowledge`)에서 읽으므로, 폴더가 없거나 비었거나 읽지 못하면 `input_or_mapper_unavailable` 로 멈추고 출력을 쓰지 않는다. 먼저 `python scripts/build_knowledge.py` 를 돌린다. 기준선(`--runner baseline`)은 지식이 없어도 돌고, 그때는 freshness.json 만 만들지 않는다. 실행 조건은 `run.json`(07 6절)에 남는다: 기간 · 매퍼 · 초안 모드 · 실제 호출 수 · 상한으로 막힌 이벤트 · 캐시 적중 · freshness 를 못 만든 날. `limits` 가 비어 있지 않은 실행(`partial_range` · `fake_mapper` · `call_budget_exceeded` · `draft_disabled` · `freshness_failed` · `custom_component`)은 기능 검증용이고 제출 수치로 쓰지 않는다. 채점기는 이 파일로 확인한다.
 
 ## 5. 한계
 
