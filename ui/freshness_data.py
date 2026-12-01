@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from recon.clock import kst_date
 from recon.output import (ChangeProposal, ChangeSignal, FreshnessFile, KnowledgeRef, ReflectionCheck,
                           StatusFile, freshness_path, status_path)
 from ui.viewer_data import ALLOWED_DIRS, REPLAY_ROOT, ROOT, RUNNER_ORDER, fmt_date, safe_input_path
@@ -64,7 +65,7 @@ def load_source(path: str | Path, allowed: tuple[Path, ...] = ALLOWED_DIRS) -> F
     days: dict[date, FreshnessFile] = {}
     for f in files:
         doc = _read(f, allowed)
-        day = doc.as_of.date()
+        day = kst_date(doc.as_of)          # 폴더 이름은 KST 날짜 (recon.clock)
         if path.is_dir() and freshness_path(day, path) != f:
             raise ValueError(f"폴더 날짜와 as_of 가 다릅니다: {f}")
         days[day] = doc
@@ -161,6 +162,7 @@ def retro_rows(proposals: list[ChangeProposal], progress: dict[tuple[str, str], 
 def case_progress(src: "FreshnessSource", day: date, allowed: tuple[Path, ...] = ALLOWED_DIRS) -> dict[tuple[str, str], str]:
     """같은 판정기 폴더 · 같은 날 status.json 의 항목 상태를 (case_id, item_id) 로. 없으면 빈 dict.
 
+    status.json 의 as_of · runner 가 그날 freshness.json 과 다르면 ValueError (잇지 않는다).
     판정하지 않는다: status.json 에 적힌 status · due 를 그대로 옮긴다."""
     if not src.path.is_dir():
         return {}
@@ -168,6 +170,11 @@ def case_progress(src: "FreshnessSource", day: date, allowed: tuple[Path, ...] =
     if not path.exists():
         return {}
     status = StatusFile.model_validate_json(safe_input_path(path, allowed).read_text(encoding="utf-8"))
+    doc = src.days[day]
+    # 같은 폴더 · 같은 날 이름이어도 내용이 다른 실행일 수 있다: 기준 시각 · 판정기가 같을 때만 잇는다 (#57 리뷰)
+    if kst_date(status.as_of) != day or status.as_of != doc.as_of or status.runner != doc.runner:
+        raise ValueError(f"status.json 이 이 최신화 결과와 다른 실행입니다 (status {status.as_of:%Y-%m-%d %H:%M}"
+                         f" · {status.runner} ↔ 최신화 {doc.as_of:%Y-%m-%d %H:%M} · {doc.runner})")
     return {(c.case_id, i.item_id): i.status + (f" · 기한 {fmt_date(i.due)}" if i.due else "")
             for c in status.cases for i in c.items}
 

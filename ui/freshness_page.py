@@ -25,21 +25,16 @@ from ui.freshness_data import (OP_LABELS, REFLECTION_BADGES, REFLECTION_COLORS, 
                                FreshnessSource, available_sources, case_progress, change_text, check_text,
                                filter_proposals, knowledge_label, load_source, proposal_rows, retro_rows, signal_label,
                                sort_proposals, timeline, where)
-from ui.viewer_data import RUNNER_LABELS, fmt_date  # noqa: E402
+from ui.viewer_data import RUNNER_LABELS, fmt_date, source_signature  # noqa: E402
 
 
 @st.cache_data(show_spinner="파일 읽는 중…")
-def _load_freshness(path: str, mtime: float) -> FreshnessSource:  # mtime: 바뀌면 다시 읽는다
+def _load_freshness(path: str, signature: tuple) -> FreshnessSource:  # 파일 목록 · 크기 · 수정 시각이 바뀌면 다시 읽는다
     return load_source(Path(path))
 
 
 def _rel(p: Path) -> str:
     return str(p.relative_to(ROOT)) if p.is_relative_to(ROOT) else str(p)
-
-
-def _mtime(p: Path) -> float:
-    return max((f.stat().st_mtime for f in p.glob("*/freshness.json")), default=0.0) if p.is_dir() \
-        else p.stat().st_mtime
 
 
 def _short(text: str, n: int = 28) -> str:
@@ -65,7 +60,7 @@ with st.sidebar:
     pick = st.selectbox("결과", range(len(sources)), format_func=lambda k: _rel(sources[k]))
     chosen = sources[pick]
     try:
-        src = _load_freshness(str(chosen), _mtime(chosen))
+        src = _load_freshness(str(chosen), source_signature(chosen))
     except (OSError, json.JSONDecodeError, ValidationError, ValueError) as e:
         st.error(f"열 수 없습니다: {_rel(chosen)}")
         st.caption(f"{type(e).__name__}: {str(e).splitlines()[0][:200]}")
@@ -119,7 +114,12 @@ c2.metric("반영 안 함", summary.reflection["반영하지 않음"], help="담
 c3.metric("소급 반영됨", summary.retro["반영됨"])
 
 shown = sort_proposals(filter_proposals(doc.proposals, reflection=reflection, judgement=judgement))
-progress = case_progress(src, day)
+try:
+    progress = case_progress(src, day)
+except (OSError, json.JSONDecodeError, ValidationError, ValueError) as e:   # 진행 칸만 비우고 목록 · 상세는 그대로
+    progress = {}
+    st.warning("같은 날 status.json 을 이 결과와 이을 수 없어 소급 대상의 「진행」 칸을 비웁니다.")
+    st.caption(f"{type(e).__name__}: {str(e).splitlines()[0][:200]}")
 retro = retro_rows(doc.proposals, progress)
 tab_list, tab_detail, tab_retro = st.tabs(["목록", "초안 상세", f"소급 대상 ({len(retro)})"])
 

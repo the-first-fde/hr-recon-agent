@@ -22,11 +22,11 @@ from pydantic import ValidationError  # noqa: E402
 
 from ui.viewer_data import (ACTION_LABELS, MISMATCH_COLORS, OUT_MISMATCHES, OUT_STATUSES,  # noqa: E402
                             RUNNER_LABELS, STATUS_COLORS, Source, available_files, checkbox_label, digest_items, evidence_rows,
-                            filter_items, fmt_date, history_rows, item_rows, load, options)
+                            filter_items, fmt_date, history_rows, item_rows, load, options, source_signature)
 
 
 @st.cache_data(show_spinner="파일 읽는 중…")
-def _load_status(path: str, mtime: float) -> Source:  # mtime 은 파일이 바뀌면 다시 읽게 하는 키
+def _load_status(path: str, signature: tuple) -> Source:  # 크기 · 수정 시각(ns)이 바뀌면 다시 읽는다
     return load(Path(path))
 
 
@@ -53,7 +53,7 @@ with st.sidebar:
     pick = st.selectbox("파일", range(len(files)), format_func=lambda k: _rel(files[k]))
     chosen = files[pick]
     try:
-        src = _load_status(str(chosen), chosen.stat().st_mtime)
+        src = _load_status(str(chosen), source_signature(chosen))
     except (OSError, json.JSONDecodeError, ValidationError, ValueError) as e:
         # 파일이 깨졌거나 출력 계약(docs/07)과 맞지 않을 때: 화면을 멈추고 이유만 보여 준다
         st.error(f"파일을 열 수 없습니다: {_rel(chosen)}")

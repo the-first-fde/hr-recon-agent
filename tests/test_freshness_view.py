@@ -1,6 +1,7 @@
 """최신화 화면 데이터 (E8-07). 화면 없이 ui/freshness_data.py 만 검사한다."""
 
 import json
+import os
 import shutil
 from datetime import date
 
@@ -11,7 +12,7 @@ from recon.output import (REFLECTION_STATUSES, RETRO_STATUSES, ReflectionCheck, 
 from ui.freshness_data import (REFLECTION_COLORS, REFLECTION_ORDER, SAMPLE_DIR, available_sources, case_progress,
                                check_text, filter_proposals, load_source, proposal_rows, retro_rows, sort_proposals,
                                timeline, where)
-from ui.viewer_data import ROOT
+from ui.viewer_data import ROOT, source_signature
 
 D18, D19, D23 = date(2026, 11, 18), date(2026, 11, 19), date(2026, 11, 23)
 STATUS_SAMPLE = ROOT / "docs" / "samples" / "status.sample.json"
@@ -39,8 +40,8 @@ def test_rows_keep_file_values(src):
     doc = src.days[D18]
     rows = proposal_rows(doc.proposals)
     assert [r["반영 확인"] for r in rows] == [p.reflection.status for p in doc.proposals]
-    wiki = next(r for r in rows if r["위치"].startswith("전사 위키"))
-    assert (wiki["변경"], wiki["고칠 사람"]) == ("추가", "경영관리 담당")
+    rule = next(r for r in rows if r["위치"].startswith("노션 규정 페이지"))     # 체크리스트 밖 문서도 같은 표
+    assert (rule["변경"], rule["고칠 사람"], rule["판정"]) == ("추가", "경영관리팀", "확인 필요")
 
 
 def test_where_shows_found_item_after_reflection(src):
@@ -53,9 +54,12 @@ def test_where_shows_found_item_after_reflection(src):
 def test_sort_puts_open_items_first_and_filters(src):
     doc = src.days[D19]
     ordered = sort_proposals(doc.proposals)
-    assert ordered[0].target.doc_id == "wiki-security"                           # 남음이 맨 위
-    assert [p.target.doc_id for p in filter_proposals(doc.proposals, reflection=["남음"])] == ["wiki-security"]
-    assert filter_proposals(doc.proposals, judgement=["확인 필요"]) == []
+    unsure = ["onboarding-page-template", "security-training-page"]
+    assert [p.target.doc_id for p in ordered[:2]] == unsure                     # 확인 필요가 맨 위
+    assert {p.reflection.status for p in ordered[2:]} == {"반영됨"}
+    assert [p.target.doc_id for p in filter_proposals(doc.proposals, reflection=["확인 필요"])] == unsure
+    assert [p.target.doc_id for p in filter_proposals(doc.proposals, judgement=["확인 필요"])] == unsure
+    assert filter_proposals(doc.proposals, reflection=["남음"]) == []
     assert filter_proposals(doc.proposals) == doc.proposals
 
 
@@ -86,8 +90,8 @@ def test_check_text(check, expected):
 def test_timeline_shows_only_changes(src):
     pid = next(p.proposal_id for p in src.days[D18].proposals if p.target.item_id == "ON-24")
     assert [(r["날짜"], r["반영 확인"]) for r in timeline(src, pid)] == [("11-18", "남음"), ("11-19", "반영됨")]
-    wiki = next(p.proposal_id for p in src.days[D18].proposals if p.target.doc_id == "wiki-security")
-    assert [r["반영 확인"] for r in timeline(src, wiki)] == ["남음"]
+    rule = next(p.proposal_id for p in src.days[D18].proposals if p.target.doc_id == "security-training-page")
+    assert [r["반영 확인"] for r in timeline(src, rule)] == ["확인 필요"]        # 사흘 내내 같으면 한 줄
 
 
 def test_case_progress_reads_status_of_same_day(tmp_path):
@@ -107,6 +111,78 @@ def test_case_progress_reads_status_of_same_day(tmp_path):
     assert progress[(status.cases[0].case_id, item.item_id)].startswith(item.status)
     assert case_progress(src, D19, allowed=(tmp_path,)) == {}       # 그날 status.json 이 없으면 비움
     assert case_progress(load_source(SAMPLE_DIR), D19) == {}       # 샘플 폴더에는 status.json 이 없다
+
+
+def _run_with_status(tmp_path, as_of="2026-11-18T18:00:00+09:00", runner="sample"):
+    """판정기 폴더 하나: 11-18 freshness.json(샘플, 18:00 · sample) + 같은 폴더 11-18 status.json(값을 바꿔 넣음)."""
+    run_dir = tmp_path / "pipeline"
+    path = freshness_path(D18, run_dir)
+    path.parent.mkdir(parents=True)
+    shutil.copy(freshness_path(D18, SAMPLE_DIR), path)
+    raw = json.loads(STATUS_SAMPLE.read_text(encoding="utf-8")) | {"as_of": as_of, "runner": runner}
+    write_json(StatusFile.model_validate(raw), status_path(D18, run_dir))
+    return load_source(run_dir, allowed=(tmp_path,))
+
+
+@pytest.mark.parametrize("as_of, runner", [
+    ("2026-09-03T18:00:00+09:00", "sample"),       # 다른 날 상태 파일을 11-18 폴더에 넣음 (#57 리뷰)
+    ("2026-11-18T09:00:00+09:00", "sample"),       # 같은 날이지만 다른 실행 (기준 시각이 다름)
+    ("2026-11-18T18:00:00+09:00", "baseline"),     # 같은 시각이지만 다른 판정기
+])
+def test_case_progress_refuses_status_of_other_run(tmp_path, as_of, runner):
+    src = _run_with_status(tmp_path, as_of, runner)
+    with pytest.raises(ValueError, match="다른 실행"):
+        case_progress(src, D18, allowed=(tmp_path,))
+
+
+def test_case_progress_accepts_same_instant_in_other_offset(tmp_path):
+    src = _run_with_status(tmp_path, "2026-11-18T09:00:00+00:00")      # = 11-18 18:00 KST
+    assert case_progress(src, D18, allowed=(tmp_path,))
+
+
+def test_case_progress_raises_on_broken_status(tmp_path):
+    # 화면은 이 예외를 받아 「진행」 칸만 비운다 (freshness_page). 목록 · 상세는 그대로 보인다
+    src = _run_with_status(tmp_path)
+    status_path(D18, src.path).write_text("{ 깨진 파일", encoding="utf-8")
+    with pytest.raises(ValueError):          # json 오류 · 계약 검증 오류 모두 ValueError 계열
+        case_progress(src, D18, allowed=(tmp_path,))
+
+
+def test_folder_uses_kst_date_of_as_of(tmp_path):
+    # as_of 가 UTC 로 적혀 있어도 폴더 이름(KST 날짜)과 맞춘다 (recon.clock.kst_date)
+    run_dir = tmp_path / "pipeline"
+    path = freshness_path(D19, run_dir)
+    path.parent.mkdir(parents=True)
+    raw = json.loads(freshness_path(D19, SAMPLE_DIR).read_text(encoding="utf-8"))
+    raw["as_of"] = "2026-11-18T15:00:00+00:00"     # = 11-19 00:00 KST
+    path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    assert load_source(run_dir, allowed=(tmp_path,)).dates == [D19]
+
+
+def test_signature_changes_on_delete_and_same_time_replace(tmp_path):
+    run_dir = tmp_path / "pipeline"
+    for day in (D18, D19, D23):
+        freshness_path(day, run_dir).parent.mkdir(parents=True)
+        shutil.copy(freshness_path(day, SAMPLE_DIR), freshness_path(day, run_dir))
+    first = source_signature(run_dir)
+    assert [name for name, _, _ in first] == [f"{d}/freshness.json" for d in ("2026-11-18", "2026-11-19", "2026-11-23")]
+
+    freshness_path(D18, run_dir).unlink()                     # 가장 오래된 날 삭제: 최댓값 수정 시각은 그대로다
+    assert source_signature(run_dir) != first
+
+    f23 = freshness_path(D23, run_dir)
+    before = source_signature(run_dir)
+    stat = f23.stat()
+    f23.write_bytes(freshness_path(D19, SAMPLE_DIR).read_bytes() + b" ")   # 다른 내용으로 바꿔 넣고 시각은 되돌림
+    os.utime(f23, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert source_signature(run_dir) != before
+
+
+def test_signature_of_single_file(tmp_path):
+    path = tmp_path / "status.json"
+    path.write_text("{}", encoding="utf-8")
+    (name, _, size), = source_signature(path)
+    assert (name, size) == ("status.json", 2)
 
 
 def test_folder_date_must_match_as_of(tmp_path):
