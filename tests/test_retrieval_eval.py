@@ -214,7 +214,10 @@ def test_cli_leak_exit_and_missing_paths(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(evaluation, 'ROOT', tmp_path)
     monkeypatch.chdir(tmp_path)
     assert evaluation.main(['--mode', 'local']) == 1
-    assert 'data/mock/events.jsonl' in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert 'data/mock/events.jsonl' in output
+    assert str(tmp_path) not in output
+    assert '\\' not in output
 
 
 def test_frozen_reports_and_budget_drop_ratio(tmp_path):

@@ -475,7 +475,14 @@ def run_local(data_root: Path, start: date, end: date) -> Report:
         raise ValueError('end must be on or after start')
     required = [data_root / 'knowledge'] + [data_root / 'mock' / name for name in (
         'events.jsonl', 'blocked_dm.jsonl', 'cases.json', 'distractors.jsonl', 'checklist.jsonl')]
-    missing = [str(path) for path in required if not path.exists()]
+    missing = []
+    for path in required:
+        if not path.exists():
+            try:
+                display_path = path.relative_to(data_root.parent)
+            except ValueError:
+                display_path = path
+            missing.append(display_path.as_posix())
     if missing:
         raise FileNotFoundError('\n'.join(missing))
     kb = load_knowledge(data_root / 'knowledge')
