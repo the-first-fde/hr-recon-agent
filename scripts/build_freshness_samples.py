@@ -2,10 +2,14 @@
 
 python scripts/build_freshness_samples.py
 
-docs/07 9절 계약 모델로만 만든다. 값은 docs/08 6절 v3.2 기준값과 데이터팩 04 변경기록 · 00/05 보안 가이드 원문을 따른다.
-  11-18  공지 메일 → 고칠 곳 6 (체크리스트 5 + 전사 위키 정보보안 1) 모두 남음, 소급 채다온 기한 미정(확인 필요)
-  11-19  양식 v3.2 → 체크리스트 5 반영됨(새 항목 ON-30 · ON-32 를 원본에서 찾음), 소급 반영됨(기한 11-25), 위키 남음
-  11-23  위키 아직 남음 (04 4절 「남은 문제」)
+docs/07 9절 계약 모델로만 만든다. 값은 docs/08 6절 v3.2 기준값을 따른다: 데이터팩 04 변경기록 · 00/05 보안 가이드 원문,
+보충 자료 13 「정보가 바뀔 때 함께 고치는 문서」 2-2 표 · 14 「노션 수정 기록」.
+  11-18  공지 메일 → 고칠 곳 7 모두 남음: 체크리스트 양식 5 + 온보딩 페이지 양식 1 + 노션 규정 페이지
+         「신규 입사자 보안 교육」 1 (경영관리팀). 소급 채다온 기한 미정(확인 필요)
+  11-19  체크리스트 양식 v3.2 → 5곳 반영됨(새 항목 ON-30 · ON-32 를 원본에서 찾음), 소급 반영됨(기한 11-25).
+         온보딩 페이지 양식은 원본을 볼 수 없어 확인 필요, 규정 페이지는 남음
+  11-23  규정 페이지 아직 남음 (13 2-2 · 04 4절 「남은 문제」)
+이미 입사한 사람의 온보딩 페이지(채다온)는 고칠 곳이 아니다: 입사 뒤에는 고치지 않고 챗으로 알린다 (13 2-2 · 14 3절).
 계약을 바꾸면 이 스크립트를 고치고 다시 돌린다 (CLAUDE.md 8).
 """
 import sys
@@ -26,7 +30,8 @@ R1, R4 = "kms:ai-security-guide@2026-11-18#1부-수칙1", "kms:ai-security-guide
 Q1 = "개인정보와 고객사 자료는 업무에 필요한 사람에게만 공유한다"          # 가이드 1부 수칙 1 원문
 Q4 = "회사가 승인하지 않은 AI · 외부 도구에 회사 정보를 넣지 않는다"       # 가이드 1부 수칙 4 원문
 TPL, TPL_TITLE, HR = "onboarding-checklist", "온보딩 체크리스트 양식", "인사 담당자"
-WIKI, WIKI_TITLE, GA = "wiki-security", "전사 위키 · 정보보안", "경영관리 담당"
+RULE_PAGE, RULE_TITLE, GA = "security-training-page", "노션 규정 페이지 · 신규 입사자 보안 교육", "경영관리팀"
+PAGE_TPL, PAGE_TPL_TITLE = "onboarding-page-template", "온보딩 페이지 양식 (다음 입사자용)"
 
 
 def chk(method, **kw):
@@ -34,9 +39,9 @@ def chk(method, **kw):
     return ReflectionCheck(**(base | kw))
 
 
-def refl(status, day, version, observed, new_id=None):
+def refl(status, day, version, observed, new_id=None, reason=None):
     return Reflection(status=status, checked_on=day, observed_version=version, observed=observed,
-                      new_item_id=new_id, reason=None, decision=None)
+                      new_item_id=new_id, reason=reason, decision=None)
 
 
 def proposals(day: date, tpl_version: str) -> list[ChangeProposal]:
@@ -87,11 +92,21 @@ def proposals(day: date, tpl_version: str) -> list[ChangeProposal]:
           chk("new_item", keywords=["보안 수칙", "회신"]), [R1, R4], Q1,
           tpl("「첫날 오전 · 공통」에 해당 항목 없음", "ON-32 전사 보안 수칙 공지 읽음 회신", "ON-32"),
           retro("ON-32")),
-        # 데이터팩 04 4절 「남은 문제」: 공지 내용을 노션 규정 페이지로 옮기는 일은 아직 하지 않았다 → 11-23 에도 남음
-        p("new-1", "add", t(section="보안 수칙", doc=WIKI, title=WIKI_TITLE, owner=GA, version=None), None,
+        # 13 2-2: 다음 입사자용 온보딩 페이지 양식에 체크박스 추가 (인사 담당자). 양식 페이지 원본은 데이터팩에 없고
+        # 14 수정 기록에도 없다 → 반영 확인을 할 수 없어 확인 필요 (코드가 짐작하지 않는다)
+        p("new-1", "add", t(section="7-6 그 밖에 할 일", doc=PAGE_TPL, title=PAGE_TPL_TITLE, version=None), None,
+          "체크박스 추가: 전사 보안 수칙 공지(2026-11-18) 읽고 온보딩 스페이스에 「읽었습니다」 회신",
+          chk("text", text="전사 보안 수칙 공지"), [R1, R4], Q1,
+          Reflection(status="남음", checked_on=None, observed_version=None, observed=None, new_item_id=None,
+                     reason=None, decision=None) if not done else
+          refl("확인 필요", day, None, None,
+               reason="온보딩 페이지 양식 원본과 수정 기록이 없어 대조할 수 없음 — 인사 담당자 확인")),
+        # 13 2-2 · 04 4절 「남은 문제」: 공지 내용을 노션 규정 페이지 「신규 입사자 보안 교육」으로 옮기는 일은
+        # 경영관리팀 몫이고 11-23 기준 아직 하지 않았다 → 남음
+        p("new-1", "add", t(section="보안 수칙", doc=RULE_PAGE, title=RULE_TITLE, owner=GA, version=None), None,
           "「전사 보안 수칙 (2026-11-18)」 문단 추가: 수칙 1 ~ 4 와 새 도구 신청 절차",
           chk("text", text=Q4), [R1, R4], Q4,
-          refl("남음", day, None, "11-18 보안 수칙 문단 없음")),
+          refl("남음", day, None, "2026-11-18 보안 수칙 문단 없음")),
     ]
     return sorted(out, key=lambda x: x.proposal_id)
 

@@ -62,7 +62,8 @@ def test_samples_are_generated_by_script():
 
 
 def test_v32_story_across_days():
-    # docs/08 6절 기준값: 신호 11-18 · 체크리스트 고칠 곳 5 (수정 3 · 추가 2) · 소급 채다온 · 11-19 반영 · 위키 남음
+    # docs/08 6절 기준값: 신호 11-18 · 체크리스트 고칠 곳 5 (수정 3 · 추가 2) · 소급 채다온 · 11-19 반영 ·
+    # 보충 13 2-2: 온보딩 페이지 양식(확인 필요) · 규정 페이지 「신규 입사자 보안 교육」(경영관리팀, 남음)
     f18, f19, f23 = (read_freshness(freshness_path(d, SAMPLES)) for d in DAYS)
     tpl = [p for p in f18.proposals if p.target.doc_id == "onboarding-checklist"]
     assert sorted(((p.target.item_id or ""), p.op) for p in tpl) == [
@@ -77,7 +78,12 @@ def test_v32_story_across_days():
         ("ON-30", date(2026, 11, 25), "반영됨"), ("ON-32", date(2026, 11, 25), "반영됨")]
     for f in (f19, f23):
         left = [p for p in f.proposals if p.reflection.status == "남음"]
-        assert [(p.target.doc_id, p.target.owner) for p in left] == [("wiki-security", "경영관리 담당")]
+        assert [(p.target.doc_id, p.target.owner) for p in left] == [("security-training-page", "경영관리팀")]
+        unsure = [p for p in f.proposals if p.reflection.status == "확인 필요"]
+        assert [p.target.doc_id for p in unsure] == ["onboarding-page-template"] and unsure[0].reflection.reason
+    # 13 2-2 · 14 3절: 이미 입사한 사람의 온보딩 페이지는 고치지 않는다 — 고칠 곳에 넣지 않는다
+    assert {p.target.doc_id for p in f18.proposals} == {
+        "onboarding-checklist", "onboarding-page-template", "security-training-page"}
     assert [p.proposal_id for p in f18.proposals] == [p.proposal_id for p in f23.proposals]   # 제안 ID 는 날마다 같다
 
 
@@ -178,9 +184,9 @@ def test_new_item_reflection_and_retro_ids_must_agree(d19):
 
 
 def test_not_reflected_needs_decision_of_same_proposal(d19):
-    p = _p(d19, "new-1", doc="wiki-security")
+    p = _p(d19, "new-1", doc="security-training-page")
     decision = {"proposal_id": p["proposal_id"], "decision": "반영하지 않음", "by": "경영관리 담당",
-                "at": "2026-11-19T10:00:00+09:00", "note": "전사 위키는 연말 개편 때 정리",
+                "at": "2026-11-19T10:00:00+09:00", "note": "규정 페이지는 연말 개편 때 정리",
                 "ref": "data/mock/decisions.jsonl#1"}
     p["reflection"].update(status="반영하지 않음", decision=decision)
     _resum(d19)
