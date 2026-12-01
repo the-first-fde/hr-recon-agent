@@ -1,0 +1,264 @@
+"""E8-06: 관측 가능한 원본 판과 사람의 결정으로 반영을 확인한다."""
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Mapping
+from datetime import date, datetime
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from recon.drafter import template_headers, template_rows
+from recon.freshness import Impact, ImpactCandidate, retro_targets
+from recon.judge import KST
+from recon.knowledge import KnowledgeBase, KnowledgeError
+from recon.mapper import redact
+from recon.output import ChangeProposal, Decision, Reflection, RetroTarget, normalize_text
+
+DEFAULT_DECISIONS = Path('data/mock/decisions.jsonl')
+_LOG = logging.getLogger(__name__)
+_CONTRACT_REASON = '반영 확인 결과 계약 검증 실패'
+_RETRO_KNOWLEDGE_REASON = '소급 판정 근거 지식 판을 관측할 수 없음'
+
+
+class _Decisions(dict[str, Decision]):
+    """모르는 제안의 결정도 본문 대신 원래 줄 번호로 보고한다."""
+
+    def __init__(self):
+        super().__init__()
+        self.lines: dict[str, int] = {}
+
+
+def _aware(value: datetime) -> bool:
+    return value.tzinfo is not None and value.utcoffset() is not None
+
+
+def load_decisions(path: Path, as_of: datetime) -> dict[str, Decision]:
+    """시점 내 유효 결정을 읽고 같은 제안의 두 번째 유효 줄부터는 무시한다."""
+    if not _aware(as_of):
+        raise ValueError('as_of must be timezone-aware')
+    result = _Decisions()
+    try:
+        with path.open(encoding='utf-8') as stream:
+            for number, line in enumerate(stream, 1):
+                try:
+                    decision = Decision.model_validate_json(line)
+                except ValidationError:
+                    _LOG.warning('decision_rejected line=%d code=schema', number)
+                    continue
+                if not _aware(decision.at):
+                    _LOG.warning('decision_rejected line=%d code=timezone', number)
+                    continue
+                if decision.at <= as_of and decision.proposal_id not in result:
+                    result[decision.proposal_id] = decision
+                    result.lines[decision.proposal_id] = number
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeError):
+        _LOG.warning('decision_rejected code=read')
+    return result
+
+
+def known_decisions(decisions: Mapping[str, Decision], proposal_ids) -> dict[str, Decision]:
+    selected = {}
+    for pid, decision in decisions.items():
+        if pid in proposal_ids:
+            selected[pid] = decision
+        else:
+            _LOG.warning('decision_rejected line=%d code=unknown_proposal',
+                         getattr(decisions, 'lines', {}).get(pid, 0))
+    return selected
+
+
+def row_cells(template, item_id) -> dict[str, str] | None:
+    row = template_rows(template).get(item_id)
+    if row is None:
+        return None
+    cells = [cell.strip() for cell in re.split(r'(?<!\\)\|', row.strip().strip('|'))]
+    return dict(zip(template_headers(template), cells))
+
+
+def _section_body(template, section) -> str | None:
+    if section is None:
+        return template.body
+    selected, lines, found = False, [], False
+    for line in template.body.splitlines():
+        heading = re.match(r'^##\s+(\S.*)$', line)
+        if heading:
+            selected = normalize_text(heading[1].strip()) == normalize_text(section)
+            found = found or selected
+        elif selected:
+            lines.append(line)
+    return '\n'.join(lines) if found else None
+
+
+def section_items(template, section) -> tuple[str, ...]:
+    body = _section_body(template, section)
+    return tuple(match[1] for line in (body or '').splitlines()
+                 if (match := re.match(r'^\|\s*(ON-\d{2})\s*\|', line))
+                 and match[1] in template.item_ids)
+
+
+def _result(day, template=None, *, status='남음', observed=None, item_id=None, reason=None,
+            decision=None) -> Reflection:
+    return Reflection(status=status, checked_on=day,
+                      observed_version=template.version if template else None,
+                      observed=redact(observed) if observed is not None else None,
+                      new_item_id=item_id, reason=reason, decision=decision)
+
+
+def _baseline(proposal, kb, day):
+    return kb.version(proposal.target.doc_id, proposal.target.version, day)
+
+
+def _mismatch(proposal, kb, day, template, observed, previous):
+    if template.version == proposal.target.version:
+        return _result(day, template, observed=observed)
+    try:
+        old = _baseline(proposal, kb, day)
+    except KnowledgeError:
+        return _result(day, template, status='확인 필요', observed=observed,
+                       reason='제안 당시 원본 판을 관측할 수 없음')
+    before = previous(old)
+    changed = before is None or normalize_text(before) != normalize_text(observed or '')
+    return _result(day, template, status='확인 필요' if changed else '남음', observed=observed,
+                   reason='대상 내용이 바뀌었으나 반영 기준과 다름' if changed else None)
+
+
+def _field_check(proposal, kb, day, template):
+    check = proposal.check
+    cells = row_cells(template, check.item_id)
+    if cells is None or set(check.fields) - cells.keys():
+        return _result(day, template, status='확인 필요', reason='대상 행 또는 열 없음')
+    observed = '\n'.join(f'{key}: {cells[key]}' for key in check.fields)
+    matches = [normalize_text(value) == normalize_text(cells[key])
+               if check.method == 'field_values' else normalize_text(value) in normalize_text(cells[key])
+               for key, value in check.fields.items()]
+    if all(matches):
+        return _result(day, template, status='반영됨', observed=observed)
+    if check.method == 'field_values':
+        return _result(day, template, observed=observed)
+    def previous(old):
+        old_cells = row_cells(old, check.item_id)
+        if old_cells is None or set(check.fields) - old_cells.keys():
+            return None
+        return '\n'.join(f'{key}: {old_cells[key]}' for key in check.fields)
+    return _mismatch(proposal, kb, day, template, observed, previous)
+
+
+def _new_check(proposal, kb, day, template):
+    try:
+        old = _baseline(proposal, kb, day)
+    except KnowledgeError:
+        return _result(day, template, status='확인 필요', reason='제안 당시 원본 판을 관측할 수 없음')
+    section = proposal.target.section
+    observed = _section_body(template, section)
+    if observed is None:
+        return _result(day, template, status='확인 필요', reason='대상 구역 없음')
+    added = [item for item in section_items(template, section) if item not in old.item_ids]
+    matches, unreadable = [], False
+    for item in added:
+        cells = row_cells(template, item)
+        if cells is None or '항목' not in cells:
+            unreadable = True
+            continue
+        if all(normalize_text(word) in normalize_text(cells['항목']) for word in proposal.check.keywords):
+            matches.append(item)
+    if len(matches) == 1:
+        return _result(day, template, status='반영됨', observed=observed, item_id=matches[0])
+    if matches:
+        return _result(day, template, status='확인 필요', observed=observed, reason='새 항목 후보가 둘 이상')
+    if unreadable:
+        return _result(day, template, status='확인 필요', observed=observed, reason='대상 행 또는 항목 열 없음')
+    return _mismatch(proposal, kb, day, template, observed, lambda doc: _section_body(doc, section))
+
+
+def _text_check(proposal, kb, day, template):
+    observed = _section_body(template, proposal.target.section)
+    if observed is None:
+        return _result(day, template, status='확인 필요', reason='대상 구역 없음')
+    if normalize_text(proposal.check.text) in normalize_text(observed):
+        return _result(day, template, status='반영됨', observed=observed)
+    return _mismatch(proposal, kb, day, template, observed,
+                     lambda doc: _section_body(doc, proposal.target.section))
+
+
+def check_reflection(proposal, kb: KnowledgeBase, day: date) -> Reflection:
+    try:
+        template = kb.effective(proposal.target.doc_id, day)
+    except KnowledgeError:
+        return _result(day, status='확인 필요',
+                       reason=f'원본과 수정 기록이 없어 대조할 수 없음 — {proposal.target.owner} 확인')
+    check = proposal.check
+    if check.method == 'item_presence':
+        matches = (check.item_id in template.item_ids) == check.expect_present
+        return _result(day, template, status='반영됨' if matches else '남음')
+    if check.method in {'field_values', 'field_contains'}:
+        return _field_check(proposal, kb, day, template)
+    if check.method == 'new_item':
+        return _new_check(proposal, kb, day, template)
+    if check.method == 'text':
+        return _text_check(proposal, kb, day, template)
+    try:
+        expected = kb.version(proposal.target.doc_id, check.version, day)
+    except KnowledgeError:
+        return _result(day, template)
+    matches = template.effective_from >= expected.effective_from
+    return _result(day, template, status='반영됨' if matches else '남음')
+
+
+def _retro(proposal, reflection, kb, cases, rules, as_of):
+    if proposal.op != 'add':
+        return proposal.retro
+    source = kb.version(proposal.source.doc_id, proposal.source.version, as_of.date())
+    candidate = ImpactCandidate(proposal.source.doc_id, proposal.source.version,
+                                proposal.target.doc_id, reflection.new_item_id,
+                                proposal.target.section, proposal.op, 'candidate',
+                                tuple(proposal.evidence_refs))
+    impact = Impact(candidate, source, proposal.judgement, proposal.reason, tuple(proposal.evidence_refs))
+    return [RetroTarget(**vars(result)) for result in retro_targets(impact, cases, rules, kb, as_of)]
+
+
+def _rebuild(proposal, reflection, kb, cases, rules, as_of):
+    data = proposal.model_dump()
+    try:
+        retro = _retro(proposal, reflection, kb, cases, rules, as_of)
+    except KnowledgeError:
+        _LOG.warning('reflection_retro_unavailable code=knowledge')
+        reflection = Reflection.model_validate(reflection.model_dump() | {
+            'status': '확인 필요', 'reason': _RETRO_KNOWLEDGE_REASON,
+            'new_item_id': None, 'decision': None})
+        retro = proposal.retro
+    data.update(reflection=reflection, retro=retro)
+    return ChangeProposal.model_validate(data)
+
+
+def _log_contract(error):
+    fields = sorted({'.'.join(str(part) for part in entry['loc'])
+                     for entry in error.errors(include_input=False)})
+    _LOG.warning('reflection_contract_rejected fields=%s', fields)
+
+
+def reflect(proposal, kb, cases, rules, as_of, decisions) -> ChangeProposal:
+    if not _aware(as_of):
+        raise ValueError('as_of must be timezone-aware')
+    as_of = as_of.astimezone(KST)
+    day = as_of.date()
+    try:
+        decision = decisions.get(proposal.proposal_id)
+        if decision is not None and _aware(decision.at) and decision.at <= as_of:
+            data = decision.model_dump()
+            data['note'] = redact(decision.note) if decision.note is not None else None
+            reflection = _result(day, status='반영하지 않음', decision=Decision.model_validate(data))
+        else:
+            reflection = check_reflection(proposal, kb, day)
+        return _rebuild(proposal, reflection, kb, cases, rules, as_of)
+    except ValidationError as error:
+        _log_contract(error)
+    try:
+        fallback = _result(day, status='확인 필요', reason=_CONTRACT_REASON)
+        return _rebuild(proposal, fallback, kb, cases, rules, as_of)
+    except ValidationError as error:
+        _log_contract(error)
+        return proposal

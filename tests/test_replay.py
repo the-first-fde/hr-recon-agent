@@ -114,3 +114,22 @@ def test_missing_required_mock_file_fails(tmp_path):
     (tmp_path / "cases.json").write_text("[]", encoding="utf-8")
     with pytest.raises(FileNotFoundError, match="events.jsonl"):
         MockCollector(tmp_path)
+
+
+@pytest.mark.parametrize("runner_name", ["baseline", "pipeline"])
+def test_replay_writes_daily_reports_with_missing_templates(tmp_path, monkeypatch, runner_name):
+    from recon import report
+    from recon import pipeline
+
+    def missing():
+        raise FileNotFoundError("synthetic missing template")
+
+    monkeypatch.setattr(report, "load_templates", missing)
+    runner = baseline.run if runner_name == "baseline" else pipeline.run
+    replay(FakeCollector(), RULES, date(2026, 9, 12), date(2026, 9, 13), runner=runner,
+           runner_name=runner_name, run_dir=tmp_path)
+    for day in (date(2026, 9, 12), date(2026, 9, 13)):
+        assert status_path(day, tmp_path).exists()
+        text = (tmp_path / day.isoformat() / "report.md").read_text(encoding="utf-8")
+        assert "템플릿을 읽지 못함" in text
+        assert f"runner: {runner_name}" in text
