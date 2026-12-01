@@ -69,7 +69,10 @@ class Candidate(BaseModel):
 
 
 class Paragraph(BaseModel):
-    """문서 안의 원문 문단과 안정적인 식별자."""
+    """원문 문단과 해당 문서 판 안에서만 유효한 식별자.
+
+    순번 기반 p<n> 앵커는 문단 추가·삭제에 따라 판 사이에서 달라질 수 있다.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     anchor: str
@@ -210,7 +213,10 @@ def _content_lines(body: str) -> tuple[str, ...]:
 
 
 def split_paragraphs(doc: KnowledgeDoc) -> tuple[Paragraph, ...]:
-    """표 행 및 빈 줄로 나뉜 산문을 본문 순서대로 나눈다."""
+    """표 행 및 빈 줄로 나뉜 산문을 본문 순서대로 나눈다.
+
+    앵커는 해당 문서 판 안에서만 유효하며 p<n>은 판 사이의 동일성을 보장하지 않는다.
+    """
     paragraphs = []
     used_item_anchors: set[str] = set()
     prose: list[str] = []
@@ -238,7 +244,7 @@ def split_paragraphs(doc: KnowledgeDoc) -> tuple[Paragraph, ...]:
 
 def _keyword_token(token: str) -> str:
     for suffix in _SUFFIXES:
-        if token.endswith(suffix):
+        if token.endswith(suffix) and len(token) - len(suffix) >= 2:
             return token[:-len(suffix)]
     return token
 

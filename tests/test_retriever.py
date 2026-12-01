@@ -360,6 +360,21 @@ def test_extract_keywords_fixed_rules():
     assert retriever.extract_keywords("장비에서는") == ("장비",)
 
 
+@pytest.mark.parametrize("text,expected", [
+    ("연차 휴가 신청", ("연차", "휴가", "신청")),
+    ("수습 평가 기준", ("수습", "평가", "기준")),
+    ("회의 일정 안내", ("회의", "일정", "안내")),
+    ("동의 절차 안내", ("동의", "절차", "안내")),
+    ("결과 확인 안내", ("결과", "확인", "안내")),
+    ("제도 안내", ("제도", "안내")),
+    ("노트북을", ("노트북",)),
+    ("수령한다", ("수령",)),
+    ("보안이", ("보안",)),
+])
+def test_r69_keywords_preserve_two_character_stems(text, expected):
+    assert retriever.extract_keywords(text) == expected
+
+
 def test_related_source_order_exclusion_and_empty_keywords(knowledge_factory):
     kb = knowledge_factory([
         {"id": "source", "version": "old", "effective_to": "2026-11-19", "body": "alpha"},
