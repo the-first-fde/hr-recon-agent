@@ -241,7 +241,7 @@ def test_e806_unknown_decision_logged_by_line(kb, tmp_path, caplog):
     path = tmp_path / 'decisions.jsonl'
     unknown = Decision(proposal_id='synthetic@policy@v1/new-1/add', decision='반영하지 않음',
                        by='Synthetic owner', at=instant(), note='PRIVATE NOTE', ref='PRIVATE REF')
-    path.write_text(unknown.model_dump_json())
+    path.write_text(unknown.model_dump_json(), encoding='utf-8')
     build_freshness(SyntheticCollector(), {}, kb, instant(), prev=None, drafter=Drafter(FakeClient()),
                     runner='pipeline', rules_version='synthetic', decisions=load_decisions(path, instant()))
     assert 'line=1 code=unknown_proposal' in caplog.text

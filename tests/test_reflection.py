@@ -154,7 +154,7 @@ def test_decisions_loading_time_duplicates_and_safe_logs(tmp_path, caplog):
              first.model_dump_json(), decision(p.proposal_id, 11).model_dump_json(),
              decision('synthetic-unknown', 10).model_dump_json(),
              first.model_dump_json().replace('+09:00', '')]
-    path.write_text('\n'.join(lines))
+    path.write_text('\n'.join(lines), encoding='utf-8')
     loaded = module.load_decisions(path, instant(11))
     assert loaded[p.proposal_id] == first
     module.reflect(p, kb=KnowledgeBase(()), cases=[], rules={}, as_of=instant(11), decisions=loaded)
@@ -457,4 +457,4 @@ assert _section_body(template, 'Alpha') is None
     source_path = str(Path(__file__).resolve().parents[1] / 'src')
     env['PYTHONPATH'] = os.pathsep.join(filter(None, (source_path, env.get('PYTHONPATH'))))
     subprocess.run([sys.executable, '-c', script], check=True, timeout=5,
-                   capture_output=True, text=True, env=env)
+                   capture_output=True, text=True, encoding='utf-8', env=env)

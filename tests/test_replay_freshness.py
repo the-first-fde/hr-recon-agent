@@ -186,7 +186,7 @@ def test_e806_two_day_reflection_and_decisions_path(tmp_path):
     p = second.proposals[0]
     path = tmp_path / 'decisions.jsonl'
     path.write_text(Decision(proposal_id=p.proposal_id, decision='반영하지 않음', by='Synthetic owner',
-                             at=instant(11), note=None, ref='synthetic:decision').model_dump_json())
+                             at=instant(11), note=None, ref='synthetic:decision').model_dump_json(), encoding='utf-8')
     replay(SyntheticCollector(), rules, date(2026, 2, 10), date(2026, 2, 11),
            runner=baseline.run, runner_name='baseline', run_dir=tmp_path / 'decided',
            kb=knowledge, drafter=Drafter(FakeClient(response)), decisions_path=path)
@@ -230,9 +230,9 @@ def test_r2_cli_decisions_resolved_and_confined_to_data(tmp_path, monkeypatch, c
     root = tmp_path / 'root'
     mock = root / 'data' / 'mock'
     mock.mkdir(parents=True)
-    (mock / 'cases.json').write_text('[]')
+    (mock / 'cases.json').write_text('[]', encoding='utf-8')
     rules_path = tmp_path / 'rules.yaml'
-    rules_path.write_text('items: []')
+    rules_path.write_text('items: []', encoding='utf-8')
     outside = tmp_path / 'outside.jsonl'
     link = mock / 'link.jsonl'
     link.symlink_to(outside)
