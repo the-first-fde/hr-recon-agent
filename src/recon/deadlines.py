@@ -68,7 +68,10 @@ def item_due(
     *,
     retro_due: date | str | None = None,
 ) -> date | None:
-    """불해당은 제외하고 소급 기한 또는 주말 · 공휴일 보정 기한을 돌려준다."""
+    """불해당은 제외하고 소급 기한 또는 주말 · 공휴일 보정 기한을 돌려준다.
+
+    소급 기한은 담당자가 정한 날이라 주말 · 공휴일 보정을 하지 않는다.
+    """
     if not applies(condition, case):
         return None
     if retro_due is not None:
