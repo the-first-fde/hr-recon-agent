@@ -20,7 +20,7 @@ from recon.collectors import Collector, MockCollector, is_collectable
 from recon.context import CandidateItem
 from recon.pipeline import RuleCandidates, _answer_marker, _timestamp, candidates_for
 from recon import knowledge
-from recon.mapper import (AnthropicClient, LlmClient, Mapper, OutcomeStatus, PROMPT_VERSION,
+from recon.mapper import (AnthropicClient, LlmClient, Mapper, MappingOutcome, OutcomeStatus, PROMPT_VERSION,
                           should_map)
 from recon.models import Case, Event
 from recon.output import write_json
@@ -119,6 +119,7 @@ class MeteredClient:
     counts: Counter[str] = field(default_factory=Counter, init=False)
     dataset: Dataset = field(default="datapack", init=False)
     denials: int = field(default=0, init=False)
+    _map_blocked: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.max_calls is not None and self.max_calls < 0:
@@ -135,9 +136,17 @@ class MeteredClient:
     def complete(self, system: str, user: str) -> str:
         if self.max_calls is not None and self.total_calls >= self.max_calls:
             self.denials += 1
+            self._map_blocked = True
             raise CallBudgetExceeded("call_budget_exceeded")
         self.counts[self.dataset] += 1
         return self.client.complete(system, user)
+
+    def map_with_budget_status(self, mapper: Mapper, event: Event, **kwargs
+                               ) -> tuple[MappingOutcome, bool]:
+        """한 map 호출에서 재시도를 포함한 상한 차단 여부를 함께 반환한다."""
+        self._map_blocked = False
+        outcome = mapper.map(event, **kwargs)
+        return outcome, self._map_blocked
 
 
 def _metered(mapper: Mapper, max_calls: int | None = None) -> tuple[Mapper, MeteredClient]:
@@ -151,15 +160,15 @@ def _map_row(mapper: Mapper, event: Event, case: Case, candidates: Sequence[Cand
              history: Sequence[Event], dataset: Dataset) -> EvalRow:
     mapper, meter = _metered(mapper)
     previous_dataset = meter.dataset
-    before, denials = meter.total_calls, meter.denials
+    before = meter.total_calls
     meter.dataset = dataset
     try:
-        outcome = mapper.map(event, cases=[case], candidates=candidates, history=history,
-                             query=RetrievalQuery(item_ids=tuple(c.item_id for c in candidates)),
-                             as_of=_timestamp(event).date())
+        outcome, blocked = meter.map_with_budget_status(
+            mapper, event, cases=[case], candidates=candidates, history=history,
+            query=RetrievalQuery(item_ids=tuple(c.item_id for c in candidates)),
+            as_of=_timestamp(event).date())
     finally:
         meter.dataset = previous_dataset
-    blocked = meter.denials > denials
     result = None if blocked else outcome.result
     return EvalRow(dataset=dataset, event_ref=event.ref, case_id=case.case_id,
                    candidate_ids=tuple(c.item_id for c in candidates),

@@ -68,9 +68,8 @@ class _ReplayMapper:
         return self.mapper.client
 
     def map(self, event, **kwargs) -> MappingOutcome:
-        before = self.meter.denials
-        outcome = self.mapper.map(event, **kwargs)
-        if self.meter.denials > before:
+        outcome, blocked = self.meter.map_with_budget_status(self.mapper, event, **kwargs)
+        if blocked:
             self.blocked_events += 1
             return outcome.model_copy(update={"status": "rejected", "result": None,
                                                "reason_code": "call_budget_exceeded"})

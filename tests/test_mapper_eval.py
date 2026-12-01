@@ -621,3 +621,40 @@ def test_cli_accepts_and_uses_resolved_paths(inputs, cli_root, monkeypatch, path
     assert ev.main(args) == 0
     assert expected in reads and len(client.calls) == 1
     assert len(list(output.glob("fake/*/summary.json"))) == 1
+
+
+def test_meter_reports_blocking_per_map_without_stale_state(inputs):
+    from recon.retriever import RetrievalQuery
+    case, event, rules, kb = inputs
+    client = Client()
+    meter = ev.MeteredClient(client, max_calls=1)
+    mapper = Mapper(meter, kb, ())
+    options = dict(cases=[case], candidates=ev.candidates_for(
+        event, case, rules, [event], event.ts, kb=kb).items,
+        history=[], query=RetrievalQuery(item_ids=("ON-24",)), as_of=event.ts.date())
+    first, blocked = meter.map_with_budget_status(mapper, event, **options)
+    assert first.status == "accepted" and blocked is False
+    second, blocked = meter.map_with_budget_status(mapper, event, **options)
+    assert second.status == "rejected" and blocked is True
+    dm, blocked = meter.map_with_budget_status(mapper, event.model_copy(update={"kind": "dm"}), **options)
+    assert dm.status == "filtered" and blocked is False
+    assert len(client.calls) == meter.total_calls == 1
+    assert meter.denials == 2
+
+
+@pytest.mark.parametrize("limit,blocked", [(1, True), (2, False)])
+def test_meter_distinguishes_retry_denial_from_client_failure(inputs, limit, blocked):
+    from recon.retriever import RetrievalQuery
+    case, event, rules, kb = inputs
+    client = Client(signal="invalid")
+    # 일반 응답 파싱 실패는 재시도하므로 첫 호출과 재시도 사이 상한도 검증한다.
+    client.complete = lambda system, user: "invalid synthetic response"
+    meter = ev.MeteredClient(client, max_calls=limit)
+    mapper = Mapper(meter, kb, ())
+    outcome, was_blocked = meter.map_with_budget_status(
+        mapper, event, cases=[case], candidates=ev.candidates_for(
+            event, case, rules, [event], event.ts, kb=kb).items,
+        history=[], query=RetrievalQuery(item_ids=("ON-24",)), as_of=event.ts.date())
+    assert outcome.status == "rejected"
+    assert was_blocked is blocked
+    assert meter.total_calls == limit

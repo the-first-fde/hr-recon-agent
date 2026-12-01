@@ -315,3 +315,27 @@ def test_replay_execution_errors_propagate_with_traceback(cli_inputs, monkeypatc
     assert "broken_runner" in [frame.name for frame in traceback.extract_tb(caught.value.__traceback__)]
     output = capsys.readouterr()
     assert "synthetic_execution_failure" not in output.out + output.err
+
+
+def test_replay_mapper_preserves_budget_outcome_and_event_count(cli_inputs):
+    from recon.context import CandidateItem
+    from recon.models import Event
+    from recon.retriever import RetrievalQuery
+    mod, root, kb, rules = cli_inputs
+    mapper = mod._make_mapper("fake", kb, 20, rules=rules)
+    mapper.meter.max_calls = 1
+    event = Event(ts="2026-09-01T12:00:00+09:00", channel="chat", kind="space_post",
+                  actor=FakeCollector.case.name, text="합성 인용", ref="synthetic:budget")
+    options = dict(cases=[FakeCollector.case], candidates=[CandidateItem(
+        item_id="ON-01", name="합성 항목", owner="인사")], history=[],
+        query=RetrievalQuery(item_ids=("ON-01",)), as_of=event.ts.date())
+    first = mapper.map(event, **options)
+    assert first.status == "accepted" and mapper.blocked_events == 0
+    blocked = mapper.map(event.model_copy(update={"ref": "synthetic:blocked"}), **options)
+    assert (blocked.status, blocked.result, blocked.reason_code) == (
+        "rejected", None, "call_budget_exceeded")
+    assert mapper.blocked_events == 1
+    filtered = mapper.map(event.model_copy(update={"kind": "dm"}), **options)
+    assert filtered.status == "filtered" and filtered.reason_code == "not_mappable"
+    assert mapper.blocked_events == 1
+    assert mapper.meter.total_calls == 1 and mapper.meter.denials == 2
