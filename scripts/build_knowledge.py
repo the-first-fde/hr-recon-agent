@@ -28,6 +28,11 @@ DOCUMENT_NAMES = frozenset({
     'ga-procedure_2026-08-27.md',
 })
 REFERENCE_EVIDENCE_VERSIONS = {'ai-security-guide': 'v3.2', 'ga-procedure': 'v3.1'}
+TITLES = {
+    'onboarding-checklist': '02 온보딩 체크리스트 양식',
+    'ai-security-guide': '00/05 AI 사용과 보안 가이드 · 전사 보안 수칙 공지',
+    'ga-procedure': '총무 절차 변경 공지',
+}
 FIELDS = ('항목ID', '기준일', '항목', '담당', '함께', '조건', '완료 기준', '안내 문서', '비고')
 SUMMARY = '이 판 내용(변경기록 요약)'
 CHANGE_FIELDS = ('날짜', '판', '근거', '항목 ID', '추가/수정', '변경 전', '변경 후')
@@ -49,6 +54,7 @@ class TemplateRow:
     item_id: str
     cells: tuple[str, ...]
     summary: str = ''
+    approximate: bool = False
 
 
 @dataclass(frozen=True)
@@ -217,6 +223,28 @@ def read_changes(changelog: Path) -> tuple[Change, ...]:
     return tuple(changes)
 
 
+def restore_row(row: TemplateRow, change: Change, future_versions: tuple[str, ...]) -> TemplateRow:
+    """필드가 특정되고 미래 판 정보가 남지 않을 때만 셀을 보존한다."""
+    before = change.before.strip()
+    for index, field in enumerate(FIELDS):
+        if before.startswith(field + ':'):
+            value = before[len(field) + 1:].strip()
+        elif before == field + ' 없음':
+            value = ''
+        else:
+            continue
+        if any(other in change.after for other in FIELDS if other != field):
+            break
+        cells = list(row.cells)
+        cells[index] = value
+        if any(future in cell for future in future_versions for cell in (*cells, row.summary)):
+            break
+        return TemplateRow(row.stage, row.item_id, tuple(cells), row.summary, row.approximate)
+    # 필드 불명 · 복합 변경은 Q4에 따라 변경 전 요약만 남긴다.
+    return TemplateRow(row.stage, row.item_id,
+                       (row.item_id,) + ('',) * (len(FIELDS) - 1), change.before, True)
+
+
 def rebuild_versions(rows: tuple[TemplateRow, ...], changes: tuple[Change, ...],
                      dates: dict[str, date], changelog: Path) -> tuple[ChecklistVersion, ...]:
     current = {row.item_id: row for row in rows}
@@ -234,10 +262,8 @@ def rebuild_versions(rows: tuple[TemplateRow, ...], changes: tuple[Change, ...],
             if change.operation == '추가':
                 del current[change.item_id]
             else:
-                row = current[change.item_id]
-                # 변경 전은 행 전체가 아닌 요약이다. 최신 필드를 추측해 보존하지 않는다.
-                current[change.item_id] = TemplateRow(row.stage, row.item_id,
-                    (row.item_id,) + ('',) * (len(FIELDS) - 1), change.before)
+                current[change.item_id] = restore_row(
+                    current[change.item_id], change, VERSIONS[index:])
     return tuple(reversed(result))
 
 
@@ -270,7 +296,7 @@ def render_doc(meta: dict, body: str) -> str:
 
 def metadata(identifier: str, kind: str, source: str, version: str, start: date,
              end: date | None = None, items: Iterable[str] = ()) -> dict[str, object]:
-    return dict(id=identifier, kind=kind, title=identifier, source=source,
+    return dict(id=identifier, kind=kind, title=TITLES.get(identifier, identifier), source=source,
                 version=version, effective_from=start.isoformat(),
                 effective_to=end.isoformat() if end else None,
                 item_ids=list(items), access_scope='llm_allowed')
@@ -312,7 +338,8 @@ def checklist_docs(raw: Path, template: Path, changelog: Path, rows: tuple[Templ
     docs = {}
     source = source_name(raw, template)
     for checklist in rebuild_versions(rows, changes, dates, changelog):
-        body = render_table(checklist)
+        approximate = ', '.join(row.item_id for row in checklist.rows if row.approximate) or '없음'
+        body = f'<!-- 재구성 근사 행: {approximate} -->\n' + render_table(checklist)
         index = VERSIONS.index(checklist.version)
         meta = metadata('onboarding-checklist', 'template', source, checklist.version,
                         checklist.effective_from, checklist.effective_to,
@@ -389,7 +416,7 @@ def checked_output(out: Path) -> Path:
     """출력 경로를 정규화하고 허용 기준 밖의 경로를 쓰기 전에 거부한다."""
     try:
         resolved = out.resolve()
-        if not resolved.is_relative_to(OUT_BASE.resolve()):
+        if resolved.is_symlink() or not resolved.is_relative_to(OUT_BASE.resolve()):
             fail(out, 'output', 'path')
     except (OSError, RuntimeError):
         fail(out, 'output', 'path')

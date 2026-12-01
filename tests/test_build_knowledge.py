@@ -579,3 +579,142 @@ def test_s1_heading_preserves_existing_parsing(line, expected):
 def test_s1_heading_long_input():
     text = 'SYNTHETIC' + ' ' * 100_000 + '#' * 100_000
     assert build.heading('###### ' + text) == (6, 'SYNTHETIC')
+
+
+def r64_history(rows, changes):
+    dates = dict(zip(build.VERSIONS, (date(2026, 7, 1), date(2026, 9, 3), date(2026, 11, 19))))
+    return build.rebuild_versions(tuple(rows), tuple(changes), dates, Path('synthetic.md'))
+
+
+def r64_row(item_id, note='SYNTHETIC_NOTE'):
+    cells = tuple(item_id if field == '항목ID' else note if field == '비고'
+                  else f'SYNTHETIC_{index}' for index, field in enumerate(build.FIELDS))
+    return build.TemplateRow('합성 단계', item_id, cells, 'SYNTHETIC_SUMMARY')
+
+
+def r64_change(item_id, version, before, after):
+    day = date(2026, 11, 19) if version == 'v3.2' else date(2026, 9, 3)
+    return build.Change(day, version, 'SYNTHETIC', item_id, '수정', before, after)
+
+
+def test_r64_precise_cells_across_versions():
+    rows = [r64_row('ON-24', 'v3.2 SYNTHETIC'), r64_row('ON-47', 'v3.2 SYNTHETIC')]
+    changes = [r64_change('ON-24', 'v3.1', '비고 없음', '비고: v3.1 SYNTHETIC'),
+               r64_change('ON-24', 'v3.2', '비고: v3.1 SYNTHETIC', '비고: v3.2 SYNTHETIC'),
+               r64_change('ON-47', 'v3.2', '비고 없음', '비고: v3.2 SYNTHETIC')]
+    oldest, middle, latest = r64_history(rows, changes)
+    for version, notes in ((oldest, ('', '')), (middle, ('v3.1 SYNTHETIC', ''))):
+        for restored, original, note in zip(version.rows, rows, notes):
+            assert restored.cells == original.cells[:-1] + (note,)
+            assert restored.summary == original.summary
+    assert latest.rows == tuple(rows)
+
+
+@pytest.mark.parametrize('before, after, note, summary', [
+    ('완료 기준: SYNTHETIC_OLD', '완료 기준: SYNTHETIC_NEW; 비고 추가', 'SYNTHETIC', ''),
+    ('SYNTHETIC_UNKNOWN: old', 'SYNTHETIC_NEW', 'SYNTHETIC', ''),
+    ('비고: SYNTHETIC_OLD', '비고: SYNTHETIC_NEW', 'SYNTHETIC', 'v3.2 SYNTHETIC'),
+    ('완료 기준: SYNTHETIC_OLD', '완료 기준: SYNTHETIC_NEW', 'v3.2 SYNTHETIC', ''),
+])
+def test_r64_approximate_fallback(before, after, note, summary):
+    original = r64_row('ON-03', note)
+    original = build.TemplateRow(original.stage, original.item_id, original.cells, summary)
+    oldest, middle, _ = r64_history([original], [r64_change('ON-03', 'v3.2', before, after)])
+    for version in (oldest, middle):
+        restored, = version.rows
+        assert restored.cells == ('ON-03',) + ('',) * (len(build.FIELDS) - 1)
+        assert restored.summary == before
+
+
+def test_r64_precise_field_replacement_preserves_summary():
+    original = r64_row('ON-03')
+    before = '완료 기준: SYNTHETIC_OLD'
+    oldest, middle, _ = r64_history([original], [
+        r64_change('ON-03', 'v3.2', before, '완료 기준: SYNTHETIC_NEW')])
+    for version in (oldest, middle):
+        restored, = version.rows
+        expected = list(original.cells)
+        expected[build.FIELDS.index('완료 기준')] = 'SYNTHETIC_OLD'
+        assert restored.cells == tuple(expected)
+        assert restored.summary == original.summary
+
+
+def test_r64_approximation_provenance_is_per_version(raw):
+    docs = build.build_all(raw)
+    for version, expected in (('v3', 'ON-01'), ('v3.1', 'ON-01'), ('v3.2', '없음')):
+        document = docs[f'onboarding-checklist_{version}.md']
+        meta, body = document.split('---\n')[1:]
+        assert '재구성 근사 행' not in meta
+        assert body.splitlines()[1] == f'<!-- 재구성 근사 행: {expected} -->'
+
+
+@pytest.mark.parametrize('identifier, title', [
+    ('onboarding-checklist', '02 온보딩 체크리스트 양식'),
+    ('ai-security-guide', '00/05 AI 사용과 보안 가이드 · 전사 보안 수칙 공지'),
+    ('ga-procedure', '총무 절차 변경 공지'),
+    ('synthetic-unknown', 'synthetic-unknown'),
+])
+def test_r64_human_readable_titles(identifier, title):
+    assert build.metadata(identifier, 'template', 'synthetic', 'v3', date(2026, 7, 1))['title'] == title
+
+
+@pytest.mark.parametrize('entry', ['main', 'write_all'])
+@pytest.mark.parametrize('resolve_behavior', ['raises', 'returns_symlink'])
+def test_r64_rejects_circular_symlink(tmp_path, monkeypatch, capsys, entry, resolve_behavior):
+    out = tmp_path / 'loop'
+    out.symlink_to(out.name)
+    if resolve_behavior == 'returns_symlink':
+        # Python 3.13 strict=False returns an unresolved loop instead of raising.
+        original_resolve = Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            return out if path == out else original_resolve(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, 'resolve', resolve)
+    if entry == 'main':
+        monkeypatch.setattr(build, 'build_all', lambda _: pytest.fail('must reject before reading'))
+        assert run(tmp_path / 'unread', out) == 1
+        assert 'output: path' in capsys.readouterr().err
+    else:
+        with pytest.raises(build.BuildError, match='output: path'):
+            build.write_all(out, {'onboarding-checklist_v3.md': 'synthetic'})
+    assert out.is_symlink()
+    assert list(tmp_path.iterdir()) == [out]
+
+
+def test_r64_mixed_precision_and_approximation_per_version(raw):
+    template, = raw.glob('02_*/*.csv')
+    changelog, = raw.glob('02_*/04_*.md')
+    with template.open(encoding='utf-8-sig', newline='') as stream:
+        records = list(csv.DictReader(stream))
+    for record in records:
+        if record['항목ID'] in ('ON-24', 'ON-47'):
+            record['비고'] = 'v3.2 SYNTHETIC_NOTE'
+    with template.open('w', encoding='utf-8-sig', newline='') as stream:
+        writer = csv.DictWriter(stream, fieldnames=COLUMNS)
+        writer.writeheader()
+        writer.writerows(records)
+    extra = '''| 2026-09-03 | v3.1 | SYNTHETIC | ON-24 | 수정 | 비고 없음 | 비고: v3.1 SYNTHETIC_NOTE |
+| 2026-09-03 | v3.1 | SYNTHETIC | ON-31 | 수정 | SYNTHETIC_OLD_31 | SYNTHETIC_NEW_31 |
+| 2026-11-19 | v3.2 | SYNTHETIC | ON-24 | 수정 | 비고: v3.1 SYNTHETIC_NOTE | 비고: v3.2 SYNTHETIC_NOTE |
+| 2026-11-19 | v3.2 | SYNTHETIC | ON-46 | 수정 | SYNTHETIC_OLD_46 | SYNTHETIC_NEW_46 |
+| 2026-11-19 | v3.2 | SYNTHETIC | ON-47 | 수정 | 비고 없음 | 비고: v3.2 SYNTHETIC_NOTE |
+'''
+    changelog.write_text(CHANGELOG.replace('## 3. 합성 절차', extra + '## 3. 합성 절차'))
+    docs = build.build_all(raw)
+    versions = r64_history(build.read_template_rows(template), build.read_changes(changelog))
+    for version, expected in zip(versions, ('ON-01, ON-31, ON-46', 'ON-01, ON-46', '없음')):
+        document = docs[f'onboarding-checklist_{version.version}.md']
+        assert f'<!-- 재구성 근사 행: {expected} -->' in document
+        for future in build.VERSIONS[build.VERSIONS.index(version.version) + 1:]:
+            assert future not in document
+        by_id = {row.item_id: row for row in version.rows}
+        for item_id in ('ON-31', 'ON-46'):
+            if item_id in expected:
+                assert by_id[item_id].cells == (item_id,) + ('',) * (len(build.FIELDS) - 1)
+                assert by_id[item_id].summary == f'SYNTHETIC_OLD_{item_id[-2:]}'
+        if version.version != 'v3.2':
+            assert by_id['ON-24'].cells[-1] == ('' if version.version == 'v3' else 'v3.1 SYNTHETIC_NOTE')
+            assert by_id['ON-47'].cells[-1] == ''
+            assert by_id['ON-24'].cells[1] == 'D+0'
+            assert by_id['ON-47'].cells[1] == 'D+0'
