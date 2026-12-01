@@ -134,6 +134,26 @@ def _rows(doc: KnowledgeDoc) -> dict[str, str]:
             if (match := _ITEM_ROW.match(line))}
 
 
+def unlinked_knowledge(kb: KnowledgeBase, links: Sequence[SignalLink],
+                       as_of: datetime) -> tuple[KnowledgeDoc, ...]:
+    """적용일 당일의 공개 지식 중 확정·모호 이벤트 후보에 없는 판을 고른다."""
+    day = _day(as_of)
+    linked_refs = {ref for link in links for ref in link.evidence_refs}
+    linked_refs.update(_ref(link.knowledge) for link in links if link.knowledge is not None)
+    selected = []
+    for doc in kb.docs:
+        if (doc.kind not in SIGNAL_KNOWLEDGE_KINDS or doc.access_scope != "llm_allowed"
+                or doc.effective_from != day or not _effective(doc, day)
+                or _ref(doc) in linked_refs):
+            continue
+        values = (doc.id, doc.source, str(doc.path), doc.body)
+        if any(marker in value.replace("\\", "/").casefold()
+               for value in values for marker in ("ground_truth/", "labels.jsonl")):
+            continue
+        selected.append(doc)
+    return tuple(sorted(selected, key=lambda doc: (doc.id, doc.version)))
+
+
 def template_changes(kb: KnowledgeBase, as_of: datetime) -> tuple[TemplateChange, ...]:
     """현재 유효 양식과 직전 양식의 항목 집합 및 표 행 바이트를 비교한다."""
     day = _day(as_of)

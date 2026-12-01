@@ -3,15 +3,18 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime
 
 from pydantic import ValidationError
 
 from recon.context import ContextError
 from recon.drafter import Drafter, DraftItem, template_rows
-from recon.freshness import ImpactCandidate, SignalLink, detect_signals, judge_impacts, retro_targets
+from recon.freshness import (
+    ImpactCandidate, SignalLink, detect_signals, judge_impacts, retro_targets, unlinked_knowledge,
+)
 from recon.judge import KST
-from recon.knowledge import KnowledgeBase, KnowledgeError
+from recon.knowledge import KnowledgeBase, KnowledgeDoc, KnowledgeError
 from recon.mapper import redact
 from recon.output import (
     SCHEMA_VERSION, ChangeProposal, ChangeSignal, Decision, FreshnessFile, KnowledgeRef,
@@ -23,6 +26,16 @@ TARGET_DOCS: dict[str, tuple[str, str]] = {
     "onboarding-checklist": ("온보딩 체크리스트 양식", "인사 담당자"),
 }
 _LOG = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _KnowledgeLink:
+    """이벤트 신호를 만들지 않고 기존 초안·영향 판정 경로에 지식을 전달한다."""
+
+    knowledge: KnowledgeDoc
+    evidence_refs: tuple[str, ...]
+    event: None = None
+    judgement: str = "확정"
 
 
 def knowledge_version(kb: KnowledgeBase, day: date) -> str:
@@ -44,11 +57,12 @@ def _proposal(signal, draft, impact, template, cases, rules, kb, as_of, anchor):
     if draft.op == "add":
         retro = [RetroTarget(**vars(result)) for result in retro_targets(impact, cases, rules, kb, as_of)
                  if result.item_id is None]
-    refs = sorted(set(signal.evidence_refs + impact.evidence_refs + (
-        signal.event.ref, f"kms:{source.doc_id}@{source.version}")))
+    event_refs = (signal.event.ref,) if signal.event is not None else ()
+    refs = sorted(set(signal.evidence_refs + impact.evidence_refs + event_refs + (
+        f"kms:{source.doc_id}@{source.version}",)))
     return ChangeProposal(
         proposal_id=make_proposal_id(template.id, source, anchor, draft.op),
-        signal_id=signal.event.ref, source=source,
+        signal_id=signal.event.ref if signal.event is not None else None, source=source,
         target=Target(doc_id=template.id, title=title, version=template.version,
                       item_id=draft.item_id, section=draft.section, owner=owner),
         op=draft.op, current=None if draft.op == "add" else template_rows(template).get(draft.item_id),
@@ -58,7 +72,7 @@ def _proposal(signal, draft, impact, template, cases, rules, kb, as_of, anchor):
                               observed=None, new_item_id=None, reason=None, decision=None))
 
 
-def to_proposals(signal: SignalLink, drafts: Sequence[DraftItem], kb, cases, rules,
+def to_proposals(signal: SignalLink | _KnowledgeLink, drafts: Sequence[DraftItem], kb, cases, rules,
                  as_of: datetime) -> tuple[ChangeProposal, ...]:
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
@@ -150,7 +164,8 @@ def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
     proposals = {p.proposal_id: p for p in prev.proposals} if prev else {}
     attempted = {_source_key(s.knowledge) for s in signals.values() if s.knowledge}
     previous_ids = set(signals)
-    for link in detect_signals(tuple(events.values()), kb, as_of):
+    links = detect_signals(tuple(events.values()), kb, as_of)
+    for link in links:
         signal = _change_signal(link)
         # 전날 제안이 참조한 신호·근거 스냅샷도 함께 보존한다.
         signals.setdefault(signal.signal_id, signal)
@@ -161,6 +176,13 @@ def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
             proposals.setdefault(proposal.proposal_id, proposal)
         if key is not None:
             attempted.add(key)
+    for doc in unlinked_knowledge(kb, links, as_of):
+        # 대상 문서의 새 판은 변경 원본이 아니라 반영 확인 대상이다.
+        if doc.id in TARGET_DOCS or (doc.id, doc.version) in attempted:
+            continue
+        link = _KnowledgeLink(doc, (f"kms:{doc.id}@{doc.version}",))
+        for proposal in _new_proposals(link, kb, cases, rules, as_of, drafter):
+            proposals.setdefault(proposal.proposal_id, proposal)
     selected_decisions = known_decisions(decisions if decisions is not None else {}, proposals)
     if not signals and not proposals:
         return None
