@@ -97,3 +97,37 @@ def test_all_yaml_item_conditions(case, career, laptop):
     expected = {None: True, "career": career, "laptop": laptop}
     for item in items:
         assert deadlines.applies(item["condition"], case) is expected[item["condition"]]
+
+
+@pytest.mark.parametrize("condition", ["career", "laptop"])
+@pytest.mark.parametrize("retro_due", ["invalid", 123, [], {}])
+def test_inapplicable_item_skips_invalid_retro_due(case, condition, retro_due):
+    assert deadlines.item_due(condition, "invalid", case, retro_due=retro_due) is None
+
+
+@pytest.mark.parametrize("condition", [None, "career", "laptop"])
+@pytest.mark.parametrize("retro_due", [date(2025, 2, 23), "2025-02-23"])
+def test_retro_due_overrides_invalid_due_without_business_day_adjustment(
+    case, condition, retro_due,
+):
+    case.career = case.laptop = True
+    holidays = {date(2025, 2, 23)}
+    assert deadlines.item_due(
+        condition, "invalid", case, holidays, retro_due=retro_due,
+    ) == date(2025, 2, 23)
+
+
+@pytest.mark.parametrize("retro_due", [
+    123, True, False, 0, 1.5, [], {}, "", "11-25", "2025-02-30",
+    "2025-02-23T00:00:00", "20250223", "2025-W08-7",
+])
+def test_invalid_retro_due_raises_value_error(case, retro_due):
+    with pytest.raises(ValueError):
+        deadlines.item_due(None, "D+0", case, retro_due=retro_due)
+
+
+@pytest.mark.parametrize("holidays", [None, set(), {date(2025, 2, 21)}])
+def test_explicit_none_retro_due_uses_regular_due(case, holidays):
+    assert deadlines.item_due(None, "D+5", case, holidays, retro_due=None) == (
+        deadlines.due_date("D+5", case, holidays)
+    )

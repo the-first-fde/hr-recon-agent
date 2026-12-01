@@ -6,10 +6,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 from recon.collectors import Collector, template_version_on
-from recon.deadlines import applies, due_date
+from recon.deadlines import item_due
 from recon.evidence import evaluate_rule
 from recon.judge import KST, judge_item
 from recon.knowledge import KnowledgeBase, active_items, is_retroactive
@@ -68,7 +68,8 @@ def _judge_case(case: Case, rules: dict, events: list[Event],
             continue
         retroactive = (knowledge is None
                        or is_retroactive(knowledge, case, rule["id"], today))
-        due = _item_due(rule, case, retroactive=retroactive)
+        due = item_due(rule["condition"], rule["due"], case,
+                       retro_due=rule.get("retro_due") if retroactive else None)
         applicable = due is not None
         match = evaluate_rule(rule, rules["roles"], case, events, as_of) if applicable else None
         items.append(judge_item(
@@ -78,16 +79,6 @@ def _judge_case(case: Case, rules: dict, events: list[Event],
         case_id=case.case_id, name=case.name, start_on=case.start_on,
         template_version=template_version_on(case, today),
         summary=CaseStatus.summarize(items), items=items)
-
-
-def _item_due(rule: dict, case: Case, *, retroactive: bool) -> date | None:
-    """조건 불해당을 먼저 제외하고 소급 기한 또는 주말 보정 기한을 쓴다."""
-    if not applies(rule["condition"], case):
-        return None
-    retro_due = rule.get("retro_due")
-    if retroactive and retro_due is not None:
-        return date.fromisoformat(retro_due) if isinstance(retro_due, str) else retro_due
-    return due_date(rule["due"], case)
 
 
 def _usable_events(events: list[Event], as_of: datetime) -> list[Event]:
