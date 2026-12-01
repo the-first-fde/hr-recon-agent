@@ -3,6 +3,8 @@
 python -m eval.replay                          # 엔진(recon.pipeline.run)으로 08-10 ~ 11-23 → out/replay/pipeline/
 python -m eval.replay --runner baseline        # 체크박스만 믿는 기준선 → out/replay/baseline/
 python -m eval.replay --from 2026-09-01 --to 2026-09-14   # 부분 기간: 개발 · 디버깅 전용 (아래)
+python -m eval.replay --mapper anthropic       # 매퍼 실호출 (호출 상한 --max-calls) → 응답을 data/mock/llm_cache 에 저장
+python -m eval.replay --mapper cached          # 저장한 응답만으로 다시 돌린다. 없는 응답이 있으면 멈춘다
 
 → <out>/<YYYY-MM-DD>/status.json · <out>/manifest.json · <out>/bundle.json
 
@@ -17,9 +19,12 @@ python -m eval.replay --from 2026-09-01 --to 2026-09-14   # 부분 기간: 개�
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import sys
+from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
@@ -29,7 +34,7 @@ from eval import baseline, mapper_eval
 from recon import pipeline
 from recon.collectors import Collector, MockCollector
 from recon.knowledge import KnowledgeBase, load_knowledge
-from recon.mapper import Mapper, MappingOutcome, PROMPT_VERSION
+from recon.mapper import LlmClient, Mapper, MappingOutcome, PROMPT_VERSION
 from recon.output import (SCHEMA_VERSION, Bundle, Manifest, ManifestCase, StatusFile, replay_dir, status_path,
                           write_json)
 
@@ -51,12 +56,68 @@ def is_full_range(start: date, end: date) -> bool:
     return (start, end) == (DEFAULT_FROM, DEFAULT_TO)
 
 
+MAPPER_MODES = ("none", "fake", "cached", "anthropic")   # --drafter(E8-05) 와 같은 이름 + 기능 검증용 fake
+CACHE_PARTS = ("data", "mock", "llm_cache")             # 로컬 전용 (data/mock 은 커밋하지 않는다)
+
+
+class MapperCacheMiss(RuntimeError):
+    """--mapper cached 에서 저장된 응답이 없다. 원문 없이 개수만 알린다."""
+
+
+@dataclass
+class CachedMapClient:
+    """매퍼 응답 캐시. E8-05 CachedClient 와 같은 키: sha256(model, prompt_version, system, user).
+
+    같은 프롬프트의 응답을 **순서대로** 저장해 Mapper 재시도(잘못된 응답 → 다시 호출)까지 그대로 재현한다.
+    inner 가 None 이면(cached) 저장된 응답만 쓰고, 없으면 LookupError — 실행이 끝까지 가도 결과가 달라지지 않게
+    _ReplayMapper 가 MapperCacheMiss 로 멈춘다. inner 의 예외(호출 상한 등)는 저장하지 않는다."""
+
+    inner: LlmClient | None
+    cache_dir: Path
+    model: str
+    hits: int = 0
+    misses: int = 0
+    writes: int = 0
+    _uses: Counter[str] = field(default_factory=Counter, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.cache_dir.resolve().parts[-3:] != CACHE_PARTS:
+            raise ValueError("cache_dir must be data/mock/llm_cache")
+
+    def complete(self, system: str, user: str) -> str:
+        meta = {"model": self.model, "prompt_version": PROMPT_VERSION}
+        payload = json.dumps([self.model, PROMPT_VERSION, system, user], ensure_ascii=False)
+        key = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        path = self.cache_dir / f"map-{key}.json"
+        n, self._uses[key] = self._uses[key], self._uses[key] + 1
+        responses: list[str] = []
+        try:
+            cached = json.loads(path.read_text(encoding="utf-8"))
+            if all(cached.get(k) == v for k, v in meta.items()) and isinstance(cached.get("responses"), list):
+                responses = [r for r in cached["responses"] if isinstance(r, str)]
+        except (OSError, ValueError, AttributeError):
+            pass
+        if n < len(responses):
+            self.hits += 1
+            return responses[n]
+        if self.inner is None:
+            self.misses += 1
+            raise LookupError("mapper_cache_miss")
+        response = self.inner.complete(system, user)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(meta | {"responses": [*responses[:n], response]}, ensure_ascii=False),
+                        encoding="utf-8")
+        self.writes += 1
+        return response
+
+
 @dataclass
 class _ReplayMapper:
-    """매퍼 호출 중 상한으로 차단된 이벤트 수만 추가 집계한다."""
+    """매퍼 호출 중 상한으로 차단된 이벤트 수를 추가 집계하고, cached 에서 응답이 없으면 멈춘다."""
 
     mapper: Mapper
     meter: mapper_eval.MeteredClient
+    cache: CachedMapClient | None = None
     blocked_events: int = 0
 
     @property
@@ -68,7 +129,10 @@ class _ReplayMapper:
         return self.mapper.client
 
     def map(self, event, **kwargs) -> MappingOutcome:
+        misses = self.cache.misses if self.cache else 0
         outcome, blocked = self.meter.map_with_budget_status(self.mapper, event, **kwargs)
+        if self.cache and self.cache.misses > misses:
+            raise MapperCacheMiss("mapper_cache_miss")   # Mapper 는 클라이언트 예외를 삼키므로 여기서 멈춘다
         if blocked:
             self.blocked_events += 1
             return outcome.model_copy(update={"status": "rejected", "result": None,
@@ -84,20 +148,33 @@ def _rule_signals(node: dict) -> set[str]:
             for signal in _rule_signals(child)}
 
 
-def _make_mapper(mode: str, kb: KnowledgeBase, max_calls: int, *, rules: dict | None = None
-                 ) -> _ReplayMapper | None:
+def _make_mapper(mode: str, kb: KnowledgeBase, max_calls: int, *, rules: dict | None = None,
+                 cache_dir: Path | None = None) -> _ReplayMapper | None:
+    """none · fake(규칙으로 답하는 가짜, 기능 검증) · cached(저장 응답만) · anthropic(실호출 + 저장).
+
+    호출 상한은 실제 API 호출에만 센다: Mapper → 캐시 → 계측기 → Anthropic. 캐시 적중은 상한을 쓰지 않는다."""
     if max_calls < 0:
         raise ValueError("invalid_max_calls")
+    if mode not in MAPPER_MODES:
+        raise ValueError("invalid_mapper_mode")
     if mode == "none":
         return None
-    signals = {rule["id"]: frozenset(
-        signal for node in rule.get("evidence", ()) for signal in _rule_signals(node))
-        for rule in (rules or {}).get("items", ())}
-    client = mapper_eval.make_client(
-        mode, allow_live=mode == "live",
-        signal_lookup=lambda ref, case, item: signals.get(item, frozenset()))
-    meter = mapper_eval.MeteredClient(client, max_calls=max_calls if mode == "live" else None)
-    return _ReplayMapper(Mapper(meter, kb, ()), meter)
+    if mode == "fake":
+        signals = {rule["id"]: frozenset(
+            signal for node in rule.get("evidence", ()) for signal in _rule_signals(node))
+            for rule in (rules or {}).get("items", ())}
+        client = mapper_eval.make_client(
+            "fake", allow_live=False, signal_lookup=lambda ref, case, item: signals.get(item, frozenset()))
+        meter = mapper_eval.MeteredClient(client)
+        return _ReplayMapper(Mapper(meter, kb, ()), meter)
+    cache_dir = cache_dir or ROOT.joinpath(*CACHE_PARTS)
+    if mode == "anthropic":
+        meter = mapper_eval.MeteredClient(mapper_eval.make_client("live", allow_live=True), max_calls=max_calls)
+        cache = CachedMapClient(meter, cache_dir, meter.model)
+    else:   # 키 · SDK 없이 모델 이름만 읽는다 (AnthropicClient 는 호출할 때 SDK 를 불러온다)
+        cache = CachedMapClient(None, cache_dir, mapper_eval.AnthropicClient().model)
+        meter = mapper_eval.MeteredClient(cache)   # 실호출 없음. 차단 여부 집계 자리만 맞춘다
+    return _ReplayMapper(Mapper(cache, kb, ()), meter, cache)
 
 
 def replay(collector: Collector, rules: dict, start: date, end: date, *, at: str = DEFAULT_AT,
@@ -144,8 +221,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--to", dest="end", type=date.fromisoformat, default=DEFAULT_TO)
     ap.add_argument("--at", default=DEFAULT_AT, help="매일 실행 시각 HH:MM (KST)")
     ap.add_argument("--out", type=Path, help="출력 폴더 (기본 out/replay/<runner>)")
-    ap.add_argument("--mapper", choices=("none", "fake", "live"), default="none")
-    ap.add_argument("--max-calls", type=int, default=20)
+    ap.add_argument("--mapper", choices=MAPPER_MODES, default="none",
+                    help="none = 매퍼 없음 (기본) · fake = 규칙으로 답하는 가짜 (기능 검증) · "
+                         "cached = data/mock/llm_cache 응답만 · anthropic = 실호출하고 응답 저장")
+    ap.add_argument("--max-calls", type=int, default=20, help="anthropic 실호출 상한 (캐시 적중은 세지 않음)")
     ap.add_argument("--knowledge", type=Path, default=ROOT / "data/knowledge")
     args = ap.parse_args(argv)
     if args.max_calls < 0 or (args.runner != "pipeline" and args.mapper != "none"):
@@ -187,10 +266,17 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
             return 2
         raise   # 엔진 안쪽의 다른 미구현은 숨기지 않는다
+    except MapperCacheMiss:
+        print("mapper_cache_miss: 저장된 매퍼 응답이 없습니다 → 먼저 --mapper anthropic 으로 채웁니다 "
+              f"(출력 {run_dir} 는 중간까지만 쓰였습니다)", file=sys.stderr)
+        return 1
 
     if mapper is not None:
         purpose = "기능 검증 (실제 LLM 성과 아님)" if args.mapper == "fake" else "실제 LLM 측정"
-        print(f"{purpose} · calls={mapper.meter.total_calls} · blocked_events={mapper.blocked_events}")
+        line = f"{purpose} · calls={mapper.meter.total_calls} · blocked_events={mapper.blocked_events}"
+        if mapper.cache is not None:
+            line += f" · cache_hits={mapper.cache.hits} · cache_writes={mapper.cache.writes}"
+        print(line)
     last = bundle.days[max(bundle.days)]
     print(f"판정기: {args.runner} · {len(bundle.days)}일 → {run_dir}")
     for c in last.cases:

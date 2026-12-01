@@ -94,10 +94,14 @@ M4가 "알림이 아니라 대사"를 보여 주는 숫자다. 예를 들어 ON-
 python scripts/build_ground_truth.py
 python -m eval.replay                       # E5-01 엔진(pipeline.run), 08-10 ~ 11-23 → out/replay/pipeline/
 python -m eval.replay --runner baseline     # 체크박스만 믿는 기준선 → out/replay/baseline/
+python -m eval.replay --mapper anthropic    # E5-04 매퍼 실호출(상한 --max-calls 20) · 응답을 data/mock/llm_cache 에 저장
+python -m eval.replay --mapper cached       # 저장한 응답만으로 같은 결과를 다시 낸다. 없는 응답이 있으면 멈춘다
 python -m eval.score  --truth data/ground_truth/chae_daon_2026-11-23.csv   # E5-02
 ```
 
 결과는 판정기별 폴더 `out/replay/<runner>/` 에 날짜별 `status.json` 과 `manifest.json` · `bundle.json` 으로 남고(형식: 07), 뷰어(`streamlit run ui/app.py`)가 읽는다. 판정기는 명시적으로 고른다: 기본은 엔진 `recon.pipeline.run` 이고, 엔진이 구현 전이면 기준선으로 바꾸지 않고 멈춘다. **채점 · 제출 수치는 전체 기간(08-10 ~ 11-23) 실행 결과만 쓴다.** 부분 기간 실행은 첫날을 이전 결과 없이 시작해 이력 · 누적 불일치 일수가 달라지므로 개발 · 디버깅용이다. 기준선은 「체크박스가 체크되면 완료, 아니면 예정」만 하므로 README 의 「체크리스트 알림」과 같은 시각이고, 엔진 결과와의 차이가 M4 다. 채점 표는 `out/score.md` 로 나온다. 제출용 수치는 `submission/` 로 옮긴다.
+
+매퍼(`--mapper`)는 `--drafter`(E8-05)와 같은 이름을 쓴다: `none`(기본, 매퍼 없음) · `cached` · `anthropic`, 그리고 규칙으로 답하는 가짜 `fake`(기능 검증용, 성과 수치로 쓰지 않음). 호출 상한은 실제 API 호출에만 세고 캐시 적중은 세지 않는다. 캐시는 같은 프롬프트의 응답을 순서대로 저장해 매퍼 재시도까지 그대로 재현한다. 매퍼가 붙인 등급 B 증거는 막힘 신호만 만들고 상태 · 완료일 · 체크 제안은 바꾸지 않는다 (02 5절).
 
 ## 5. 한계
 

@@ -189,7 +189,7 @@ def test_cli_live_missing_key_never_constructs_client(cli_inputs, monkeypatch):
     def forbidden():
         pytest.fail("must check key before creating live client")
     monkeypatch.setattr(mapper_eval, "AnthropicClient", forbidden)
-    assert mod.main(["--mapper", "live"]) != 0
+    assert mod.main(["--mapper", "anthropic"]) != 0
     assert not (root / "out").exists()
 
 
@@ -211,7 +211,7 @@ def test_live_budget_including_retry_uses_fake_client(cli_inputs, monkeypatch, c
               for hour in (10, 11)]
     (root / "data/mock/events.jsonl").write_text("\n".join(json.dumps(e) for e in events))
     assert mod.main(["--from", "2026-09-01", "--to", "2026-09-02",
-                     "--mapper", "live", "--max-calls", "1"]) == 0
+                     "--mapper", "anthropic", "--max-calls", "1"]) == 0
     assert client.calls == 1
     assert "blocked_events=2" in capsys.readouterr().out
     assert "INVALID_RAW_SENTINEL" not in (root / "out/replay/pipeline/bundle.json").read_text()
@@ -236,7 +236,7 @@ def test_replay_default_and_zero_budget(cli_inputs, monkeypatch, capsys, limit, 
                    actor=FakeCollector.case.name, text="합성 인용", ref=f"synthetic:{minute}")
               for minute in range(25)]
     (root / "data/mock/events.jsonl").write_text("\n".join(json.dumps(e) for e in events))
-    args = ["--from", "2026-09-01", "--to", "2026-09-02", "--mapper", "live"]
+    args = ["--from", "2026-09-01", "--to", "2026-09-02", "--mapper", "anthropic"]
     if limit is not None:
         args += ["--max-calls", limit]
     assert mod.main(args) == 0
@@ -339,3 +339,104 @@ def test_replay_mapper_preserves_budget_outcome_and_event_count(cli_inputs):
     assert filtered.status == "filtered" and filtered.reason_code == "not_mappable"
     assert mapper.blocked_events == 1
     assert mapper.meter.total_calls == 1 and mapper.meter.denials == 2
+
+
+# ── E5-04: --mapper cached · anthropic (E8-05 --drafter 와 같은 이름) ─────────────
+
+def _space_events(root, n=2):
+    import json
+    events = [dict(ts=f"2026-09-01T12:{m:02d}:00+09:00", channel="chat", kind="space_post",
+                   actor=FakeCollector.case.name, text="합성 인용", ref=f"synthetic:{m}") for m in range(n)]
+    (root / "data/mock/events.jsonl").write_text("\n".join(json.dumps(e) for e in events))
+
+
+def _scripted_client(monkeypatch, responses, model="synthetic-anthropic"):
+    """응답을 차례로 내는 합성 클라이언트. 실제 API 는 부르지 않는다."""
+    from eval import mapper_eval
+
+    class Client:
+        calls = 0
+
+        def __init__(self):
+            self.model = model
+
+        def complete(self, system, user):
+            Client.calls += 1
+            return responses[min(Client.calls, len(responses)) - 1]
+    monkeypatch.setattr(mapper_eval, "AnthropicClient", Client)
+    return Client
+
+
+_OK = '{"case": "%s", "item_id": "ON-01", "signal": "blocker", "confidence": 0.9, "quote": "합성 인용", ' \
+      '"reason": "합성 검증"}' % FakeCollector.case.name
+
+
+def test_anthropic_fills_cache_and_cached_replays_without_calls(cli_inputs, monkeypatch, capsys):
+    import json
+    mod, root, kb, rules = cli_inputs
+    _space_events(root)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-only")
+    client = _scripted_client(monkeypatch, [_OK])
+    args = ["--from", "2026-09-01", "--to", "2026-09-02"]
+    assert mod.main([*args, "--mapper", "anthropic", "--out", str(root / "out/a")]) == 0
+    assert client.calls == 2 and "cache_writes=2" in capsys.readouterr().out
+    assert len(list((root / "data/mock/llm_cache").glob("map-*.json"))) >= 1
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    client.calls = 0
+    assert mod.main([*args, "--mapper", "cached", "--out", str(root / "out/c")]) == 0
+    out = capsys.readouterr().out
+    assert client.calls == 0 and "calls=0" in out and "cache_hits=2" in out
+    for day in ("2026-09-01", "2026-09-02"):
+        a, c = (json.loads((root / f"out/{x}/{day}/status.json").read_text()) for x in ("a", "c"))
+        assert a["cases"] == c["cases"]   # 같은 응답이면 같은 판정
+    manifest = json.loads((root / "out/c/manifest.json").read_text())
+    assert manifest["mapper"] == "synthetic-anthropic · map_message.v2"
+
+
+def test_cached_miss_stops_instead_of_silent_rejection(cli_inputs, monkeypatch, capsys):
+    mod, root, kb, rules = cli_inputs
+    _space_events(root, 1)
+    _scripted_client(monkeypatch, ["UNUSED"])
+    assert mod.main(["--from", "2026-09-01", "--to", "2026-09-01", "--mapper", "cached"]) == 1
+    err = capsys.readouterr().err
+    assert "mapper_cache_miss" in err and "합성 인용" not in err
+
+
+def test_cache_replays_retries_in_order(cli_inputs, monkeypatch, capsys):
+    # 첫 응답이 잘못돼 Mapper 가 다시 부르면, cached 도 같은 순서(잘못 → 정상)로 돌려준다
+    import json
+    mod, root, kb, rules = cli_inputs
+    _space_events(root, 1)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-only")
+    client = _scripted_client(monkeypatch, ["INVALID_RAW_SENTINEL", _OK])
+    args = ["--from", "2026-09-01", "--to", "2026-09-01"]
+    assert mod.main([*args, "--mapper", "anthropic", "--out", str(root / "out/a")]) == 0
+    assert client.calls == 2
+    stored = [json.loads(p.read_text(encoding="utf-8")) for p in (root / "data/mock/llm_cache").glob("map-*.json")]
+    assert [s["responses"] for s in stored] == [["INVALID_RAW_SENTINEL", _OK]]
+    client.calls = 0
+    assert mod.main([*args, "--mapper", "cached", "--out", str(root / "out/c")]) == 0
+    assert client.calls == 0
+    day = json.loads((root / "out/c/2026-09-01/status.json").read_text())
+    assert day["cases"][0]["items"][0]["mismatch"] == ["막힘 신호"]
+    assert "INVALID_RAW_SENTINEL" not in "".join(p.read_text() for p in (root / "out").rglob("*.json"))
+
+
+def test_budget_counts_only_real_calls_not_cache_hits(cli_inputs, monkeypatch, capsys):
+    mod, root, kb, rules = cli_inputs
+    _space_events(root, 1)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-only")
+    client = _scripted_client(monkeypatch, [_OK])
+    args = ["--from", "2026-09-01", "--to", "2026-09-01", "--mapper", "anthropic"]
+    assert mod.main([*args, "--max-calls", "1"]) == 0 and client.calls == 1
+    capsys.readouterr()
+    assert mod.main([*args, "--max-calls", "0"]) == 0   # 저장된 응답이면 상한 0 에서도 막히지 않는다
+    out = capsys.readouterr().out
+    assert client.calls == 1 and "blocked_events=0" in out and "cache_hits=1" in out
+
+
+def test_cache_dir_must_be_local_mock(tmp_path):
+    from eval.replay import CachedMapClient
+    with pytest.raises(ValueError, match="data/mock/llm_cache"):
+        CachedMapClient(None, tmp_path / "out", "m")
