@@ -387,3 +387,28 @@ def test_r66_inactive_item_without_rule_or_due_needs_review(kb, rule):
     result, = retro_targets(impact, [case()], rules, kb, instant())
     assert (result.item_id, result.due, result.status) == (None, None, "확인 필요")
     assert result.reason and result.evidence_refs
+
+
+@pytest.mark.parametrize('since,expected', [
+    (None, ('sample-procedure',)),
+    (date(2026, 2, 10), ('sample-policy', 'sample-procedure')),
+    (date(2026, 2, 11), ('sample-procedure',)),
+])
+def test_e813_r2_unlinked_knowledge_inclusive_window(kb, since, expected):
+    from recon.freshness import unlinked_knowledge
+
+    knowledge = KnowledgeBase(tuple(doc.model_copy(update={'access_scope': 'llm_allowed'})
+                                    for doc in kb.docs))
+    selected = unlinked_knowledge(knowledge, (), instant(11), since=since)
+    assert tuple(doc.id for doc in selected) == expected
+    # An event candidate still excludes the source even when it is in the catch-up window.
+    links = detect_signals([event()], knowledge, instant(11))
+    assert tuple(doc.id for doc in unlinked_knowledge(
+        knowledge, links, instant(11), since=date(2026, 2, 10))) == ('sample-procedure',)
+
+
+def test_e813_r2_answer_markers_shared():
+    import recon.drafter as drafter
+    import recon.freshness as freshness
+
+    assert freshness.ANSWER_MARKERS is drafter.ANSWER_MARKERS
