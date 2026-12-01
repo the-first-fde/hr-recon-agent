@@ -419,7 +419,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     mapper = Mapper(meter, kb, ())
     rows = run_eval(mapper, collector, rules, dm, args.synthetic, candidate_registry=registry)
     # 채점 전에 저장해 기대값 파손·삭제 또는 채점 실패에도 호출 결과를 남긴다.
-    (folder / "rows.jsonl").write_text("".join(r.model_dump_json() + "\n" for r in rows), encoding="utf-8")
+    (folder / "rows.jsonl").write_text("".join(r.model_dump_json() + "\n" for r in rows), encoding="utf-8", newline="\n")
     try:
         raw = json.loads(args.expect.read_text(encoding="utf-8")) if args.expect else {}
         expected = {ref: (value["item_id"], value["signal"]) for ref, value in raw.items()}
@@ -433,7 +433,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     write_json(summary, folder / "summary.json")
     (folder / "summary.md").write_text(
         "# 매퍼 평가\n\n" + summary.purpose + "\n\n```json\n" + summary.model_dump_json(indent=2)
-        + "\n```\n", encoding="utf-8")
+        + "\n```\n", encoding="utf-8", newline="\n")
     return 0
 
 
