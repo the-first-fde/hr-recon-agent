@@ -507,3 +507,45 @@ def test_r2_quote_uses_redacted_s5_values(mapping_inputs, field, use_redacted):
     else:
         assert outcome.status == "rejected" and outcome.result is None
         assert outcome.reason_code == "quote_not_in_input"
+
+
+def test_anthropic_adapter_request_budget_without_network(monkeypatch):
+    from types import ModuleType, SimpleNamespace
+
+    from recon.mapper import AnthropicClient
+
+    initialized, requests = [], []
+    exited = []
+
+    def create(**kwargs):
+        requests.append(kwargs)
+        return SimpleNamespace(content=[
+            SimpleNamespace(type="thinking"),
+            SimpleNamespace(type="text", text='{"synthetic":'),
+            SimpleNamespace(type="text", text='true}'),
+        ])
+
+    class FakeAnthropic:
+        def __init__(self, **kwargs):
+            initialized.append(kwargs)
+            self.messages = SimpleNamespace(create=create)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            exited.append(True)
+
+    module = ModuleType("anthropic")
+    module.Anthropic = FakeAnthropic
+    monkeypatch.setitem(sys.modules, "anthropic", module)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-test-key")
+    client = AnthropicClient(model="synthetic-test-model")
+    assert client.complete("synthetic-system", "synthetic-user") == '{"synthetic":true}'
+    assert initialized == [{"api_key": "synthetic-test-key", "max_retries": 0}]
+    assert requests == [{
+        "model": "synthetic-test-model", "max_tokens": 2048,
+        "output_config": {"effort": "low"}, "system": "synthetic-system",
+        "messages": [{"role": "user", "content": "synthetic-user"}],
+    }]
+    assert exited == [True]

@@ -67,6 +67,8 @@ if TYPE_CHECKING:
 
 PROMPT_VERSION: str = "map_message.v2"
 MAX_ATTEMPTS: int = 2
+ANTHROPIC_MAX_TOKENS: int = 2048
+ANTHROPIC_EFFORT: str = "low"
 OutcomeStatus = Literal["accepted", "needs_review", "rejected", "filtered"]
 _LOG = logging.getLogger(__name__)
 
@@ -93,7 +95,8 @@ class AnthropicClient:
         with Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"),
                        max_retries=0) as client:
             message = client.messages.create(
-                model=self.model, max_tokens=512, system=system,
+                model=self.model, max_tokens=ANTHROPIC_MAX_TOKENS,
+                output_config={"effort": ANTHROPIC_EFFORT}, system=system,
                 messages=[{"role": "user", "content": user}],
             )
         return "".join(block.text for block in message.content if block.type == "text")

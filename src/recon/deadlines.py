@@ -65,8 +65,19 @@ def item_due(
     due_expr: str,
     case: Case,
     holidays: set[date] | None = None,
+    *,
+    retro_due: date | str | None = None,
 ) -> date | None:
-    """불해당 항목은 기한을 해석하지 않고, 해당 항목만 기한을 계산한다."""
+    """불해당은 제외하고 소급 기한 또는 주말 · 공휴일 보정 기한을 돌려준다.
+
+    소급 기한은 담당자가 정한 날이라 주말 · 공휴일 보정을 하지 않는다.
+    """
     if not applies(condition, case):
         return None
+    if retro_due is not None:
+        if isinstance(retro_due, date):
+            return retro_due
+        if isinstance(retro_due, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", retro_due):
+            return date.fromisoformat(retro_due)
+        raise ValueError(f"Invalid retro due date: {retro_due!r}")
     return due_date(due_expr, case, holidays)

@@ -62,12 +62,24 @@ def test_samples_are_generated_by_script():
 
 
 def test_v32_story_across_days():
-    # docs/08 6절 기준값: 신호 11-18 · 체크리스트 고칠 곳 5 (수정 3 · 추가 2) · 소급 채다온 · 11-19 반영 · 위키 남음
+    # docs/08 6절 기준값: 신호 11-18 · 체크리스트 고칠 곳 5 (수정 3 · 추가 2) · 소급 채다온 · 11-19 반영 ·
+    # 보충 13 2-2: 온보딩 페이지 양식(인사 담당자) · 규정 페이지 「신규 입사자 보안 교육」(경영관리팀) — 둘 다 원본이
+    # 없어 엔진은 확인 필요. 「11-23 에도 규정 페이지 안 옮김」은 11-23 기록이라 샘플에 쓰면 사후 정보 (#78 리뷰)
     f18, f19, f23 = (read_freshness(freshness_path(d, SAMPLES)) for d in DAYS)
     tpl = [p for p in f18.proposals if p.target.doc_id == "onboarding-checklist"]
     assert sorted(((p.target.item_id or ""), p.op) for p in tpl) == [
         ("", "add"), ("", "add"), ("ON-24", "modify"), ("ON-46", "modify"), ("ON-47", "modify")]
-    assert {p.reflection.status for p in f18.proposals} == {"남음"}
+    # 반영 확인은 만든 날부터 (E8-06): 원본이 없는 두 곳은 첫날부터 확인 필요, 체크리스트는 남음
+    assert {(p.target.doc_id, p.reflection.status) for p in f18.proposals} == {
+        ("onboarding-checklist", "남음"), ("onboarding-page-template", "확인 필요"),
+        ("security-training-page", "확인 필요")}
+    assert all(p.reflection.checked_on == DAYS[0] for p in f18.proposals)
+    # E8-03: 근거 정책 문서 item_ids 가 비어 있으면 RAG 후보일 뿐 → 11-18 은 모두 확인 필요 + 이유
+    assert all(p.judgement == "확인 필요" and p.reason for p in f18.proposals)
+    for f in (f19, f23):   # v3.2 부터 체크리스트는 판 차이로 확정, 판이 없는 문서 2곳은 여전히 후보
+        assert sorted((p.target.doc_id, p.judgement) for p in f.proposals) == [
+            *[("onboarding-checklist", "확정")] * 5, ("onboarding-page-template", "확인 필요"),
+            ("security-training-page", "확인 필요")]
     assert {(r.name, r.item_id, r.due, r.status) for p in f18.proposals for r in p.retro} == {
         ("채다온", None, None, "확인 필요")}
 
@@ -75,9 +87,18 @@ def test_v32_story_across_days():
     assert sorted(new.values()) == ["ON-30", "ON-32"]
     assert sorted((r.item_id, r.due, r.status) for p in f19.proposals for r in p.retro) == [
         ("ON-30", date(2026, 11, 25), "반영됨"), ("ON-32", date(2026, 11, 25), "반영됨")]
+    for f in (f18, f19, f23):
+        # 원본을 볼 수 없는 곳은 「남음」으로 짐작하지 않는다. 사유는 E8-06 reflect 문구 그대로, 고칠 사람이 붙는다
+        unsure = {p.target.doc_id: (p.target.owner, p.reflection.reason) for p in f.proposals
+                  if p.reflection.status == "확인 필요"}
+        assert unsure == {
+            "onboarding-page-template": ("인사 담당자", "원본과 수정 기록이 없어 대조할 수 없음 — 인사 담당자 확인"),
+            "security-training-page": ("경영관리팀", "원본과 수정 기록이 없어 대조할 수 없음 — 경영관리팀 확인")}
     for f in (f19, f23):
-        left = [p for p in f.proposals if p.reflection.status == "남음"]
-        assert [(p.target.doc_id, p.target.owner) for p in left] == [("wiki-security", "경영관리 담당")]
+        assert not [p for p in f.proposals if p.reflection.status == "남음"]
+    # 13 2-2 · 14 3절: 이미 입사한 사람의 온보딩 페이지는 고치지 않는다 — 고칠 곳에 넣지 않는다
+    assert {p.target.doc_id for p in f18.proposals} == {
+        "onboarding-checklist", "onboarding-page-template", "security-training-page"}
     assert [p.proposal_id for p in f18.proposals] == [p.proposal_id for p in f23.proposals]   # 제안 ID 는 날마다 같다
 
 
@@ -118,8 +139,8 @@ def test_field_contains_matches_after_normalization():
     (lambda s: _p(s, "ON-24").update(evidence_refs=[]), "at least 1"),               # 근거 없는 제안 없음
     (lambda s: _p(s, "ON-24").update(proposed=None), "modify 는 current · proposed"),
     (lambda s: _p(s, "ON-24").update(quote="가" * 61), "at most 60"),
-    (lambda s: _p(s, "ON-24").update(judgement="확인 필요"), "reason"),             # 확인 필요엔 이유
-    (lambda s: _p(s, "ON-24").update(reason="왜"), "reason"),                        # 확정엔 이유 없음
+    (lambda s: _p(s, "ON-24").update(reason=None), "reason"),                        # 확인 필요엔 이유
+    (lambda s: _p(s, "ON-24").update(judgement="확정"), "reason"),                   # 확정엔 이유 없음
     (lambda s: _p(s, "ON-24")["target"].pop("owner"), "Field required"),             # 초안을 받을 사람
     (lambda s: _p(s, "ON-24")["reflection"].update(status="고침"), "Input should be"),
     (lambda s: _p(s, "ON-24")["reflection"].update(status="반영하지 않음"), "decision"),
@@ -156,7 +177,7 @@ def test_field_contains_matches_after_normalization():
     (lambda s: s["signals"][0].update(knowledge=None), "지식 판을 연결하지 못했으면"),
     (lambda s: s["signals"][0].update(channel="chat", kind="dm"), "개인 메시지"),     # docs/04 S4
     (lambda s: s["signals"][0]["knowledge"].update(effective_to="2026-11-01"), "effective_to"),
-    (lambda s: s["summary"]["reflection"].update({"남음": 5}), "summary"),
+    (lambda s: s["summary"]["reflection"].update({"남음": s["summary"]["reflection"]["남음"] + 1}), "summary"),
     (lambda s: s["summary"]["retro"].pop("확인 필요"), "키가 모두"),
 ])
 def test_contract_rejects(d18, mutate, match):
@@ -178,11 +199,11 @@ def test_new_item_reflection_and_retro_ids_must_agree(d19):
 
 
 def test_not_reflected_needs_decision_of_same_proposal(d19):
-    p = _p(d19, "new-1", doc="wiki-security")
+    p = _p(d19, "new-1", doc="security-training-page")
     decision = {"proposal_id": p["proposal_id"], "decision": "반영하지 않음", "by": "경영관리 담당",
-                "at": "2026-11-19T10:00:00+09:00", "note": "전사 위키는 연말 개편 때 정리",
+                "at": "2026-11-19T10:00:00+09:00", "note": "규정 페이지는 연말 개편 때 정리",
                 "ref": "data/mock/decisions.jsonl#1"}
-    p["reflection"].update(status="반영하지 않음", decision=decision)
+    p["reflection"].update(status="반영하지 않음", decision=decision, reason=None)
     _resum(d19)
     assert FreshnessFile.model_validate(d19).summary.reflection["반영하지 않음"] == 1
 
@@ -205,10 +226,11 @@ def test_unresolved_signal_keeps_only_reason(d18):
 
 def test_reflection_needs_reason_when_unsure(d18):
     # 원본이 기준과 다르게 바뀌면 확인 필요 + 이유 (ADR-006 4 · ADR-007 3)
+    before = d18["summary"]["reflection"]["확인 필요"]   # 온보딩 페이지 양식은 첫날부터 확인 필요
     _p(d18, "ON-47")["reflection"].update(status="확인 필요", observed="비고: 1회차에 승인 도구 안내",
                                           reason="비고가 바뀌었지만 제안 문장이 그대로 들어 있지 않음")
     _resum(d18)
-    assert FreshnessFile.model_validate(d18).summary.reflection["확인 필요"] == 1
+    assert FreshnessFile.model_validate(d18).summary.reflection["확인 필요"] == before + 1
 
 
 def test_source_must_match_signal_knowledge(d18):
