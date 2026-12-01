@@ -23,13 +23,17 @@ from recon.knowledge import (
 )
 from recon.mapper import redact
 from recon.models import Case, Event, MappingResult
-from recon.retriever import Candidate, RetrievalQuery, retrieve
+from recon.retriever import (
+    Candidate, RetrievalQuery, related_paragraphs, retrieve, split_paragraphs,
+)
 
 MODES = ('synthetic', 'local')
 KS = (1, 3, 5)
 ROOT = Path(__file__).resolve().parents[1]
 OUT_ROOT = ROOT / 'out/eval/retrieval'
 LEAK_TYPES = ('code_only', 'invalid_version', 'dm', 'future', 'other_case', 'answer_marker')
+PARAGRAPH_BLOCK_TYPES = ('code_only', 'future', 'answer_marker', 'dm')
+ParagraphTextCache = dict[str, dict[str, str]]
 KST = timezone(timedelta(hours=9))
 START = date(2026, 8, 10)
 END = date(2026, 11, 23)
@@ -90,6 +94,23 @@ class ContextStats(Frozen):
     ungrounded_refs: tuple[str, ...] = ()
 
 
+class ParagraphStats(Frozen):
+    sources: int = 0
+    calls: int = 0
+    candidates: int = 0
+    leaks: LeakCounts = LeakCounts()
+    self_inclusions: int = 0
+    self_denominator: int = 0
+    quotes: int = 0
+    grounded_quotes: int = 0
+    groundedness: float | None = None
+    ungrounded_refs: tuple[str, ...] = ()
+    blocked: dict[str, int] = Field(default_factory=dict)
+    block_denominators: dict[str, int] = Field(default_factory=dict)
+    recall_status: str = 'N/A'
+    queries: tuple[QueryResult, ...] = ()
+
+
 class Report(Frozen):
     mode: Literal['synthetic', 'local']
     start: date
@@ -106,6 +127,7 @@ class Report(Frozen):
     blocked: dict[str, int] = Field(default_factory=dict)
     queries: tuple[QueryResult, ...] = ()
     context: ContextStats
+    paragraphs: ParagraphStats | None = None
     compression_budget: ContextBudget | None = None
     compression_context: ContextStats | None = None
     failure_refs: tuple[str, ...] = ()
@@ -207,17 +229,215 @@ def audit_candidates(candidates: Sequence[Candidate], kb: KnowledgeBase, as_of: 
     counts = dict.fromkeys(LEAK_TYPES, 0)
     failed = set()
     for candidate in candidates:
-        doc = docs.get(candidate.ref)
+        doc = docs.get(doc_key(candidate.ref))
         flags = {
             'code_only': isinstance(doc, KnowledgeDoc) and doc.access_scope == 'code_only',
             'invalid_version': doc is None or (isinstance(doc, KnowledgeDoc) and not effective(doc, as_of)),
-            'answer_marker': answer_marker(candidate.ref, candidate.source),
+            'answer_marker': answer_marker(candidate.ref, candidate.source) or (
+                isinstance(doc, KnowledgeDoc) and answer_marker(doc.id, doc.source)),
         }
         for key, flag in flags.items():
             if flag:
                 counts[key] += 1
                 failed.add(candidate.ref)
     return LeakCounts(**counts, denominators=denominators, failure_refs=tuple(sorted(failed)))
+
+
+def doc_key(ref: str) -> str:
+    return ref.split('#', 1)[0]
+
+
+def synthetic_paragraph_fixture(root: Path) -> tuple[KnowledgeBase, KnowledgeDoc, dict[str, frozenset[str]]]:
+    source = KnowledgeDoc(
+        id='change', kind='policy', title='가상 변경', source='synthetic/change', version='v1',
+        effective_from=START, item_ids=(), access_scope='llm_allowed',
+        body='orchid\n\nmissingword', path=root / 'change.md')
+    docs = [source]
+    for name in ('alpha', 'beta', 'private', 'future', 'marked-target'):
+        docs.append(source.model_copy(update={
+            'id': name, 'kind': 'procedure',
+            'source': 'synthetic/labels.jsonl' if name == 'marked-target' else 'synthetic/target',
+            'access_scope': 'code_only' if name == 'private' else 'llm_allowed',
+            'effective_from': date(2027, 1, 1) if name == 'future' else START,
+            'body': 'orchid PARAGRAPH_BODY_SENTINEL\n\nunrelated',
+            'path': root / f'{name}.md',
+        }))
+    labels = {'kms:change@v1#p1': frozenset({'kms:alpha@v1#p1', 'kms:beta@v1#p1'}),
+              'kms:change@v1#p2': frozenset({'kms:alpha@v1#p2'})}
+    return KnowledgeBase(tuple(docs)), source, labels
+
+
+def paragraph_texts(kb: KnowledgeBase, source: KnowledgeDoc, *,
+                    cache: ParagraphTextCache | None = None) -> dict[str, str]:
+    # 캐시는 실행 소유자가 전달한다. 독립 호출은 캐시를 공유하지 않는다.
+    if cache is None:
+        cache = {}
+    docs = {f'{doc.id}@{doc.version}': doc for doc in (*kb.docs, source)}
+    texts = {}
+    for key, doc in docs.items():
+        if key not in cache:
+            cache[key] = {f'kms:{key}#{p.anchor}': redact(p.text)
+                          for p in split_paragraphs(doc)}
+        texts.update(cache[key])
+    return texts
+
+
+def audit_paragraphs(results, kb: KnowledgeBase, source: KnowledgeDoc, as_of: date, *,
+                     cache: ParagraphTextCache | None = None) -> ParagraphStats:
+    candidates = tuple(candidate for row in results for candidate in row.candidates)
+    texts = paragraph_texts(kb, source, cache=cache)
+    quotes = [(row.source_ref, row.source_quote) for row in results]
+    quotes.extend((c.ref, c.quote) for c in candidates)
+    bad = {ref for ref, quote in quotes
+           if ref not in texts or not quote or len(quote) > 60 or quote not in texts[ref]}
+    grounded = sum(ref in texts and bool(quote) and len(quote) <= 60 and quote in texts[ref]
+                   for ref, quote in quotes)
+    self_count = sum(doc_key(c.ref).split('@', 1)[0] == f'kms:{source.id}' for c in candidates)
+    return ParagraphStats(
+        sources=1, calls=1, candidates=len(candidates), leaks=audit_candidates(candidates, kb, as_of),
+        self_inclusions=self_count, self_denominator=len(candidates), quotes=len(quotes),
+        grounded_quotes=grounded, groundedness=grounded / len(quotes) if quotes else None,
+        ungrounded_refs=tuple(sorted(bad)))
+
+
+def probe_paragraph_blocks(kb: KnowledgeBase, as_of: date) -> tuple[LeakCounts, dict[str, int]]:
+    source = KnowledgeDoc(
+        id='synthetic-probe', kind='policy', title='가상 차단 검증', source='synthetic/probe',
+        version='v1', effective_from=as_of, item_ids=(), access_scope='llm_allowed',
+        body='synthetic probe', path=Path('synthetic-probe.md'))
+    dm = Event(ts=datetime.combine(as_of, time(12), KST), channel='chat', kind='dm',
+               ref='synthetic-paragraph-dm')
+    probes = (
+        ('code_only', source.model_copy(update={'access_scope': 'code_only'}), None),
+        ('future', source.model_copy(update={'effective_from': as_of + timedelta(days=1)}), None),
+        ('answer_marker', source.model_copy(update={'source': 'synthetic/labels.jsonl'}), None),
+        ('dm', source, dm),
+    )
+    counts, denominators = dict.fromkeys(LEAK_TYPES, 0), dict.fromkeys(LEAK_TYPES, 0)
+    blocked, failed = {}, []
+    for category, original, signal in probes:
+        denominators[category] += 1
+        blocked[category] = 0
+        try:
+            rows = related_paragraphs(kb, original, as_of=as_of, purpose='llm', top_k=5, signal=signal)
+        except ValueError:
+            success = category != 'dm'
+        else:
+            success = category == 'dm' and not rows
+        if success:
+            blocked[category] += 1
+        else:
+            counts[category] += 1
+            failed.append(f'synthetic-paragraph-probe:{category}')
+    return LeakCounts(**counts, denominators=denominators, failure_refs=tuple(failed)), blocked
+
+
+def combine_paragraphs(rows: Sequence[ParagraphStats], *, probe: LeakCounts | None = None,
+                       blocked: dict[str, int] | None = None,
+                       queries: Sequence[QueryResult] = (), recall_status: str = 'N/A') -> ParagraphStats:
+    quotes = sum(row.quotes for row in rows)
+    grounded = sum(row.grounded_quotes for row in rows)
+    return ParagraphStats(
+        sources=sum(row.sources for row in rows), calls=sum(row.calls for row in rows),
+        candidates=sum(row.candidates for row in rows),
+        leaks=combine_leaks([row.leaks for row in rows] + ([probe] if probe is not None else [])),
+        self_inclusions=sum(row.self_inclusions for row in rows),
+        self_denominator=sum(row.self_denominator for row in rows),
+        quotes=quotes, grounded_quotes=grounded, groundedness=grounded / quotes if quotes else None,
+        ungrounded_refs=tuple(sorted({ref for row in rows for ref in row.ungrounded_refs})),
+        blocked={key: sum(row.blocked.get(key, 0) for row in rows) + (blocked or {}).get(key, 0)
+                 for key in PARAGRAPH_BLOCK_TYPES},
+        block_denominators={key: sum(row.block_denominators.get(key, 0) for row in rows)
+                            + (probe.denominators[key] if probe is not None else 0)
+                            for key in PARAGRAPH_BLOCK_TYPES},
+        queries=tuple(queries), recall_status=recall_status)
+
+
+def score_paragraph_recall(results, labels, as_of: date) -> list[QueryResult]:
+    queries = []
+    for row in results:
+        expected = labels[row.source_ref]
+        refs = tuple(c.ref for c in row.candidates)
+        missed = {k: tuple(sorted(expected - set(refs[:k]))) for k in KS}
+        queries.append(QueryResult(
+            query_id=row.source_ref, as_of=as_of, purpose='llm', top_k=5, refs=refs,
+            expected_documents=len(expected), missed_at_k=missed,
+            recall_at_k={k: (len(expected) - len(missed[k])) / len(expected) if expected else None for k in KS}))
+    return queries
+
+
+def synthetic_paragraph_runs(root: Path):
+    kb, source, labels = synthetic_paragraph_fixture(root)
+    results = related_paragraphs(kb, source, as_of=END, purpose='llm', top_k=5)
+    stats = audit_paragraphs(results, kb, source, END)
+    probe, blocked = probe_paragraph_blocks(kb, END)
+    return results, labels, stats, probe, blocked
+
+
+def paragraph_failed(stats: ParagraphStats | None) -> bool:
+    return stats is not None and (stats.leaks.total > 0 or stats.self_inclusions > 0
+                                  or bool(stats.ungrounded_refs))
+
+
+def audit_paragraph_source(kb: KnowledgeBase, source: KnowledgeDoc, as_of: date, *,
+                           cache: ParagraphTextCache | None = None) -> ParagraphStats:
+    """허용 밖 원본은 차단 여부만 세며 후보·인용을 평가하지 않는다."""
+    categories = []
+    if source.access_scope == 'code_only':
+        categories.append('code_only')
+    if answer_marker(source.id, source.source, str(source.path)):
+        categories.append('answer_marker')
+    try:
+        results = related_paragraphs(kb, source, as_of=as_of, purpose='llm', top_k=5)
+    except ValueError:
+        if not categories:
+            raise
+        blocked = True
+    else:
+        if not categories:
+            return audit_paragraphs(results, kb, source, as_of, cache=cache)
+        blocked = False
+    counts = {category: int(not blocked) for category in categories}
+    denominators = dict.fromkeys(LEAK_TYPES, 0) | dict.fromkeys(categories, 1)
+    return ParagraphStats(
+        sources=1, calls=1,
+        leaks=LeakCounts(**counts, denominators=denominators,
+                         failure_refs=() if blocked else (f'kms:{source.id}@{source.version}',)),
+        blocked=dict.fromkeys(categories, int(blocked)),
+        block_denominators=dict.fromkeys(categories, 1))
+
+
+def count_display(count: int, denominator: int) -> str:
+    return str(count) if denominator else 'N/A (기회 없음)'
+
+
+def ratio_display(numerator: int, denominator: int) -> str:
+    return str(numerator / denominator) if denominator else 'N/A (기회 없음)'
+
+
+def paragraph_markdown(stats: ParagraphStats | None) -> str:
+    if stats is None:
+        return ''
+    rows = '\n'.join(f'| {key} | {leak_display(stats.leaks, key)} | {stats.leaks.denominators[key]} |'
+                     for key in LEAK_TYPES)
+    blocks = '\n'.join(f'| {key} | {count_display(stats.blocked.get(key, 0), stats.block_denominators.get(key, 0))} | {stats.block_denominators.get(key, 0)} |'
+                       for key in PARAGRAPH_BLOCK_TYPES)
+    self_display = str(stats.self_inclusions) if stats.self_denominator else 'N/A (기회 없음)'
+    text = (
+        '## 문단 검증\n\n'
+        f'| 지표 | 건수 |\n|---|---|\n| 원본 수 | {stats.sources} |\n| 호출 수 | {stats.calls} |\n'
+        f'| 후보 수 | {stats.candidates} |\n\n'
+        f'| 문단 누출 지표 | 건수 | 분모 |\n|---|---|---|\n{rows}\n\n'
+        '| 검증 | 값 | 분모 |\n|---|---|---|\n'
+        f'| 원본 자기 포함 | {self_display} | {stats.self_denominator} |\n'
+        f'| 인용 근거성 | {ratio_display(stats.grounded_quotes, stats.quotes)} | {stats.quotes} |\n\n'
+        '| 차단 사유 | 차단 수 | 검증 기회 |\n|---|---|---|\n'
+        f'{blocks}\n\nRecall@K: {stats.recall_status}\n\n')
+    if stats.queries:
+        recall = '\n'.join(f'| {q.query_id} | ' + ' | '.join(
+            str(q.recall_at_k[k]) for k in KS) + ' |' for q in stats.queries)
+        text += f'| 질의 ref | Recall@1 | Recall@3 | Recall@5 |\n|---|---|---|---|\n{recall}\n\n'
+    return text
 
 
 def timestamp(event: Event) -> datetime:
@@ -421,7 +641,9 @@ def report_for(mode: str, kb: KnowledgeBase, start: date, end: date, query_count
     context = combine_stats(stats)
     notes = ['글자 수 대체 측정 (토큰 아님). 실제 토큰: NOT RUN.',
              '분모는 검색·컨텍스트 경계별 노출 기회 및 차단 검증 주입 수의 합.',
-             '판정·상태 계산·LLM·네트워크 호출 없음.']
+             '판정·상태 계산·LLM·네트워크 호출 없음.',
+             '문단 원본 수·호출 수는 일별 원본 호출 횟수이며 차단 원본을 포함한다. 합성 차단 probe 4회는 별도 차단 분모로 센다.',
+             '문단 누출 분모는 후보 검색 기회와 차단 검증 기회의 합, block_denominators는 차단 검증 기회만 센다.']
     notes.append('합성 기능 검증이며 실제 LLM 성과가 아님.' if mode == 'synthetic' else '로컬 Recall@K: N/A (검색 정답 라벨 없음).')
     if mode == 'local' and (start != START or end != END):
         notes.append('부분 기간: 개발용, 최종 평가 아님.')
@@ -460,10 +682,16 @@ def run_synthetic(tmp: Path) -> Report:
     probe_leak, blocked = probe_blocks(kb, case, event, queries[0].query)
     leaks.append(probe_leak)
     # 모든 검색·컨텍스트 호출이 끝난 뒤에만 라벨을 읽는다.
+    paragraph_results, paragraph_labels, paragraph_stats, paragraph_probe, paragraph_blocked = synthetic_paragraph_runs(tmp)
     results = score_recall(runs, labels)
+    paragraph_queries = score_paragraph_recall(paragraph_results, paragraph_labels, END)
+    paragraphs = combine_paragraphs([paragraph_stats], probe=paragraph_probe,
+                                    blocked=paragraph_blocked, queries=paragraph_queries,
+                                    recall_status='synthetic')
     report = report_for('synthetic', kb, min(q.as_of for q in queries), max(q.as_of for q in queries),
                       len(runs), leaks, stats, results=results, blocked=blocked)
     return report.model_copy(update={
+        'paragraphs': paragraphs,
         'compression_budget': compression_budget,
         'compression_context': combine_stats(compression_stats),
         'notes': report.notes + ('누출 측정: 기본 예산의 context. 압축 측정: history=0의 compression_context (누출 집계에서 제외).',),
@@ -492,8 +720,13 @@ def run_local(data_root: Path, start: date, end: date) -> Report:
           .read_text(encoding='utf-8').splitlines() if line.strip()]
     leaks, stats = [], []
     query_count = 0
+    paragraph_stats = []
+    paragraph_cache: ParagraphTextCache = {}
     day = start
     while day <= end:
+        for source in kb.docs:
+            if source.kind in ('policy', 'procedure') and effective(source, day):
+                paragraph_stats.append(audit_paragraph_source(kb, source, day, cache=paragraph_cache))
         cutoff = datetime.combine(day, time(18), KST)
         for case in collector.cases(cutoff):
             items = tuple(sorted(active_items(kb, case, day)))
@@ -515,7 +748,10 @@ def run_local(data_root: Path, start: date, end: date) -> Report:
                 stats.append(stat)
                 query_count += 1
         day += timedelta(days=1)
-    return report_for('local', kb, start, end, query_count, leaks, stats)
+    report = report_for('local', kb, start, end, query_count, leaks, stats)
+    probe, blocked = probe_paragraph_blocks(kb, end)
+    return report.model_copy(update={'paragraphs': combine_paragraphs(
+        paragraph_stats, probe=probe, blocked=blocked)})
 
 
 def leak_display(leaks: LeakCounts, category: str) -> str:
@@ -531,11 +767,12 @@ def write_report(report: Report, out_dir: Path) -> None:
         f'| {key} | {leak_display(report.leaks, key)} | {report.leaks.denominators[key]} |'
         for key in LEAK_TYPES)
     # 누출 수치는 표에서만 표시하고 JSON 원본의 수치·분모는 그대로 유지한다.
-    details = report.model_dump_json(indent=2, exclude={'leaks': set(LEAK_TYPES)})
+    details = report.model_dump_json(indent=2, exclude={'leaks': set(LEAK_TYPES),
+                                                            'paragraphs': {'leaks': set(LEAK_TYPES)}})
     (directory / 'report.md').write_text(
         f'# E4-07 {report.mode}\n\n수치·참조 전용 보고서.\n\n'
         f'| 누출 지표 | 건수 | 분모 |\n|---|---|---|\n{rows}\n\n'
-        f'```json\n{details}\n```\n', encoding='utf-8')
+        + paragraph_markdown(report.paragraphs) + f'```json\n{details}\n```\n', encoding='utf-8')
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -564,7 +801,20 @@ def main(argv: Sequence[str] | None = None) -> int:
           f'ungrounded={len(report.context.ungrounded_refs)}')
     for key in LEAK_TYPES:
         print(f'{key}={leak_display(report.leaks, key)} (분모={report.leaks.denominators[key]})')
-    return int(report.leaks.total > 0 or bool(report.context.ungrounded_refs))
+    if report.paragraphs is not None:
+        p = report.paragraphs
+        print(f'paragraphs: calls={p.calls}, candidates={p.candidates}, leaks={p.leaks.total}, '
+              f'self={p.self_inclusions}/{p.self_denominator}, grounded={p.grounded_quotes}/{p.quotes}')
+        for key in LEAK_TYPES:
+            print(f'paragraphs.{key}={leak_display(p.leaks, key)} (분모={p.leaks.denominators[key]})')
+        print(f'paragraphs.self={ratio_display(p.self_inclusions, p.self_denominator)}, '
+              f'groundedness={ratio_display(p.grounded_quotes, p.quotes)}, Recall@K={p.recall_status}')
+        for key in PARAGRAPH_BLOCK_TYPES:
+            denominator = p.block_denominators.get(key, 0)
+            print(f'paragraphs.blocked.{key}={count_display(p.blocked.get(key, 0), denominator)} '
+                  f'(분모={denominator})')
+    return int(report.leaks.total > 0 or bool(report.context.ungrounded_refs)
+               or paragraph_failed(report.paragraphs))
 
 
 if __name__ == '__main__':
