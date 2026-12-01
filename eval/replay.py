@@ -6,7 +6,8 @@ python -m eval.replay --from 2026-09-01 --to 2026-09-14   # 부분 기간: 개�
 python -m eval.replay --mapper anthropic       # 매퍼 실호출 (호출 상한 --max-calls) → 응답을 data/mock/llm_cache 에 저장
 python -m eval.replay --mapper cached          # 저장한 응답만으로 다시 돌린다. 없는 응답이 있으면 멈춘다
 
-→ <out>/<YYYY-MM-DD>/status.json · <out>/manifest.json · <out>/bundle.json
+→ <out>/<YYYY-MM-DD>/status.json · <out>/manifest.json · <out>/bundle.json · <out>/run.json(실행 조건)
+  작업 폴더 <out>/../.<이름>.partial 에 다 쓴 뒤에만 <out> 으로 옮긴다. 실패하면 <out> 은 그대로다.
 
 하루마다: 전날 결과(prev) → 판정기(collector, rules, as_of, prev=…, mapper=…) → status.json.
 리플레이는 판정하지 않는다. 부르고 · 이어 붙이고 · 쓰기만 한다.
@@ -22,6 +23,7 @@ import argparse
 import hashlib
 import json
 import logging
+import shutil
 import sys
 from collections import Counter
 from collections.abc import Callable
@@ -41,8 +43,8 @@ from recon.mapper import LlmClient, Mapper, MappingOutcome
 from recon.mapper import PROMPT_VERSION as MAP_PROMPT_VERSION
 from recon.proposals import build_freshness
 from recon.reflection import DEFAULT_DECISIONS, load_decisions
-from recon.output import (SCHEMA_VERSION, Bundle, Manifest, ManifestCase, StatusFile, replay_dir, status_path,
-                          freshness_path, write_json)
+from recon.output import (SCHEMA_VERSION, Bundle, Manifest, ManifestCase, RunSummary, StatusFile, freshness_path,
+                          replay_dir, run_summary_path, status_path, write_json)
 from recon.report import report_path, write_report
 
 KST = timezone(timedelta(hours=9))
@@ -78,7 +80,10 @@ class CachedMapClient:
 
     같은 프롬프트의 응답을 **순서대로** 저장해 Mapper 재시도(잘못된 응답 → 다시 호출)까지 그대로 재현한다.
     inner 가 None 이면(cached) 저장된 응답만 쓰고, 없으면 LookupError — 실행이 끝까지 가도 결과가 달라지지 않게
-    _ReplayMapper 가 MapperCacheMiss 로 멈춘다. inner 의 예외(호출 상한 등)는 저장하지 않는다."""
+    _ReplayMapper 가 MapperCacheMiss 로 멈춘다.
+
+    재현 범위: 성공한 응답(잘못된 형식 포함)의 순서까지. inner 의 예외(타임아웃 · 호출 상한 등)는 저장하지 않고
+    순번도 쓰지 않으므로 cached 실행에서 다시 일어나지 않는다 — 실행 결과가 다를 수 있는 경계다."""
 
     inner: LlmClient | None
     cache_dir: Path
@@ -118,7 +123,14 @@ class CachedMapClient:
             self.misses += 1
             self._missed = True
             raise LookupError("mapper_cache_miss")
-        response = self.inner.complete(system, user)
+        try:
+            response = self.inner.complete(system, user)
+        except Exception:
+            # 타임아웃 · 호출 상한 같은 클라이언트 예외는 저장하지 않고 순번도 쓰지 않는다. 그래야 다음 성공 응답이
+            # 다음 자리에 맞게 저장된다. 예외 자체는 캐시로 재현하지 않는다: cached 실행에서는 그 호출이 다음
+            # 저장 응답을 받거나, 남은 응답이 없으면 mapper_cache_miss 로 멈춘다 (#79 리뷰)
+            self._uses[key] -= 1
+            raise
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(meta | {"responses": [*responses[:n], response]}, ensure_ascii=False),
                         encoding="utf-8", newline="\n")
@@ -192,12 +204,88 @@ def _make_mapper(mode: str, kb: KnowledgeBase, max_calls: int, *, rules: dict | 
     return _ReplayMapper(Mapper(cache, kb, ()), meter, mode, cache)
 
 
+_RUN_FILES = ("manifest.json", "bundle.json", "run.json")
+
+
+def _is_day_dir(p: Path) -> bool:
+    try:
+        return p.is_dir() and len(p.name) == 10 and date.fromisoformat(p.name) is not None
+    except ValueError:
+        return False
+
+
+def _staging_dir(run_dir: Path) -> Path:
+    """run_dir 옆의 작업 폴더. 실행이 끝까지 성공해야 run_dir 로 옮긴다 (#79 리뷰: 이전 실행과 섞이지 않게)."""
+    work = run_dir.parent / f".{run_dir.name}.partial"
+    if work.exists():                 # 지난번에 죽은 실행이 남긴 것
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    return work
+
+
+def _publish(work: Path, run_dir: Path) -> None:
+    """run_dir 에서 리플레이가 만드는 것(날짜 폴더 · manifest · bundle · run.json)만 지우고 새 결과로 바꾼다.
+
+    --out 에 다른 파일이 있어도 건드리지 않는다. 지난 실행의 날짜 폴더가 남아 새 결과와 섞이는 일도 없다."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    for old in run_dir.iterdir():
+        if _is_day_dir(old):
+            shutil.rmtree(old)
+        elif old.name in _RUN_FILES:
+            old.unlink()
+    for new in sorted(work.iterdir()):
+        new.rename(run_dir / new.name)
+    work.rmdir()
+
+
+def _run_summary(start: date, end: date, at: str, runner_name: str, mapper, drafter, drafter_mode: str | None,
+                 freshness_failed: list[date]) -> RunSummary:
+    """실행 조건을 그대로 적고, 측정으로 쓰기 전에 볼 것(limits)을 코드로 정한다."""
+    mapper_mode = "none" if mapper is None else getattr(mapper, "mode", "custom")
+    drafter_mode = drafter_mode or ("none" if drafter is None else "custom")
+    meter, cache = getattr(mapper, "meter", None), getattr(mapper, "cache", None)
+    blocked = getattr(mapper, "blocked_events", 0)
+    limits = [name for name, hit in (
+        ("partial_range", not is_full_range(start, end)),
+        ("fake_mapper", mapper_mode == "fake"),
+        ("call_budget_exceeded", blocked > 0),
+        ("draft_disabled", drafter_mode == "none"),
+        ("freshness_failed", bool(freshness_failed)),
+        ("custom_component", "custom" in (mapper_mode, drafter_mode))) if hit]
+    return RunSummary(
+        schema_version=SCHEMA_VERSION, generated_at=datetime.now(KST), from_=start, to=end, at=at,
+        runner=runner_name, full_range=is_full_range(start, end), mapper_mode=mapper_mode,
+        drafter_mode=drafter_mode, api_calls=meter.total_calls if meter is not None else 0, blocked_events=blocked,
+        cache_hits=cache.hits if cache is not None else 0, cache_writes=cache.writes if cache is not None else 0,
+        freshness_failed=freshness_failed, limits=limits)
+
+
 def replay(collector: Collector, rules: dict, start: date, end: date, *, at: str = DEFAULT_AT,
            runner: Runner, runner_name: str, run_dir: Path, mapper=None, mapper_name: str | None = None,
            knowledge: KnowledgeBase | None = None, drafter: Drafter | None = None,
-           kb: KnowledgeBase | None = None, decisions_path: Path | None = None) -> Bundle:
-    """start ~ end 를 하루씩 돌려 run_dir 아래에 날짜별 status.json 과 manifest · bundle 을 쓴다."""
+           kb: KnowledgeBase | None = None, decisions_path: Path | None = None,
+           drafter_mode: str | None = None) -> Bundle:
+    """start ~ end 를 하루씩 돌려 run_dir 아래에 날짜별 status.json 과 manifest · bundle · run.json 을 쓴다.
+
+    작업 폴더에 모두 쓴 뒤에만 run_dir 로 옮긴다. 중간에 실패하면(MapperCacheMiss 등) run_dir 는 그대로다."""
+    work = _staging_dir(run_dir)
+    try:
+        bundle = _replay_into(work, collector, rules, start, end, at=at, runner=runner, runner_name=runner_name,
+                              mapper=mapper, mapper_name=mapper_name, knowledge=knowledge, drafter=drafter,
+                              kb=kb, decisions_path=decisions_path, drafter_mode=drafter_mode)
+    except BaseException:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+    _publish(work, run_dir)
+    return bundle
+
+
+def _replay_into(run_dir: Path, collector: Collector, rules: dict, start: date, end: date, *, at: str,
+                 runner: Runner, runner_name: str, mapper, mapper_name: str | None,
+                 knowledge: KnowledgeBase | None, drafter: Drafter | None, kb: KnowledgeBase | None,
+                 decisions_path: Path | None, drafter_mode: str | None) -> Bundle:
     hh, mm = map(int, at.split(":"))
+    freshness_failed: list[date] = []
     results: dict[date, StatusFile] = {}
     prev: StatusFile | None = None
     memo = {}
@@ -229,6 +317,7 @@ def replay(collector: Collector, rules: dict, start: date, end: date, *, at: str
                                              else ROOT / DEFAULT_DECISIONS, as_of))
             except (KnowledgeError, ValueError) as error:
                 _LOG.warning("freshness_build_failed exception=%s", type(error).__name__)
+                freshness_failed.append(day)
                 continue
             if prev_freshness is not None:
                 write_json(prev_freshness, freshness_path(day, run_dir))
@@ -244,6 +333,8 @@ def replay(collector: Collector, rules: dict, start: date, end: date, *, at: str
     bundle = Bundle(manifest=manifest, days=results)
     write_json(manifest, run_dir / "manifest.json")
     write_json(bundle, run_dir / "bundle.json")
+    write_json(_run_summary(start, end, at, runner_name, mapper, drafter, drafter_mode, freshness_failed),
+               run_summary_path(run_dir))
     return bundle
 
 
@@ -324,7 +415,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         bundle = replay(collector, rules, args.start, args.end, at=args.at, runner=RUNNERS[args.runner],
                         runner_name=args.runner, run_dir=run_dir, mapper=mapper, knowledge=kb,
-                        drafter=_make_drafter(args.drafter),
+                        drafter=_make_drafter(args.drafter), drafter_mode=args.drafter,
                         kb=kb if kb is not None else _load_freshness_knowledge(args.knowledge),
                         decisions_path=decisions_path)
     except NotImplementedError as e:
@@ -335,7 +426,7 @@ def main(argv: list[str] | None = None) -> int:
         raise   # 엔진 안쪽의 다른 미구현은 숨기지 않는다
     except MapperCacheMiss:
         print("mapper_cache_miss: 저장된 매퍼 응답이 없습니다 → 먼저 --mapper anthropic 으로 채웁니다 "
-              f"(출력 {run_dir} 는 중간까지만 쓰였습니다)", file=sys.stderr)
+              "(출력 폴더는 바꾸지 않았습니다)", file=sys.stderr)
         return 1
 
     if mapper is not None:
@@ -344,6 +435,11 @@ def main(argv: list[str] | None = None) -> int:
         if mapper.cache is not None:
             line += f" · cache_hits={mapper.cache.hits} · cache_writes={mapper.cache.writes}"
         print(line)
+    summary_file = run_summary_path(run_dir)
+    summary = RunSummary.model_validate_json(summary_file.read_text(encoding="utf-8")) \
+        if summary_file.exists() else None
+    if summary is not None and summary.limits:
+        print(f"기능 검증용 실행 (제출 수치로 쓰지 않음): limits={','.join(summary.limits)} → run.json")
     last = bundle.days[max(bundle.days)]
     print(f"판정기: {args.runner} · {len(bundle.days)}일 → {run_dir}")
     for c in last.cases:

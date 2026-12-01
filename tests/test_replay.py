@@ -461,3 +461,88 @@ def test_replay_writes_daily_reports_with_missing_templates(tmp_path, monkeypatc
         text = (tmp_path / day.isoformat() / "report.md").read_text(encoding="utf-8")
         assert "템플릿을 읽지 못함" in text
         assert f"runner: {runner_name}" in text
+
+
+# ── #79 리뷰: 결과 격리 · 실행 조건(run.json) · 클라이언트 예외 ─────────────────────
+
+def test_failed_run_leaves_previous_output_untouched(cli_inputs, monkeypatch, capsys):
+    # cached 응답이 없어 중간에 멈추면, 출력 폴더는 이전 실행 그대로다 (일부 날짜만 덮어쓰지 않는다)
+    mod, root, kb, rules = cli_inputs
+    out = root / "out/run"
+    (out / "2026-08-01").mkdir(parents=True)
+    (out / "2026-08-01/status.json").write_text("OLD", encoding="utf-8")
+    (out / "manifest.json").write_text("OLD", encoding="utf-8")
+    _space_events(root, 1)
+    _scripted_client(monkeypatch, ["UNUSED"])
+    args = ["--from", "2026-08-31", "--to", "2026-09-01", "--out", str(out)]
+    assert mod.main([*args, "--mapper", "cached"]) == 1
+    assert "출력 폴더는 바꾸지 않았습니다" in capsys.readouterr().err
+    assert sorted(p.name for p in out.iterdir()) == ["2026-08-01", "manifest.json"]
+    assert (out / "manifest.json").read_text(encoding="utf-8") == "OLD"
+    assert not (out / "2026-08-31").exists()                     # 실패 전 날짜도 옮기지 않는다
+    assert not list(out.parent.glob(".*.partial"))               # 작업 폴더는 지운다
+
+
+def test_successful_run_replaces_only_replay_outputs(cli_inputs):
+    # 성공하면 지난 실행의 날짜 폴더 · manifest 는 지우고, 리플레이가 만들지 않은 파일은 남긴다
+    mod, root, kb, rules = cli_inputs
+    out = root / "out/run"
+    (out / "2026-08-01").mkdir(parents=True)
+    (out / "2026-08-01/status.json").write_text("OLD", encoding="utf-8")
+    (out / "notes.txt").write_text("keep", encoding="utf-8")
+    assert mod.main(["--from", "2026-09-01", "--to", "2026-09-02", "--out", str(out)]) == 0
+    names = sorted(p.name for p in out.iterdir())
+    assert names == ["2026-09-01", "2026-09-02", "bundle.json", "manifest.json", "notes.txt", "run.json"]
+
+
+def test_run_summary_marks_budget_blocked_run_as_not_a_measurement(cli_inputs, monkeypatch, capsys):
+    from recon.output import RunSummary
+    mod, root, kb, rules = cli_inputs
+    _space_events(root, 2)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-only")
+    _scripted_client(monkeypatch, [_OK])
+    assert mod.main(["--from", "2026-09-01", "--to", "2026-09-01", "--mapper", "anthropic", "--max-calls", "1"]) == 0
+    assert "기능 검증용 실행" in capsys.readouterr().out
+    run = RunSummary.model_validate_json((root / "out/replay/pipeline/run.json").read_text(encoding="utf-8"))
+    assert (run.mapper_mode, run.drafter_mode, run.api_calls, run.blocked_events) == ("anthropic", "none", 1, 1)
+    assert run.limits == ["partial_range", "call_budget_exceeded", "draft_disabled"]
+    assert run.full_range is False
+
+
+def test_run_summary_of_direct_call_names_custom_parts(tmp_path):
+    from recon.output import RunSummary, run_summary_path
+    run_dir = tmp_path / "replay/baseline"
+    replay(FakeCollector(), RULES, date(2026, 8, 10), date(2026, 11, 23), runner=baseline.run,
+           runner_name="baseline", run_dir=run_dir, mapper=object(), mapper_name="m")
+    run = RunSummary.model_validate_json(run_summary_path(run_dir).read_text(encoding="utf-8"))
+    assert run.full_range and run.mapper_mode == "custom"
+    assert run.limits == ["draft_disabled", "custom_component"]
+
+
+def test_client_exception_is_not_cached_and_keeps_response_order(tmp_path):
+    # 타임아웃 같은 클라이언트 예외는 저장하지 않고 순번도 쓰지 않는다. 다음 성공 응답이 첫 자리에 저장되고,
+    # cached 는 예외를 재현하지 않는다 (그 호출이 저장 응답을 받는다) — 재현 범위 밖이라는 경계
+    from eval.replay import CachedMapClient
+
+    class Flaky:
+        model = "synthetic"
+        calls = 0
+
+        def complete(self, system, user):
+            self.calls += 1
+            if self.calls == 1:
+                raise TimeoutError("synthetic timeout")
+            return f"R{self.calls}"
+    cache_dir = tmp_path / "data/mock/llm_cache"
+    live = CachedMapClient(Flaky(), cache_dir, "synthetic")
+    with pytest.raises(TimeoutError):
+        live.complete("s", "u")
+    assert live.complete("s", "u") == "R2" and live.complete("s", "u") == "R3"
+    import json
+    stored = [json.loads(p.read_text(encoding="utf-8")) for p in cache_dir.glob("map-*.json")]
+    assert [s["responses"] for s in stored] == [["R2", "R3"]] and live.writes == 2
+
+    cached = CachedMapClient(None, cache_dir, "synthetic")
+    assert [cached.complete("s", "u"), cached.complete("s", "u")] == ["R2", "R3"]
+    with pytest.raises(LookupError):
+        cached.complete("s", "u")

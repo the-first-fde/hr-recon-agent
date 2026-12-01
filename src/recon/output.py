@@ -207,6 +207,33 @@ class Manifest(_Strict):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 
+RunLimit = Literal["partial_range", "fake_mapper", "call_budget_exceeded", "draft_disabled", "freshness_failed",
+                   "custom_component"]
+
+
+class RunSummary(_Strict):
+    """리플레이 한 번의 실행 조건 (run.json, 07 6절). 판정 결과가 아니다.
+
+    채점기는 이것으로 「제출 수치로 써도 되는 실행인가」를 본다. limits 가 비어 있지 않으면 기능 검증용이다 (#79 리뷰)."""
+    schema_version: Literal["1.0"]
+    generated_at: datetime
+    runner: Runner
+    from_: date = Field(alias="from")
+    to: date
+    at: str = Field(pattern=r"^\d{2}:\d{2}$")
+    full_range: bool                     # 08-10 ~ 11-23 전체인가 (부분 기간은 history 가 다르다)
+    mapper_mode: Literal["none", "fake", "cached", "anthropic", "custom"]    # custom: 코드에서 직접 넘긴 매퍼
+    drafter_mode: Literal["none", "cached", "anthropic", "custom"]
+    api_calls: int = Field(ge=0)         # 실제 매퍼 API 호출 (캐시 적중 제외)
+    blocked_events: int = Field(ge=0)    # 호출 상한으로 매핑하지 못한 이벤트
+    cache_hits: int = Field(ge=0)
+    cache_writes: int = Field(ge=0)
+    freshness_failed: list[date]         # freshness.json 을 만들지 못한 날
+    limits: list[RunLimit]               # 측정으로 쓰기 전에 볼 것. 비면 조건을 모두 채운 실행
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+
 class Bundle(_Strict):
     manifest: Manifest
     days: dict[date, StatusFile]
@@ -603,6 +630,11 @@ OUT_DIR = Path("out")
 def replay_dir(runner: str, out_dir: Path = OUT_DIR) -> Path:
     """판정기별 리플레이 폴더: out/replay/<runner>/ (07 2절). 엔진 · 기준선 결과가 서로 덮어쓰지 않게."""
     return out_dir / "replay" / runner
+
+
+def run_summary_path(run_dir: Path) -> Path:
+    """리플레이 실행 조건: <run_dir>/run.json (07 6절). manifest.json 옆에 둔다."""
+    return run_dir / "run.json"
 
 
 def status_path(day: date, run_dir: Path) -> Path:

@@ -1,0 +1,127 @@
+{
+  "additionalProperties": false,
+  "description": "리플레이 한 번의 실행 조건 (run.json, 07 6절). 판정 결과가 아니다.\n\n채점기는 이것으로 「제출 수치로 써도 되는 실행인가」를 본다. limits 가 비어 있지 않으면 기능 검증용이다 (#79 리뷰).",
+  "properties": {
+    "api_calls": {
+      "minimum": 0,
+      "title": "Api Calls",
+      "type": "integer"
+    },
+    "at": {
+      "pattern": "^\\d{2}:\\d{2}$",
+      "title": "At",
+      "type": "string"
+    },
+    "blocked_events": {
+      "minimum": 0,
+      "title": "Blocked Events",
+      "type": "integer"
+    },
+    "cache_hits": {
+      "minimum": 0,
+      "title": "Cache Hits",
+      "type": "integer"
+    },
+    "cache_writes": {
+      "minimum": 0,
+      "title": "Cache Writes",
+      "type": "integer"
+    },
+    "drafter_mode": {
+      "enum": [
+        "none",
+        "cached",
+        "anthropic",
+        "custom"
+      ],
+      "title": "Drafter Mode",
+      "type": "string"
+    },
+    "freshness_failed": {
+      "items": {
+        "format": "date",
+        "type": "string"
+      },
+      "title": "Freshness Failed",
+      "type": "array"
+    },
+    "from": {
+      "format": "date",
+      "title": "From",
+      "type": "string"
+    },
+    "full_range": {
+      "title": "Full Range",
+      "type": "boolean"
+    },
+    "generated_at": {
+      "format": "date-time",
+      "title": "Generated At",
+      "type": "string"
+    },
+    "limits": {
+      "items": {
+        "enum": [
+          "partial_range",
+          "fake_mapper",
+          "call_budget_exceeded",
+          "draft_disabled",
+          "freshness_failed",
+          "custom_component"
+        ],
+        "type": "string"
+      },
+      "title": "Limits",
+      "type": "array"
+    },
+    "mapper_mode": {
+      "enum": [
+        "none",
+        "fake",
+        "cached",
+        "anthropic",
+        "custom"
+      ],
+      "title": "Mapper Mode",
+      "type": "string"
+    },
+    "runner": {
+      "enum": [
+        "pipeline",
+        "baseline",
+        "sample"
+      ],
+      "title": "Runner",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "to": {
+      "format": "date",
+      "title": "To",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "generated_at",
+    "runner",
+    "from",
+    "to",
+    "at",
+    "full_range",
+    "mapper_mode",
+    "drafter_mode",
+    "api_calls",
+    "blocked_events",
+    "cache_hits",
+    "cache_writes",
+    "freshness_failed",
+    "limits"
+  ],
+  "title": "RunSummary",
+  "type": "object"
+}
