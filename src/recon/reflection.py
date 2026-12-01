@@ -35,6 +35,7 @@ def _aware(value: datetime) -> bool:
 
 
 def load_decisions(path: Path, as_of: datetime) -> dict[str, Decision]:
+    """시점 내 유효 결정을 읽고 같은 제안의 두 번째 유효 줄부터는 무시한다."""
     if not _aware(as_of):
         raise ValueError('as_of must be timezone-aware')
     result = _Decisions()
@@ -187,7 +188,8 @@ def check_reflection(proposal, kb: KnowledgeBase, day: date) -> Reflection:
     try:
         template = kb.effective(proposal.target.doc_id, day)
     except KnowledgeError:
-        return _result(day, status='확인 필요', reason='그날 유효한 원본 판 없음')
+        return _result(day, status='확인 필요',
+                       reason=f'그날 유효한 원본 판 없음 — {proposal.target.owner} 확인')
     check = proposal.check
     if check.method == 'item_presence':
         matches = (check.item_id in template.item_ids) == check.expect_present

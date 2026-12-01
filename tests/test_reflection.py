@@ -1,4 +1,5 @@
 """E8-06: 합성 지식과 결정으로 일별 반영 확인을 검증한다."""
+import os
 import socket
 from datetime import date, datetime
 from pathlib import Path
@@ -159,6 +160,28 @@ def test_decisions_loading_time_duplicates_and_safe_logs(tmp_path, caplog):
     module.reflect(p, kb=KnowledgeBase(()), cases=[], rules={}, as_of=instant(11), decisions=loaded)
     assert 'PRIVATE' not in caplog.text and 'synthetic-unknown' not in caplog.text
     assert 'line=2' in caplog.text and 'line=6' in caplog.text
+
+
+@pytest.mark.parametrize('days', [(10, 11), (11, 10)])
+def test_r68_duplicate_decisions_keep_first_valid_line(tmp_path, days):
+    p = proposal()
+    first = decision(p.proposal_id, days[0], note='First decision')
+    second = decision(p.proposal_id, days[1], note='Later line')
+    path = tmp_path / 'decisions.jsonl'
+    path.write_text(first.model_dump_json() + '\n' + second.model_dump_json(), encoding='utf-8')
+    loaded = module.load_decisions(path, instant(11))
+    assert loaded[p.proposal_id] == first
+    assert loaded.lines[p.proposal_id] == 1
+
+
+@pytest.mark.parametrize('owner', ['HR', 'IT'])
+def test_r68_missing_effective_document_names_owner(owner):
+    data = proposal().model_dump()
+    data['target']['owner'] = owner
+    result = module.check_reflection(ChangeProposal.model_validate(data), KnowledgeBase(()), instant().date())
+    assert result.status == '확인 필요'
+    assert result.reason == f'그날 유효한 원본 판 없음 — {owner} 확인'
+    assert result.checked_on == instant().date() and result.observed_version is None
 
 
 def test_decision_wins_without_reading_target(kb, monkeypatch):
@@ -426,5 +449,8 @@ socket.socket = blocked
 template = SimpleNamespace(body='## Alpha' + ' ' * 100_000 + 'Z\\nbody')
 assert _section_body(template, 'Alpha') is None
 '''
+    env = os.environ.copy()
+    source_path = str(Path(__file__).resolve().parents[1] / 'src')
+    env['PYTHONPATH'] = os.pathsep.join(filter(None, (source_path, env.get('PYTHONPATH'))))
     subprocess.run([sys.executable, '-c', script], check=True, timeout=5,
-                   capture_output=True, text=True)
+                   capture_output=True, text=True, env=env)
