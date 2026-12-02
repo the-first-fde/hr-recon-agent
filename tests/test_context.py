@@ -268,7 +268,7 @@ def test_only_local_dependencies():
             imports.add(node.module)
     assert imports <= {"__future__", "collections.abc", "datetime", "json", "typing",
                        "pydantic", "recon.models", "recon.mapper", "recon.knowledge",
-                       "recon.retriever"}
+                       "recon.retriever", "recon.answer_markers"}
 
 
 def test_original_refs_are_rendered_even_with_at_sign(inputs):

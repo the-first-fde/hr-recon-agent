@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from recon.answer_markers import has_doc_answer_marker
 from recon.knowledge import KnowledgeBase, KnowledgeDoc, KnowledgeKind
 from recon.mapper import redact
 from recon.models import Event
@@ -268,12 +269,7 @@ def extract_keywords(text: str) -> tuple[str, ...]:
 
 def has_answer_markers(doc: KnowledgeDoc) -> bool:
     """문서의 정답 표지를 검색과 평가에서 같은 기준으로 검사한다."""
-    return any(
-        "ground_truth/" in value or "labels.jsonl" in value
-        for value in (str(part).replace("\\", "/") for part in (
-            doc.id, doc.source, doc.path, doc.body,
-        ))
-    )
+    return has_doc_answer_marker(doc.id, doc.source, doc.path, doc.body)
 
 
 def _paragraph_candidate(

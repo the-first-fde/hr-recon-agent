@@ -8,6 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from recon.answer_markers import has_event_answer_marker
 from recon.knowledge import ITEM_ID_RANGE, KnowledgeBase
 from recon.mapper import redact
 from recon.models import Case, Event
@@ -80,8 +81,7 @@ def _slot(id_: str, text: str, refs: tuple[str, ...] = ()) -> Slot:
 
 
 def _guard_answer_markers(ref: str | None, source: str | None) -> None:
-    if any(marker in (value or "").casefold()
-           for value in (ref, source) for marker in ("ground_truth", "labels")):
+    if has_event_answer_marker(ref, source):
         raise ContextError("answer markers are forbidden")
 
 
