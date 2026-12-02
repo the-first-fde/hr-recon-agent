@@ -27,6 +27,11 @@ def _truth_from(status: StatusFile) -> dict[str, dict]:
             for i in status.cases[0].items}
 
 
+def _auto(status: StatusFile) -> tuple[str, ...]:
+    """합성 정답은 샘플 항목만 있어, 자동 항목도 샘플 안에서 고른다 (실제 채점은 규칙 파일 37개)."""
+    return tuple(i.item_id for i in status.cases[0].items if i.tier == "auto")
+
+
 def _labels_from(status: StatusFile) -> dict[str, set[str]]:
     labels: dict[str, set[str]] = {}
     for item in status.cases[0].items:
@@ -46,7 +51,7 @@ def test_truth_status_turns_recheck_history_into_status(row, expected):
 
 
 def test_score_all_match_when_truth_equals_file(status):
-    r = sc.score(status, _truth_from(status), _labels_from(status))
+    r = sc.score(status, _truth_from(status), _labels_from(status), _auto(status))
     items = status.cases[0].items
     assert (r.score.m1.all.match, r.score.m1.all.total) == (len(items), len(items))
     assert r.score.m1.auto.total == sum(i.tier == "auto" for i in items) == r.score.m1.auto.match
@@ -63,7 +68,7 @@ def test_score_marks_wrong_items_with_unobservable_notes(status):
     truth[item_id] = truth[item_id] | {"status": "해당 없음"}
     truth["ON-15"] = {"item_id": "ON-15", "due": "2026-08-28", "status": "다시 확인 후 완료",
                       "completed_on": "2026-08-27"}
-    r = sc.score(status, truth, _labels_from(status))
+    r = sc.score(status, truth, _labels_from(status), _auto(status))
     wrong = {w.item_id: w for w in r.score.wrong}
     assert wrong[item_id].truth == "해당 없음" and wrong[item_id].judged != "해당 없음"
     assert (wrong["ON-15"].truth, wrong["ON-15"].judged) == ("완료", "없음")
@@ -71,12 +76,41 @@ def test_score_marks_wrong_items_with_unobservable_notes(status):
     assert r.score.m2.total == r.score.m2.match + 1 and r.date_misses[-1].startswith("ON-15")
 
 
+def test_auto_items_come_from_rules_not_the_judged_file(status):
+    auto = sc.auto_items()
+    assert len(auto) == 37 and "ON-38" not in auto                                # S4 뒤 자동 37개 (규칙 머리말)
+    truth = _truth_from(status)
+    gone = _auto(status)[0]
+    items = [i for i in status.cases[0].items if i.item_id != gone]               # 파일에서 빠진 자동 항목
+    mislabeled = items[0].model_copy(update={"tier": "manual"}) if items[0].tier == "auto" else items[0]
+    case = status.cases[0].model_copy(update={"items": [mislabeled, *items[1:]]})
+    r = sc.score(status.model_copy(update={"cases": [case]}), truth, _labels_from(status), _auto(status))
+    assert r.score.m1.auto.total == len(_auto(status))                            # 분모는 그대로
+    assert r.score.m1.auto.match == len(_auto(status)) - 1                         # 빠진 항목은 틀림
+    assert any(w.item_id == gone and w.judged == "없음" for w in r.score.wrong)
+    with pytest.raises(ValueError, match="정답 CSV"):
+        sc.score(status, truth, {}, ("ON-99",))
+
+
+def test_status_conditions_check_case_time_and_runner(tmp_path, status):
+    day = kst_date(status.as_of)
+    base = sc.status_conditions(tmp_path, day, status)
+    assert not any("케이스" in c or "기준 시각" in c for c in base)               # 샘플은 E-15 · 18:00
+    other = status.model_copy(update={
+        "as_of": status.as_of.replace(hour=9),
+        "cases": [status.cases[0].model_copy(update={"case_id": "S-01"})]})
+    reasons = sc.status_conditions(tmp_path, day, other, runner="baseline")
+    assert "기준 시각이 18:00 KST 가 아님 (09-03 09:00)" in reasons
+    assert "정답 CSV 대상(E-15)이 아닌 케이스: S-01" in reasons
+    assert "판정기가 baseline 가 아님 (sample)" in reasons
+
+
 def test_m5_counts_grade_b_evidence_outside_labels(status):
     labels = _labels_from(status)
     b = [(i.item_id, e.ref) for i in status.cases[0].items for e in i.evidence if e.grade == "B"]
     assert b, "샘플에 등급 B 증거가 있어야 한다"
     labels[b[0][1]] = {"ON-99"}
-    r = sc.score(status, _truth_from(status), labels)
+    r = sc.score(status, _truth_from(status), labels, _auto(status))
     assert r.score.m5 == {"false_positive": 1} and r.false_positives[0].startswith(f"{b[0][0]} ← {b[0][1]}")
 
 
@@ -157,7 +191,10 @@ def test_cli_compare_and_guards(repo, capsys):
     import shutil
     shutil.copytree(repo / "out/replay/pipeline", repo / "out/replay/baseline")
     assert sc.main(["--compare", str(repo / "out/replay/baseline")]) == 0
-    assert "기준선 (체크박스만)" in (repo / "out/score.md").read_text(encoding="utf-8")
+    text = (repo / "out/score.md").read_text(encoding="utf-8")
+    assert "기준선 (체크박스만)" in text
+    assert "기준선 비교도 기능 검증용" in text and "판정기가 baseline 가 아님 (sample)" in text   # 기준선도 조건 검사
+    assert "기준선 비교도 기능 검증용" in capsys.readouterr().out
     assert sc.main(["--run", str(repo / "data")]) == 1                          # out 밖
     assert "invalid_path" in capsys.readouterr().err
     (repo / "data/mock/labels.jsonl").unlink()

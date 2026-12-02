@@ -8,12 +8,13 @@ python -m eval.score --compare out/replay/baseline     # 보고서에 기준선 
 판정은 다시 하지 않는다: 파일의 status · completed_on · history · days_wrong · evidence 를 정답과 비교만 한다.
 
 - M1 상태 일치: 11-23 56개 항목. 「다시 확인 후 완료」는 이력이라 증거일과 기한으로 완료 · 늦게 완료로 바꿔 비교한다 (2절).
-  자동(auto) 항목 수는 파일의 tier 값으로 센다.
+  자동(auto) 항목은 판정 파일이 아니라 증거 규칙(rules/evidence_rules.yaml)의 tier 로 정한다 (37개). 파일에 없으면 틀림.
 - M2 완료일 일치: 정답이 완료 · 늦게 완료인 항목에서 completed_on 이 같은 수.
 - M3 선행일: ON-38 · ON-24 · ON-15 의 (실제 체크일 − history 에서 처음 「체크 제안」이 나온 날). 없으면 null (관측 불가).
 - M4 체크박스 오류일: 항목별 days_wrong 합 (07 4절: 체크박스가 실제 상태와 달랐던 날 수).
 - M5 오탐: 등급 B 증거 가운데 라벨에 없는 항목에 붙은 것 (distractors 포함).
 측정 조건은 최신화 채점과 같다 (전체 기간 · 마지막 날 · run.json). 초안 관련 제한은 status.json 과 무관해 보지 않는다.
+더해서 정답 CSV 의 대상(채다온 E-15) · 기준 시각(11-23 18:00 KST)이어야 하고, --compare 기준선도 같은 조건 + 판정기 baseline.
 """
 from __future__ import annotations
 
@@ -22,14 +23,20 @@ import csv
 import json
 import sys
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, time
 from pathlib import Path
 
+import yaml
+
 from eval.freshness_score import FULL_TO, _inside, replay_conditions
+from recon.clock import KST
 from recon.output import M1, CaseStatus, Count, ItemStatus, ScoreFile, StatusFile, WrongItem, status_path, write_json
 
 ROOT = Path(__file__).resolve().parents[1]
 TRUTH_DAY = FULL_TO                                     # 정답 CSV(03 4절)는 11-23 18:00 기준 표다
+TRUTH_AT = time(18, 0)                                  # 리플레이 실행 시각 (eval.replay DEFAULT_AT)
+TRUTH_CASE = "E-15"                                     # 정답 CSV 의 입사자 채다온 (docs/07 3절 case_id)
+RULES = ROOT / "rules" / "evidence_rules.yaml"
 DONE = ("완료", "늦게 완료")
 RECHECK = "다시 확인 후 완료"                            # 판정 상태가 아니라 이력 (docs/02 2절 · 05 2절)
 M3_ITEMS = ("ON-38", "ON-24", "ON-15")
@@ -86,12 +93,21 @@ def lead_days(item: ItemStatus | None) -> int | None:
     return (item.checkbox.checked_on - first).days if first else None
 
 
-def score(status: StatusFile, truth: dict[str, dict], labels: dict[str, set[str]]) -> Result:
+def auto_items(path: Path = RULES) -> tuple[str, ...]:
+    """자동 판정 항목 = 증거 규칙의 tier: auto. 판정 파일의 tier 를 쓰면 빠지거나 잘못 적힌 항목이 분모에서 사라진다."""
+    rules = yaml.safe_load(path.read_text(encoding="utf-8"))["items"]
+    return tuple(sorted(r["id"] for r in rules if r["tier"] == "auto"))
+
+
+def score(status: StatusFile, truth: dict[str, dict], labels: dict[str, set[str]],
+          auto_ids: tuple[str, ...] | None = None) -> Result:
     if len(status.cases) != 1:
         raise ValueError(f"케이스가 하나인 리플레이만 채점합니다: {len(status.cases)}개")
     case = status.cases[0]
     items = {i.item_id: i for i in case.items}
-    auto_ids = tuple(sorted(i for i, it in items.items() if it.tier == "auto"))
+    auto_ids = auto_items() if auto_ids is None else tuple(sorted(auto_ids))
+    if not set(auto_ids) <= set(truth):
+        raise ValueError("자동 항목이 정답 CSV 에 없습니다")
     wrong, m1_all, m1_auto, m2, date_misses = [], 0, 0, Count(match=0, total=0), []
     for item_id, row in sorted(truth.items()):
         expected, item = truth_status(row), items.get(item_id)
@@ -122,10 +138,19 @@ def score(status: StatusFile, truth: dict[str, dict], labels: dict[str, set[str]
     return Result(result, case, status.runner, auto_ids, tuple(date_misses), tuple(false_positives))
 
 
-def status_conditions(run: Path, day: date, status: StatusFile) -> list[str]:
+def status_conditions(run: Path, day: date, status: StatusFile, *, runner: str | None = None) -> list[str]:
+    """측정 조건. runner 를 주면 그 판정기여야 한다 (--compare 기준선은 baseline)."""
     reasons = replay_conditions(run, day, status.as_of, status.runner, ignore_limits=STATUS_IGNORED_LIMITS)
     if day != TRUTH_DAY:
         reasons.append(f"정답 CSV 는 {TRUTH_DAY} 기준 (채점한 날 {day})")
+    local = status.as_of.astimezone(KST)
+    if local != datetime.combine(day, TRUTH_AT, KST):
+        reasons.append(f"기준 시각이 {TRUTH_AT:%H:%M} KST 가 아님 ({local:%m-%d %H:%M})")
+    cases = [c.case_id for c in status.cases]
+    if cases != [TRUTH_CASE]:
+        reasons.append(f"정답 CSV 대상({TRUTH_CASE})이 아닌 케이스: {' · '.join(cases) or '없음'}")
+    if runner and status.runner != runner:
+        reasons.append(f"판정기가 {runner} 가 아님 ({status.runner})")
     return reasons
 
 
@@ -133,7 +158,8 @@ def _pct(c: Count) -> str:
     return f"{c.match}/{c.total}" + (f" ({c.match / c.total:.0%})" if c.total else "")
 
 
-def render(r: Result, run: Path, conditions: list[str], baseline: Result | None = None) -> str:
+def render(r: Result, run: Path, conditions: list[str], baseline: Result | None = None,
+           baseline_conditions: list[str] | None = None) -> str:
     s, day = r.score, TRUTH_DAY
     lines = [f"# 온보딩 상태 채점 — {day} (M1~M5)", "",
              f"- 입력: `{run.name}/{day}/status.json` (판정기 {r.runner}) · 정답 `chae_daon_{day}.csv` · 라벨 `labels.jsonl`",
@@ -142,6 +168,9 @@ def render(r: Result, run: Path, conditions: list[str], baseline: Result | None 
         lines += ["> **기능 검증용 — 실제 측정값으로 쓰지 않는다.**", ">"] + [f"> - {c}" for c in conditions] + [""]
     else:
         lines += ["- 실행 조건: 전체 기간 · 마지막 날 · 실행 조건 충족 → 측정", ""]
+    if baseline and baseline_conditions:
+        lines += ["> **기준선 비교도 기능 검증용 — 기준선이 측정 조건 미달.**", ">"]
+        lines += [f"> - {c}" for c in baseline_conditions] + [""]
     head = ["| 지표 | 이 실행 |"] + (["기준선 (체크박스만) |"] if baseline else [])
     lines += [" ".join(head), "|---|---|" + ("---|" if baseline else "")]
     rows = [("M1 상태 일치 (전체)", _pct(s.m1.all), baseline and _pct(baseline.score.m1.all)),
@@ -166,13 +195,13 @@ def render(r: Result, run: Path, conditions: list[str], baseline: Result | None 
     return "\n".join(lines) + "\n"
 
 
-def _load(run: Path, day: date | None, truth, labels) -> tuple[Result, date, StatusFile]:
+def _load(run: Path, day: date | None, truth, labels, auto_ids) -> tuple[Result, date, StatusFile]:
     days = sorted(p.parent.name for p in run.glob("*/status.json"))
     if not days:
         raise FileNotFoundError("status.json 이 없음")
     day = day or date.fromisoformat(days[-1])
     status = StatusFile.model_validate_json(status_path(day, run).read_text(encoding="utf-8"))
-    return score(status, truth, labels), day, status
+    return score(status, truth, labels, auto_ids), day, status
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -195,9 +224,9 @@ def main(argv: list[str] | None = None) -> int:
         print("invalid_path: --run · --compare · --out 은 out, --truth · --labels 는 data 아래", file=sys.stderr)
         return 1
     try:
-        truth, labels = read_truth(truth_path), read_labels(labels_path)
-        result, day, status = _load(run, args.day, truth, labels)
-        baseline = _load(compare, day, truth, labels)[0] if compare else None
+        truth, labels, auto_ids = read_truth(truth_path), read_labels(labels_path), auto_items()
+        result, day, status = _load(run, args.day, truth, labels, auto_ids)
+        baseline, _, base_status = _load(compare, day, truth, labels, auto_ids) if compare else (None, None, None)
     except (OSError, ValueError, KeyError) as error:
         print(f"score_input_unavailable: {type(error).__name__} → "
               "python scripts/build_ground_truth.py · python -m eval.replay", file=sys.stderr)
@@ -207,9 +236,17 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as error:
         conditions = [f"실행 정보를 읽지 못함 ({type(error).__name__})"]
     write_json(result.score, out.with_suffix(".json"))
-    out.write_text(render(result, run, conditions, baseline), encoding="utf-8", newline="\n")
+    base_conditions: list[str] = []
+    if compare:
+        try:
+            base_conditions = status_conditions(compare, day, base_status, runner="baseline")
+        except (OSError, ValueError) as error:
+            base_conditions = [f"기준선 실행 정보를 읽지 못함 ({type(error).__name__})"]
+    out.write_text(render(result, run, conditions, baseline, base_conditions), encoding="utf-8", newline="\n")
     if conditions:
         print("기능 검증용 (측정 아님): " + " / ".join(conditions))
+    if base_conditions:
+        print("기준선 비교도 기능 검증용: " + " / ".join(base_conditions))
     s = result.score
     print(f"M1 전체 {_pct(s.m1.all)} · 자동 {_pct(s.m1.auto)} · M2 {_pct(s.m2)} · M4 {s.m4['item_days']} · "
           f"M5 {s.m5['false_positive']}" + (f" | 기준선 M1 {_pct(baseline.score.m1.all)}" if baseline else ""))
