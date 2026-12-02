@@ -8,9 +8,9 @@ description: 채다온 리플레이를 돌리고 정답과 비교해 지표 M1~M
 ## 순서
 
 1. 정답 CSV가 없으면 만든다: `python scripts/build_ground_truth.py` (56행 · 03 요약과 개수 일치 확인)
-2. 리플레이: `python -m eval.replay` (엔진, 전체 기간) — 엔진 구현 전이면 `--runner baseline`. 결과는 `out/replay/<runner>/`
-3. 채점: `python -m eval.score --truth data/ground_truth/chae_daon_2026-11-23.csv`
-4. `out/score.md` 를 읽고 아래 형식으로 보고한다.
+2. 리플레이: `python -m eval.replay --mapper cached --drafter cached` (엔진, 전체 기간) · 비교용 `python -m eval.replay --runner baseline`. 결과는 `out/replay/<runner>/` (캐시 조건은 docs/05 6절)
+3. 채점: `python -m eval.score --compare out/replay/baseline` (정답 CSV · 라벨은 기본 경로)
+4. `out/score.md` 를 읽고 아래 형식으로 보고한다. 맨 위에 「기능 검증용」이 있으면 측정값이 아니다 — 이유(부분 기간 · 케이스 · 시각 · 판정기 · 실행 제한)를 먼저 말한다. 기준 실측은 docs/05 3절.
 
 ## 보고 형식
 
@@ -20,6 +20,7 @@ M2 완료일 일치  __/__
 M3 선행일  관측 불가 3건 (ON-15 흔적 없음 · ON-24 · ON-38 개인 메시지 S4) — 값이 나오면 오류 신호
 M4 체크박스 오류일  __ 항목·일
 M5 오탐  __건
+기준선(체크박스만)  M1 __/56 · 자동 __/37
 틀린 항목: ON-xx (정답 ○○ / 판정 ○○ — 원인 한 줄)
 ```
 

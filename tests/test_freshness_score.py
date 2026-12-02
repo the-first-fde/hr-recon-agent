@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from eval import freshness_score as fs
-from recon.output import read_freshness
+from recon.output import FreshnessFile, read_freshness
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -20,7 +20,13 @@ V32 = "2026-11-18"
 
 
 def sample(day: str):
-    return read_freshness(SAMPLES / day / "freshness.json")
+    """샘플에서 채점 정답(데이터팩: 채다온) 밖의 합성 비교 케이스 하윤슬(S-01) 소급은 뺀다.
+    샘플의 소급 대상 2명은 화면 기준값이고, 실제 채다온 리플레이 결과에는 S-01 이 나오지 않는다."""
+    doc = read_freshness(SAMPLES / day / "freshness.json")
+    proposals = [p.model_copy(update={"retro": [r for r in p.retro if r.case_id != "S-01"]}) for p in doc.proposals]
+    trimmed = doc.model_copy(update={"proposals": proposals,
+                                     "summary": FreshnessFile.summarize(doc.signals, proposals)})
+    return FreshnessFile.model_validate(trimmed.model_dump(by_alias=True))   # summary 정합성까지 계약 검증
 
 
 AFTER = {"ON-30": "합성: 「보안 수칙 · AI 사용 기준」 안내", "ON-32": "합성: 보안 수칙 공지 읽음 회신"}

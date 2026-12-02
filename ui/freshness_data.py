@@ -173,6 +173,11 @@ def proposal_rows(proposals: list[ChangeProposal]) -> list[dict]:
     } for p in proposals]
 
 
+def retro_units(rows: list[dict]) -> str:
+    """소급 표의 단위: 입사자 수 · 항목 수 (한 줄 = 입사자 한 명의 항목 하나). 파일 값을 세기만 한다."""
+    return f"{len({r['입사자'] for r in rows})}명 · {len(rows)}건"
+
+
 def retro_rows(proposals: list[ChangeProposal], progress: dict[tuple[str, str], str] | None = None) -> list[dict]:
     """소급 대상을 입사자 · 항목 단위로 펼친다. progress 는 같은 날 status.json 의 항목 상태 (있으면 붙인다)."""
     progress = progress or {}

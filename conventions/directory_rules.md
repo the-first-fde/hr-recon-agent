@@ -55,7 +55,7 @@ hr-recon-agent/
 | Python | `snake_case.py`, 패키지 `recon` | `src/recon/deadlines.py` |
 | 테스트 | `tests/test_{모듈}.py` | `tests/test_deadlines.py` |
 | 데이터 (로컬) | `{케이스}_{기준일}.{ext}` | `chae_daon_2026-11-23.csv` |
-| 제출물 | 주최 측 규칙 `{팀명}_{이름}` | `submission/{팀명}_박정현.md` |
+| 제출물 | 주최 측 규칙 `{팀명}_{이름}` | `submission/더퍼스트_박정현.md` |
 
 ## 4. 언어
 

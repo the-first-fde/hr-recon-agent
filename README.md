@@ -29,11 +29,11 @@ flowchart LR
 | | 지금 (손으로) | 파파라치 에이전트 |
 |---|---|---|
 | 무엇을 고칠지 | 메일을 읽고 체크리스트 양식을 처음부터 훑는다 | 고칠 곳 7개를 근거(공지 · 수칙 번호) · 고칠 사람과 함께 제안: 체크리스트 양식 5 (첫날 보안 안내 · 공지 읽음 회신 추가, 팀 페이지 권한 · 규정 읽기 · AI 교육 1회차 수정) + 온보딩 페이지 양식 · 노션 규정 페이지 「신규 입사자 보안 교육」(경영관리팀) |
-| 누가 해당되나 | 입사자 DB를 따로 열어 본다 | 진행 중인 채다온을 소급 대상으로 표시, 기한 11-25 |
+| 누가 해당되나 | 입사자 DB를 따로 열어 본다 | 진행 중인 채다온 · 하윤슬을 소급 대상으로 표시, 기한 11-25 |
 | 고친 뒤 | 다 고쳤는지 다시 확인할 방법이 없다 | 다음 실행에서 원본을 다시 읽어 반영됨 · 남음 · 확인 필요로 나눈다 |
 | 원본 문서 | 사람이 고친다 | **그대로 사람이 고친다.** 에이전트는 원본에 쓰지 않는다 (ADR-006) |
 
-오른쪽 칸은 기준값(`docs/08_integration.md` 6절)이자 시연 영상의 합성 샘플로 보여 주는 기능이다. 데이터팩 전체 기간 리플레이에서 엔진이 실제로 낸 결과는 고칠 곳 3/10 · 소급 대상 0/3 · 반영 확인 3/10 · **확정 오탐 0** 이다 (`docs/05_evaluation.md` 6절, 집계 기준 포함).
+오른쪽 칸은 기준값(`docs/08_integration.md` 6절)이자 시연 영상의 합성 샘플로 보여 주는 기능이다. 데이터팩 전체 기간 리플레이에서 엔진이 실제로 낸 결과는 고칠 곳 3/10 · 소급 대상 0/3 · 반영 확인 3/10 · **확정 오탐 0** 이다 (`docs/05_evaluation.md` 6절, 집계 기준 포함). 온보딩 상태는 56개 항목 중 54개(자동 37개는 모두)를 맞혔고, 체크박스만 믿으면 45개다 (같은 문서 3절).
 
 ## 하는 일 / 하지 않는 일
 
@@ -76,6 +76,8 @@ python scripts/build_ground_truth.py         # 정답 CSV → data/ground_truth/
 python scripts/build_knowledge.py           # 지식 데이터 → data/knowledge (엔진 리플레이에 필수)
 python -m eval.replay                       # 엔진 리플레이 → out/replay/pipeline/ (기준선: --runner baseline)
 python -m eval.replay --mapper cached        # 매퍼 응답 캐시로 리플레이 (처음엔 --mapper anthropic, docs/05 4절)
+python -m eval.score --compare out/replay/baseline  # 온보딩 상태 채점 M1~M5 → out/score.md (docs/05 3절)
+python -m eval.freshness_score               # 자료 최신화 채점 → out/freshness_score.md (docs/05 6절)
 python scripts/export_schemas.py             # 출력 계약을 바꿨을 때만: schemas/ 다시 만들기
 pip install -e ".[ui]" && streamlit run ui/app.py   # 뷰어: 자료 최신화 · 온보딩 상태 (ui/README.md)
 ```
