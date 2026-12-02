@@ -207,6 +207,8 @@ def freshness():
 
 @pytest.fixture
 def inputs(tmp_path, monkeypatch):
+    checkout_roots = eq._checkout_roots()
+    monkeypatch.setattr(eq, "_checkout_roots", lambda: (*checkout_roots, tmp_path))
     out = tmp_path / "out"
     out.mkdir()
     monkeypatch.setattr(notion_normalize, "OUT_ROOT", out)
@@ -664,3 +666,137 @@ def test_non_device_output_names_remain_allowed(tmp_path, monkeypatch, name):
     monkeypatch.setattr(notion_normalize, "OUT_ROOT", out)
     path = out / name / "report.json"
     assert eq.output_path(path) == path.resolve()
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_input_path_allows_checkout_files(tmp_path, monkeypatch, relative):
+    monkeypatch.setattr(eq, "ROOT", tmp_path)
+    path = tmp_path / "data" / "sample.txt"
+    path.parent.mkdir()
+    path.write_text("synthetic", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert eq.input_path(path.relative_to(tmp_path) if relative else path) == path.resolve()
+
+
+@pytest.mark.parametrize("kind", ["outside", "prefix", "parent", "link", "nested_link"])
+def test_input_path_rejects_unsafe_paths(tmp_path, monkeypatch, kind):
+    root = tmp_path / "checkout"
+    root.mkdir()
+    monkeypatch.setattr(eq, "ROOT", root)
+    outside = tmp_path / "checkout-other"
+    outside.mkdir()
+    paths = {"outside": tmp_path / "secret", "prefix": outside,
+             "parent": root / "data" / ".." / "file"}
+    if kind in {"link", "nested_link"}:
+        link = root / "link"
+        link.symlink_to(outside, target_is_directory=True)
+        paths[kind] = link / "file" if kind == "link" else root
+    with pytest.raises(ValueError, match="^invalid_path$"):
+        eq.input_path(paths[kind])
+
+
+@pytest.mark.parametrize("current", ["main", "worktree"])
+def test_input_path_parses_git_checkout_roots(tmp_path, monkeypatch, current):
+    main, work, sibling = [tmp_path / name for name in ("main", "work", "sibling")]
+    common = main / ".git"
+    for name, checkout in (("work", work), ("sibling", sibling)):
+        checkout.mkdir()
+        admin = common / "worktrees" / name
+        admin.mkdir(parents=True)
+        (checkout / ".git").write_text(
+            f"gitdir: ../main/.git/worktrees/{name}\n", encoding="utf-8")
+        (admin / "commondir").write_text("../..\n", encoding="utf-8")
+        (admin / "gitdir").write_text(str(checkout / ".git") + "\n", encoding="utf-8")
+    monkeypatch.setattr(eq, "ROOT", main if current == "main" else work)
+    for checkout in (main, work, sibling):
+        assert eq.input_path(checkout / "data" / "sample") == checkout / "data" / "sample"
+    with pytest.raises(ValueError, match="^invalid_path$"):
+        eq.input_path(tmp_path / "unregistered" / "data")
+
+
+def test_file_hash_rejects_outside_before_reading(tmp_path, monkeypatch):
+    monkeypatch.setattr(eq, "ROOT", tmp_path / "checkout")
+    outside = tmp_path / "secret"
+    with pytest.raises(ValueError, match="^invalid_path$"):
+        eq._file_hash(outside)
+
+
+@pytest.mark.parametrize("argument", ["mock_dir", "knowledge_dir", "rules_path", "snapshots",
+                                      "baseline", "decisions"])
+def test_compare_case_rejects_each_input_before_reading(inputs, tmp_path, argument):
+    mock, knowledge, rules, out = inputs
+    kwargs = dict(mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                  out_root=out / "case")
+    kwargs[argument] = tmp_path.parent / "outside-checkout"
+    with pytest.raises(ValueError, match="^invalid_path$"):
+        eq.compare_case("S2", **kwargs)
+
+
+@pytest.mark.parametrize("flag", ["--mock", "--knowledge", "--snapshots"])
+def test_cli_rejects_outside_input_before_comparison(inputs, tmp_path, monkeypatch, capsys, flag):
+    mock, knowledge, _, out = inputs
+    monkeypatch.setattr(eq, "compare_case", lambda *a, **k: pytest.fail("must validate first"))
+    argv = ["--case", "S6" if flag == "--snapshots" else "S2", "--mock", str(mock),
+            "--knowledge", str(knowledge), "--out", str(out / "reports"),
+            flag, str(tmp_path.parent / "outside-checkout")]
+    assert eq.main(argv) == 2
+    assert capsys.readouterr().err.strip() == "invalid_path"
+
+
+def unsafe_client_path(tmp_path, kind):
+    if kind == "outside":
+        return tmp_path.parent / "outside-client-checkout"
+    if kind == "parent":
+        return tmp_path / "data" / ".." / "mock"
+    link = tmp_path / "client-input-link"
+    try:
+        link.symlink_to(tmp_path / "data", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlink creation unavailable")
+    return link
+
+
+@pytest.mark.parametrize("argument", ["mock_dir", "knowledge_dir", "rules_path"])
+@pytest.mark.parametrize("kind", ["outside", "parent", "link"])
+def test_compare_clients_rejects_inputs_before_reading(inputs, tmp_path, monkeypatch,
+                                                       argument, kind):
+    mock, knowledge, rules, out = inputs
+    kwargs = dict(mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                  out_root=out / "client", schedule=[instant()])
+    kwargs[argument] = unsafe_client_path(tmp_path, kind)
+    monkeypatch.setattr(eq, "input_fingerprints",
+                        lambda *a: pytest.fail("must reject before any input reads"))
+    with pytest.raises(ValueError, match="^invalid_path$"):
+        eq.compare_clients(**kwargs)
+
+
+@pytest.mark.parametrize("flag", ["--mock", "--knowledge", "--rules"])
+@pytest.mark.parametrize("kind", ["outside", "parent", "link"])
+def test_client_cli_rejects_inputs_before_comparison(inputs, tmp_path, monkeypatch,
+                                                     capsys, flag, kind):
+    mock, knowledge, rules, out = inputs
+    monkeypatch.setattr(eq, "compare_clients",
+                        lambda **kwargs: pytest.fail("must reject before comparison"))
+    destination = out / "client-reports"
+    destination.mkdir()
+    report = destination / "report.json"
+    report.write_text("previous", encoding="utf-8", newline="\n")
+    argv = ["--step", "client", "--mock", str(mock), "--knowledge", str(knowledge),
+            "--rules", str(rules), "--out", str(destination),
+            flag, str(unsafe_client_path(tmp_path, kind))]
+    assert eq.main(argv) == 2
+    assert report.read_text(encoding="utf-8") == "previous"
+    assert capsys.readouterr().out.strip() == "equivalence: comparison_failed"
+
+
+@pytest.mark.parametrize("kind", ["outside", "parent", "link"])
+def test_live_client_cli_rejects_knowledge_before_reading(inputs, tmp_path, monkeypatch,
+                                                        capsys, kind):
+    _, _, _, out = inputs
+    monkeypatch.setattr(eq, "load_knowledge",
+                        lambda *a: pytest.fail("must reject before knowledge reads"))
+    monkeypatch.setattr(eq, "compare_live_clients",
+                        lambda *a, **k: pytest.fail("must reject before model calls"))
+    assert eq.main(["--step", "client", "--live", "--knowledge",
+                    str(unsafe_client_path(tmp_path, kind)), "--out", str(out / "live")]) == 2
+    assert capsys.readouterr().out.strip() == "equivalence: comparison_failed"
