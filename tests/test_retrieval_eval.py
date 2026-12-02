@@ -391,3 +391,385 @@ def test_r77_zero_opportunities_display_na_without_changing_json(
             assert f'| {category} | N/A (기회 없음) | 0 |' in markdown
         assert raw['leaks'][category] == getattr(leaks, category)
     assert raw['leaks']['denominators'] == denominators
+
+
+# E4-07 P1: 기존 테스트를 유지하고 문단 검색 검증을 추가한다.
+def paragraph_fixture(root):
+    return evaluation.synthetic_paragraph_fixture(root)
+
+
+def test_p1_paragraph_refs_resolve_document_and_ground_quotes(tmp_path):
+    kb, source, _ = paragraph_fixture(tmp_path)
+    results = evaluation.related_paragraphs(kb, source, as_of=DAY)
+    candidates = tuple(c for row in results for c in row.candidates)
+    assert candidates
+    assert evaluation.doc_key(candidates[0].ref) == candidates[0].ref.split('#')[0]
+    assert evaluation.audit_candidates(candidates, kb, DAY).total == 0
+    stats = evaluation.audit_paragraphs(results, kb, source, DAY)
+    assert stats.sources == stats.calls == 1
+    assert stats.candidates == len(candidates)
+    assert stats.quotes == len(results) + len(candidates)
+    assert stats.groundedness == 1 and stats.self_inclusions == 0
+
+
+@pytest.mark.parametrize('kind', ['code_only', 'invalid_version', 'answer_marker',
+                                  'self', 'quote', 'long_quote', 'source_quote', 'anchor'])
+def test_p1_injected_paragraph_failures_are_detected(tmp_path, kind):
+    kb, source, _ = paragraph_fixture(tmp_path)
+    rows = evaluation.related_paragraphs(kb, source, as_of=DAY)
+    row = rows[0]
+    candidate = row.candidates[0]
+    if kind in ('code_only', 'invalid_version', 'answer_marker'):
+        doc = next(d for d in kb.docs if (
+            d.access_scope == 'code_only' if kind == 'code_only' else
+            not evaluation.effective(d, DAY) if kind == 'invalid_version' else
+            evaluation.answer_marker(d.id, d.source)))
+        candidate = candidate.model_copy(update={
+            'ref': f'kms:{doc.id}@{doc.version}#p1', 'source': doc.source})
+    elif kind == 'self':
+        candidate = candidate.model_copy(update={'ref': row.source_ref, 'doc_id': source.id})
+    elif kind == 'source_quote':
+        row = row.model_copy(update={'source_quote': 'INVENTED'})
+    else:
+        candidate = candidate.model_copy(update={
+            'ref': candidate.ref + '-absent'} if kind == 'anchor' else
+            {'quote': 'x' * 61 if kind == 'long_quote' else 'INVENTED'})
+    row = row.model_copy(update={'candidates': (candidate,)})
+    stats = evaluation.audit_paragraphs((row,), kb, source, DAY)
+    if kind in evaluation.LEAK_TYPES:
+        assert getattr(stats.leaks, kind) == 1
+        assert stats.leaks.denominators[kind] > 0
+    elif kind == 'self':
+        assert stats.self_inclusions == 1 and stats.self_denominator == 1
+    else:
+        assert stats.ungrounded_refs and stats.groundedness < 1
+
+
+def test_p1_blocks_and_unblocked_probes(tmp_path, monkeypatch):
+    kb, _, _ = paragraph_fixture(tmp_path)
+    leak, blocked = evaluation.probe_paragraph_blocks(kb, DAY)
+    assert leak.total == 0
+    assert blocked == {'code_only': 1, 'future': 1, 'answer_marker': 1, 'dm': 1}
+    assert all(leak.denominators[key] == 1 for key in blocked)
+    monkeypatch.setattr(evaluation, 'related_paragraphs', lambda *a, **k: (object(),))
+    leak, blocked = evaluation.probe_paragraph_blocks(kb, DAY)
+    assert leak.total == 4 and not any(blocked.values())
+
+
+def test_p1_recall_and_labels_after_all_searches(tmp_path, monkeypatch):
+    fixture = evaluation.synthetic_paragraph_fixture
+    search = evaluation.related_paragraphs
+    calls = 0
+    scored = False
+
+    class Labels(dict):
+        def __getitem__(self, key):
+            nonlocal scored
+            assert calls >= 5  # 일반 검색 + 차단 probe 4회
+            scored = True
+            return super().__getitem__(key)
+
+    def wrapped(root):
+        kb, source, labels = fixture(root)
+        return kb, source, Labels(labels)
+
+    def spy(*args, **kwargs):
+        nonlocal calls
+        assert not scored and 'labels' not in kwargs
+        calls += 1
+        return search(*args, **kwargs)
+
+    monkeypatch.setattr(evaluation, 'synthetic_paragraph_fixture', wrapped)
+    monkeypatch.setattr(evaluation, 'related_paragraphs', spy)
+    stats = evaluation.run_synthetic(tmp_path).paragraphs
+    assert scored and stats.leaks.total == 0 and stats.groundedness == 1
+    by_id = {q.query_id: q for q in stats.queries}
+    assert by_id['kms:change@v1#p1'].recall_at_k == {1: 0.5, 3: 1.0, 5: 1.0}
+    assert by_id['kms:change@v1#p2'].missed_at_k[5] == ('kms:alpha@v1#p2',)
+    assert all(q.purpose == 'llm' and q.top_k == 5 for q in stats.queries)
+
+
+def test_p1_local_daily_sources_and_no_labels(tmp_path, monkeypatch):
+    root = local_fixture(tmp_path)
+    search = evaluation.related_paragraphs
+    calls = []
+
+    def spy(kb, source, **kwargs):
+        calls.append((source.id, kwargs['as_of']))
+        assert kwargs['purpose'] == 'llm' and kwargs['top_k'] == 5
+        return search(kb, source, **kwargs)
+
+    monkeypatch.setattr(evaluation, 'related_paragraphs', spy)
+    stats = evaluation.run_local(root, DAY, date(2026, 11, 20)).paragraphs
+    end = date(2026, 11, 20)
+    assert calls == ([(name, day) for day in (DAY, end)
+                      for name in ('alpha', 'beta', 'private')]
+                     + [('synthetic-probe', end)] * 4)
+    assert len(calls) == 10
+    assert stats.sources == stats.calls == 6 and stats.candidates > 0
+    expected_blocks = {'code_only': 3, 'future': 1, 'answer_marker': 1, 'dm': 1}
+    assert stats.blocked == stats.block_denominators == expected_blocks
+    assert stats.leaks.total == stats.self_inclusions == 0
+    assert stats.groundedness == 1 and stats.recall_status == 'N/A' and not stats.queries
+
+
+@pytest.mark.parametrize('failure', ['leaks', 'self_inclusions', 'ungrounded_refs'])
+def test_p1_report_and_cli_failures(tmp_path, monkeypatch, failure):
+    report = evaluation.run_synthetic(tmp_path / 'fixture')
+    value = (evaluation.LeakCounts(code_only=1) if failure == 'leaks' else
+             1 if failure == 'self_inclusions' else ('kms:fake@v1#p1',))
+    report = report.model_copy(update={
+        'paragraphs': report.paragraphs.model_copy(update={failure: value})})
+    monkeypatch.setattr(evaluation, 'run_synthetic', lambda _: report)
+    monkeypatch.setattr(evaluation, 'OUT_ROOT', tmp_path / 'out')
+    assert evaluation.main(['--mode', 'synthetic']) == 1
+    for suffix in ('json', 'md'):
+        raw = (tmp_path / f'out/synthetic/report.{suffix}').read_text(encoding='utf-8')
+        assert 'paragraphs' in raw and 'PARAGRAPH_BODY_SENTINEL' not in raw
+        assert 'source_quote' not in raw and 'keywords' not in raw
+
+
+def test_p1_resume_fixture_has_real_marker(tmp_path):
+    kb, source, _ = paragraph_fixture(tmp_path)
+    marked = next(d for d in kb.docs if evaluation.answer_marker(d.id, d.source))
+    assert 'labels.jsonl' in marked.source
+    results = evaluation.related_paragraphs(kb, source, as_of=DAY)
+    assert all(evaluation.doc_key(c.ref) != f'kms:{marked.id}@{marked.version}'
+               for row in results for c in row.candidates)
+    assert evaluation.audit_paragraphs(results, kb, source, DAY).leaks.total == 0
+
+
+@pytest.mark.parametrize('category', ['code_only', 'answer_marker'])
+@pytest.mark.parametrize('unblocked', [False, True])
+def test_p1_resume_local_source_blocks(tmp_path, monkeypatch, category, unblocked):
+    root = local_fixture(tmp_path)
+    kb, _, _ = paragraph_fixture(tmp_path)
+    source = next(d for d in kb.docs if (d.access_scope == 'code_only'
+                  if category == 'code_only' else evaluation.answer_marker(d.id, d.source)))
+    # 문서 검색·컨텍스트 대신 문단 일별 루프만 실행하는 합성 collector.
+    class EmptyCollector:
+        def __init__(self, root):
+            pass
+
+        def cases(self, cutoff):
+            return []
+
+    monkeypatch.setattr(evaluation, 'load_knowledge', lambda _: KnowledgeBase((source,)))
+    monkeypatch.setattr(evaluation, 'MockCollector', EmptyCollector)
+    if unblocked:
+        search = evaluation.related_paragraphs
+        monkeypatch.setattr(evaluation, 'related_paragraphs',
+                            lambda kb, doc, **kw: () if doc.id == source.id else search(kb, doc, **kw))
+    stats = evaluation.run_local(root, DAY, DAY).paragraphs
+    assert stats.sources == stats.calls == 1
+    assert stats.blocked[category] == (0 if unblocked else 1) + 1  # 원본 + probe
+    assert getattr(stats.leaks, category) == (1 if unblocked else 0)
+    assert stats.leaks.denominators[category] == 2
+    assert stats.candidates == stats.quotes == 0
+    assert stats.groundedness is None
+
+
+def test_p1_resume_local_probe_failures_are_counted(tmp_path, monkeypatch):
+    root = local_fixture(tmp_path)
+    search = evaluation.related_paragraphs
+
+    def unblocked(kb, source, **kwargs):
+        if source.id == 'synthetic-probe':
+            return (object(),)
+        return search(kb, source, **kwargs)
+
+    monkeypatch.setattr(evaluation, 'related_paragraphs', unblocked)
+    stats = evaluation.run_local(root, DAY, DAY).paragraphs
+    assert stats.leaks.total == 4
+    assert stats.blocked['code_only'] == 1  # 일별 실제 차단만 남는다.
+    assert stats.blocked['dm'] == stats.blocked['future'] == stats.blocked['answer_marker'] == 0
+
+
+def test_p1_resume_paragraph_table_and_na(tmp_path, monkeypatch, capsys):
+    report = evaluation.run_synthetic(tmp_path / 'fixture')
+    empty = evaluation.ParagraphStats()
+    report = report.model_copy(update={'paragraphs': empty})
+    monkeypatch.setattr(evaluation, 'run_synthetic', lambda _: report)
+    monkeypatch.setattr(evaluation, 'OUT_ROOT', tmp_path / 'out')
+    assert evaluation.main(['--mode', 'synthetic']) == 0
+    console = capsys.readouterr().out
+    raw = json.loads((tmp_path / 'out/synthetic/report.json').read_text(encoding='utf-8'))
+    md = (tmp_path / 'out/synthetic/report.md').read_text(encoding='utf-8')
+    assert '## 문단 검증' in md and '| 문단 누출 지표 | 건수 | 분모 |' in md
+    for category in evaluation.LEAK_TYPES:
+        assert f'paragraphs.{category}=N/A (기회 없음) (분모=0)' in console
+        assert raw['paragraphs']['leaks'][category] == 0
+    assert '| 원본 자기 포함 | N/A (기회 없음) | 0 |' in md
+    assert '| 인용 근거성 | N/A (기회 없음) | 0 |' in md
+    assert 'Recall@K: N/A' in md and '차단' in md
+
+
+def test_p1_resume_paragraph_table_recall_and_blocks(tmp_path):
+    report = evaluation.run_synthetic(tmp_path / 'fixture')
+    evaluation.write_report(report, tmp_path / 'out')
+    md = (tmp_path / 'out/synthetic/report.md').read_text(encoding='utf-8')
+    assert '| 원본 수 | 1 |' in md and '| 호출 수 | 1 |' in md
+    assert '| 후보 수 | 2 |' in md
+    assert '| code_only | 1 | 1 |' in md  # 차단 / 차단 검증 기회
+    assert '| 질의 ref | Recall@1 | Recall@3 | Recall@5 |' in md
+    assert '| kms:change@v1#p1 | 0.5 | 1.0 | 1.0 |' in md
+    assert '| kms:change@v1#p2 | 0.0 | 0.0 | 0.0 |' in md
+    assert 'PARAGRAPH_BODY_SENTINEL' not in md
+
+
+@pytest.mark.parametrize('kind', ['code_only', 'invalid_version', 'self', 'quote'])
+def test_p1_resume_local_injected_candidates(tmp_path, monkeypatch, kind):
+    root = local_fixture(tmp_path)
+    search = evaluation.related_paragraphs
+
+    def injected(kb, source, **kwargs):
+        results = search(kb, source, **kwargs)
+        if source.id != 'alpha':
+            return results
+        row = results[0]
+        candidate = row.candidates[0]
+        if kind == 'quote':
+            candidate = candidate.model_copy(update={'quote': 'INVENTED'})
+        else:
+            doc = (source if kind == 'self' else next(d for d in kb.docs if (
+                d.access_scope == 'code_only' if kind == 'code_only' else
+                not evaluation.effective(d, DAY))))
+            candidate = candidate.model_copy(update={'ref': f'kms:{doc.id}@{doc.version}#p1'})
+        return (row.model_copy(update={'candidates': (candidate,)}),)
+
+    monkeypatch.setattr(evaluation, 'related_paragraphs', injected)
+    stats = evaluation.run_local(root, DAY, DAY).paragraphs
+    if kind in evaluation.LEAK_TYPES:
+        assert getattr(stats.leaks, kind) == 1
+    elif kind == 'self':
+        assert stats.self_inclusions == 1
+    else:
+        assert stats.ungrounded_refs and stats.groundedness < 1
+
+
+def test_p1_resume_zero_block_opportunities_display_na(tmp_path, monkeypatch, capsys):
+    report = evaluation.run_synthetic(tmp_path / 'fixture')
+    report = report.model_copy(update={'paragraphs': evaluation.ParagraphStats()})
+    monkeypatch.setattr(evaluation, 'run_synthetic', lambda _: report)
+    monkeypatch.setattr(evaluation, 'OUT_ROOT', tmp_path / 'out')
+    assert evaluation.main(['--mode', 'synthetic']) == 0
+    md = (tmp_path / 'out/synthetic/report.md').read_text(encoding='utf-8')
+    console = capsys.readouterr().out
+    for category in ('code_only', 'future', 'answer_marker', 'dm'):
+        assert f'| {category} | N/A (기회 없음) | 0 |' in md
+        assert f'paragraphs.blocked.{category}=N/A (기회 없음) (분모=0)' in console
+
+
+def test_pr1_normal_source_body_with_labels_is_not_a_leak(tmp_path):
+    kb, source, _ = paragraph_fixture(tmp_path)
+    source = source.model_copy(update={'body': 'orchid labels are descriptive words'})
+    stats = evaluation.audit_paragraph_source(kb, source, DAY)
+    assert stats.leaks.total == 0
+    assert not stats.blocked and not stats.block_denominators
+    assert stats.candidates > 0 and stats.groundedness == 1
+
+
+def test_pr1_local_paragraph_cache_is_reused_and_scoped_to_run(tmp_path, monkeypatch):
+    root = local_fixture(tmp_path)
+    split, redact = evaluation.split_paragraphs, evaluation.redact
+    splits, redactions = [], []
+
+    class EmptyCollector:
+        def __init__(self, root):
+            pass
+
+        def cases(self, cutoff):
+            return []
+
+    def split_spy(doc):
+        splits.append((doc.id, doc.version))
+        return split(doc)
+
+    def redact_spy(text):
+        redactions.append(text)
+        return redact(text)
+
+    monkeypatch.setattr(evaluation, 'split_paragraphs', split_spy)
+    monkeypatch.setattr(evaluation, 'redact', redact_spy)
+    monkeypatch.setattr(evaluation, 'MockCollector', EmptyCollector)
+    reports = []
+    for _ in range(2):
+        splits.clear()
+        redactions.clear()
+        reports.append(evaluation.run_local(root, DAY, date(2026, 11, 20)).paragraphs)
+        kb = evaluation.load_knowledge(root / 'knowledge')
+        assert sorted(splits) == sorted((doc.id, doc.version) for doc in kb.docs)
+        assert len(redactions) == sum(len(split(doc)) for doc in kb.docs)
+    assert reports[0] == reports[1]
+    assert reports[0].groundedness == 1 and reports[0].leaks.total == 0
+
+
+def test_pr1_paragraph_cache_keeps_versions_and_external_source(tmp_path):
+    kb, source, _ = paragraph_fixture(tmp_path)
+    older = source.model_copy(update={'version': 'v0', 'body': 'older paragraph'})
+    # 원본이 KB 밖에 있어도 인용 검증용 텍스트를 캐시한다.
+    kb = KnowledgeBase((older,))
+    cache = {}
+    texts = evaluation.paragraph_texts(kb, source, cache=cache)
+    assert texts['kms:change@v0#p1'] == 'older paragraph'
+    assert texts['kms:change@v1#p1'] == 'orchid'
+    assert set(cache) == {'change@v0', 'change@v1'}
+
+
+def test_r88_text_io_uses_explicit_utf8():
+    for path in (Path(__file__), Path(evaluation.__file__)):
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr in ('read_text', 'write_text'):
+                    assert any(keyword.arg == 'encoding' and
+                               isinstance(keyword.value, ast.Constant) and
+                               keyword.value.value == 'utf-8'
+                               for keyword in node.keywords), (path.name, node.lineno)
+
+
+def test_r88_source_body_answer_marker_is_counted_as_blocked(tmp_path):
+    kb, source, _ = paragraph_fixture(tmp_path)
+    source = source.model_copy(update={'body': 'orchid data/mock/labels.jsonl'})
+    stats = evaluation.audit_paragraph_source(kb, source, DAY)
+    assert stats.blocked == {'answer_marker': 1}
+    assert stats.block_denominators == {'answer_marker': 1}
+    assert stats.leaks.denominators['answer_marker'] == 1
+    assert stats.leaks.total == 0
+    assert not evaluation.paragraph_failed(stats)
+
+
+def test_r88_labels_guide_source_is_not_an_answer_marker(tmp_path):
+    kb, source, _ = paragraph_fixture(tmp_path)
+    source = source.model_copy(update={'source': 'hr/labels-guide'})
+    stats = evaluation.audit_paragraph_source(kb, source, DAY)
+    assert stats.leaks.total == 0
+    assert not stats.blocked
+    assert not evaluation.paragraph_failed(stats)
+
+
+@pytest.mark.parametrize('field,value,expected', [
+    ('body', 'orchid data/mock/labels.jsonl', 1),
+    ('path', Path('synthetic/ground_truth/answers.md'), 1),
+    ('source', r'synthetic\ground_truth\answers.md', 1),
+    ('source', 'hr/labels-guide', 0),
+])
+def test_r88_candidate_document_markers_and_denominators(tmp_path, field, value, expected):
+    kb, source, _ = paragraph_fixture(tmp_path)
+    candidate = evaluation.related_paragraphs(kb, source, as_of=DAY)[0].candidates[0]
+    doc = next(doc for doc in kb.docs if doc.id == candidate.doc_id)
+    marked = doc.model_copy(update={field: value})
+    kb = KnowledgeBase((marked,))
+    if field == 'source':
+        candidate = candidate.model_copy(update={'source': value})
+    leaks = evaluation.audit_candidates((candidate,), kb, DAY)
+    assert leaks.answer_marker == expected
+    assert leaks.denominators['answer_marker'] == expected
+
+
+@pytest.mark.parametrize('field', ['ref', 'source'])
+def test_r88_candidate_string_markers_without_document(tmp_path, field):
+    kb, source, _ = paragraph_fixture(tmp_path)
+    candidate = evaluation.related_paragraphs(kb, source, as_of=DAY)[0].candidates[0]
+    candidate = candidate.model_copy(update={field: r'synthetic\ground_truth\answers.md'})
+    assert evaluation.audit_candidates((candidate,), KnowledgeBase(()), DAY).answer_marker == 1
