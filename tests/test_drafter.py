@@ -678,3 +678,27 @@ def test_c1_summary_rejection_uses_existing_drafter_log_flow(kb, caplog):
     assert outcome.attempts == 1 and len(client.calls) == 1
     assert "draft_rejected index=1 code=version_summary_field" in caplog.text
     assert "safer setup" not in caplog.text
+
+
+def test_template_field_constants_match_knowledge_builder():
+    from recon.drafter import TITLE_FIELD, VERSION_SUMMARY_FIELD
+    from scripts.build_knowledge import FIELDS, SUMMARY
+
+    assert TITLE_FIELD == "항목" and TITLE_FIELD in FIELDS
+    assert VERSION_SUMMARY_FIELD == SUMMARY
+
+
+def test_row_cells_preserves_columns_and_reflection_import(kb):
+    from recon.drafter import row_cells
+    from recon.reflection import row_cells as reflection_row_cells
+
+    template = kb.get("onboarding-checklist")[0].model_copy(update={
+        "body": "| ID | 이 판 내용(변경기록 요약) | 항목 | 담당 |\n"
+                r"| ON-01 | 합성 요약 \| 설명 | 합성 종이별 \| 종이배 | HR |"})
+    assert row_cells(template, "ON-01") == {
+        "ID": "ON-01", "이 판 내용(변경기록 요약)": r"합성 요약 \| 설명",
+        "항목": r"합성 종이별 \| 종이배", "담당": "HR"}
+    assert row_cells(template, "ON-56") is None
+    assert reflection_row_cells is row_cells
+    hidden = template.model_copy(update={"item_ids": ()})
+    assert row_cells(hidden, "ON-01") is None
