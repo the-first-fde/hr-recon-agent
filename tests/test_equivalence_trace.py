@@ -66,6 +66,9 @@ def test_trace_cli_dispatch(checkout_out, monkeypatch, capsys):
 
 def test_checkout_fixture_preserves_input_boundary(checkout_out, tmp_path):
     inside = eq.output_path(checkout_out / 'comparison' / 'inputs')
+    inside.mkdir(parents=True)
     assert eq.input_path(inside) == inside
+    outside = tmp_path / 'outside-checkout'
+    outside.mkdir()
     with pytest.raises(ValueError, match='^invalid_path$'):
-        eq.input_path(tmp_path / 'outside-checkout')
+        eq.input_path(outside)
