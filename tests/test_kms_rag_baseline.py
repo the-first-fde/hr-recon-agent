@@ -1,0 +1,454 @@
+"""E8-26 guarantees, using synthetic knowledge and local files only."""
+import json
+import socket
+from datetime import date
+from pathlib import Path
+
+import pytest
+import yaml
+
+from eval import kms_rag_baseline as b
+from recon import notion_normalize
+from recon.knowledge import KnowledgeBase, KnowledgeDoc
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    def blocked(*args, **kwargs):
+        pytest.fail("network forbidden")
+    monkeypatch.setattr(socket, "socket", blocked)
+
+
+@pytest.fixture
+def out(tmp_path, monkeypatch):
+    root = tmp_path / "out"
+    root.mkdir()
+    monkeypatch.setattr(notion_normalize, "OUT_ROOT", root)
+    return root
+
+
+def doc(**changes):
+    values = dict(id="onboarding-checklist", kind="template", title="Synthetic",
+                  source="notion:onboarding-checklist", version="v3.2",
+                  effective_from=date(2026, 11, 19), item_ids=("ON-30", "ON-32"),
+                  access_scope="llm_allowed", path=Path("synthetic.md"),
+                  body="## Setup\n\n| ID | Task | Owner |\n| --- | --- | --- |\n| ON-30 | 보안 AI | HR |\n| ON-32 | 가이드 | HR |\n")
+    return KnowledgeDoc(**(values | changes))
+
+
+def kb(*docs):
+    return KnowledgeBase(tuple(docs))
+
+
+def pair(a, other=None):
+    return b.compare_kms(kb(a), kb(other or a), doc_ids={a.id})
+
+
+def test_build_comment_only_first_line():
+    assert b.strip_build_comment("<!-- build_knowledge.py generated -->\nbody") == "body"
+    assert b.strip_build_comment("<!-- build_knowledge.py: synthetic -->\nbody") == "body"
+    for body in ("<!-- other -->\nbody", "\n<!-- build_knowledge.py generated -->", "<!-- build_knowledge.py broken"):
+        assert b.strip_build_comment(body) == body
+
+
+def test_allowed_metadata_and_observed_end_are_separate():
+    a = doc()
+    n = a.model_copy(update={"title": "Different title", "path": Path("elsewhere.md"),
+                             "effective_to": date(2027, 1, 1)})
+    result = pair(a, n)
+    assert result["status"] == "equal"
+    assert result["documents"][0]["observed_derived"]["effective_to"] == [None, "2027-01-01"]
+    assert result["documents"][0]["source_traceable"] == [True, True]
+
+
+def test_every_cell_metadata_and_section_difference_reported_without_text():
+    a = doc()
+    n = a.model_copy(update={"access_scope": "code_only", "effective_from": date(2026, 11, 20),
+                             "body": a.body.replace("Setup", "OTHER_SENTINEL").replace("보안 AI", "SECRET_SENTINEL").replace("가이드", "MUTATED")})
+    result = pair(a, n)
+    paths = result["documents"][0]["differences"]
+    assert result["status"] == "different"
+    assert any("access_scope" in p for p in paths)
+    assert any("effective_from" in p for p in paths)
+    assert any("ON-30" in p and "Task" in p for p in paths)
+    assert any("ON-32" in p for p in paths)
+    assert any("sections" in p for p in paths)
+    assert "SECRET_SENTINEL" not in json.dumps(result)
+    assert "OTHER_SENTINEL" not in json.dumps(result)
+
+
+def test_table_column_order_does_not_change_cells():
+    a = doc()
+    n = doc(body=a.body.replace("ID | Task | Owner", "ID | Owner | Task").replace("ON-30 | 보안 AI | HR", "ON-30 | HR | 보안 AI").replace("ON-32 | 가이드 | HR", "ON-32 | HR | 가이드"))
+    assert b.doc_view(a)["rows"] == b.doc_view(n)["rows"]
+    paths = pair(a, n)["documents"][0]["differences"]
+    assert paths and all("column_order" in p for p in paths)
+
+
+def test_missing_and_untraceable_sources_fail():
+    assert b.compare_kms(kb(doc()), kb(), doc_ids={doc().id})["status"] == "different"
+    assert pair(doc(source="notion:wrong"))["status"] == "different"
+
+
+def test_r2_document_only_does_not_call_paragraph_search(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("R2 must not call paragraph retrieval")
+    monkeypatch.setattr(b, "retrieve_paragraphs", forbidden)
+    docs = kb(doc(version="v3", effective_from=date(2026, 8, 10), effective_to=date(2026, 9, 3)),
+              doc(version="v3.1", effective_from=date(2026, 9, 3), effective_to=date(2026, 11, 19)), doc())
+    result = b.run_scenario(docs, b.SCENARIOS[1])
+    assert [c.version for c in result.documents] == ["v3.1"]
+    assert result.paragraphs is None
+    assert b.search_view(result)["paragraph_status"] == "N/A"
+    assert b.boundary_audit([result], docs, {doc().id})["total"] == 0
+
+
+def test_search_errors_propagate(monkeypatch):
+    def broken(*args, **kwargs):
+        raise ValueError("intentional")
+    monkeypatch.setattr(b, "retrieve_paragraphs", broken)
+    with pytest.raises(ValueError, match="intentional"):
+        b.run_scenario(kb(doc()), b.SCENARIOS[0])
+
+
+def test_recall_ranks_rows_and_no_answer_denominator():
+    results = [b.run_scenario(kb(doc()), s) for s in (b.SCENARIOS[0], b.SCENARIOS[2])]
+    labels = {"R1": {"docs": ["onboarding-checklist@v3.2"], "rows": ["ON-30", "ON-32"]}, "R4": None}
+    table = b.score(results, labels)
+    assert table["document_denominator"] == 1
+    assert table["row_denominator"] == 2
+    assert table["queries"]["R1"]["documents"]["recall"][1] == 1
+    assert table["queries"]["R1"]["rows"]["recall"][1] == .5
+    assert table["queries"]["R1"]["rows"]["ranks"] == {"ON-30": 1, "ON-32": 2}
+    assert table["queries"]["R4"]["recall"] is None
+    assert table["queries"]["R4"]["returned"] == 0
+
+
+def test_boundary_audit_uses_reference_not_candidate_dates():
+    run = b.run_scenario(kb(doc()), b.SCENARIOS[0])
+    reference = kb(doc(access_scope="code_only", effective_from=date(2027, 1, 1)))
+    audit = b.boundary_audit([run], reference, set())
+    assert audit["code_only"] > 0
+    assert audit["invalid_version"] > 0
+    assert audit["future"] > 0
+    assert audit["not_allowlisted"] > 0
+    assert audit["total"] > 0
+
+
+def test_answer_marker_audit():
+    run = b.run_scenario(kb(doc(body="labels.jsonl 보안")), b.SCENARIOS[0])
+    assert b.boundary_audit([run], kb(doc(body="labels.jsonl 보안")), {doc().id})["answer_marker"] > 0
+
+
+@pytest.mark.parametrize("a,c,kms,expected", [
+    ({"documents": ["a"]}, {"documents": ["b"]}, {"status": "different"}, "normalize"),
+    ({"link_loss": False}, {"link_loss": True}, {"status": "equal"}, "link_extract"),
+    ({"documents": ["a"]}, {"documents": ["b"]}, {"status": "equal"}, "filter"),
+    ({"documents": ["a", "b"]}, {"documents": ["b", "a"]}, {"status": "equal"}, "rank"),
+    ({"documents": ["a"], "paragraphs": ["p1"]}, {"documents": ["a"], "paragraphs": ["p2"]}, {"status": "equal"}, "paragraph_split"),
+])
+def test_difference_stage(a, c, kms, expected):
+    assert b.classify_first_difference(a, c, kms) == expected
+
+
+def test_label_lock_detects_mutation_and_links(out):
+    p = out / "labels.json"
+    p.write_text('{"scenarios":{}}', encoding="utf-8")
+    digest = b.lock_labels(p)
+    assert len(digest) == 64
+    p.write_text('{"scenarios":{"R4":null}}', encoding="utf-8")
+    with pytest.raises(ValueError, match="labels_changed"):
+        b.verify_labels(p, digest)
+
+
+@pytest.mark.parametrize("name", ["CON", "nul.txt", "COM1", "bad."])
+def test_reserved_output_rejected(out, name):
+    with pytest.raises(ValueError, match="invalid_path"):
+        b.write_report(out / name, {})
+
+
+def test_symlink_rejected(out, symlink_or_skip):
+    target = out / "target"
+    target.mkdir()
+    link = out / "linked"
+    symlink_or_skip(link, target, target_is_directory=True)
+    with pytest.raises(ValueError, match="invalid_path"):
+        b.write_report(link / "report", {})
+
+
+def test_report_utf8_lf_and_header(out):
+    header = b.report_header(knowledge=kb(doc()), labels_hash="a" * 64, observations=[])
+    assert set(("main_sha", "branch_sha", "live_sha", "fixture", "observations", "model", "labels_sha256")) <= header.keys()
+    assert header["model"] == "none"
+    b.write_report(out / "report", {"header": header, "status": "equal"})
+    assert b'\r' not in (out / "report/report.md").read_bytes()
+    assert json.loads((out / "report/report.json").read_text(encoding="utf-8"))["header"] == header
+
+
+def inputs(out, tmp_path):
+    knowledge = tmp_path / "knowledge"
+    knowledge.mkdir()
+    d = doc()
+    text = "---\n" + yaml.safe_dump(d.model_dump(mode="json", exclude={"body", "path"})) + "---\n" + "<!-- build_knowledge.py generated -->\n" + d.body
+    (knowledge / "doc.md").write_text(text, encoding="utf-8")
+    labels = out / "labels.json"
+    labels.write_text(json.dumps({"scenarios": {"R1": {"docs": ["onboarding-checklist@v3.2"], "rows": ["ON-30", "ON-32"]}, "R2": {"docs": ["onboarding-checklist@v3.1"], "rows": []}, "R4": None}}), encoding="utf-8")
+    return knowledge, labels
+
+
+def test_syn_cli_reports_raw_invalid_and_adjusted_results(out, tmp_path):
+    knowledge, labels = inputs(out, tmp_path)
+    code = b.main(["--side", "syn", "--knowledge", str(knowledge), "--labels", str(labels), "--out", str(out / "syn")])
+    assert code == 1
+    report = json.loads((out / "syn/report.json").read_text(encoding="utf-8"))
+    assert report["raw_normalization"][0]["status"] == "invalid_knowledge"
+    assert report["kms"]["status"] == "equal"
+    assert report["boundary"]["N"]["total"] == 0
+    assert report["search"]["N"]["R2"]["paragraph_status"] == "N/A"
+    assert "보안 AI" not in json.dumps(report, ensure_ascii=False)
+
+
+def test_live_single_observation_is_staged_without_mutation(out, tmp_path):
+    from datetime import datetime
+    from recon.judge import KST
+    from recon.notion_normalize import write_snapshot
+    knowledge, labels = inputs(out, tmp_path)
+    # A real snapshot is one observation folder, not a parent of observations.
+    from eval.equivalence import mcp_fixture
+    from recon.notion import AllowEntry
+    from recon.notion_normalize import NotionFetch, to_knowledge_text
+    entry = AllowEntry(doc_id=doc().id, kind="template", page_id="00000000-0000-0000-0000-000000000001")
+    normalized = to_knowledge_text(NotionFetch.from_response(mcp_fixture(doc(), entry), doc().id), entry)
+    original = write_snapshot({doc().id: normalized}, out / "single", datetime(2026, 11, 23, 9, tzinfo=KST))
+    before = {p.name: p.read_bytes() for p in original.iterdir()}
+    code = b.main(["--side", "live", "--snapshots", str(original), "--knowledge", str(knowledge), "--labels", str(labels), "--out", str(out / "live")])
+    assert code == 0
+    report = json.loads((out / "live/report.json").read_text(encoding="utf-8"))
+    assert len(report["header"]["observations"]) == 1
+    assert "R2" not in report["search"]["N"]
+    assert before == {p.name: p.read_bytes() for p in original.iterdir()}
+
+
+def test_input_failure_exit_two_and_no_sensitive_error(out, capsys):
+    assert b.main(["--side", "syn", "--knowledge", str(out / "absent"), "--labels", str(out / "absent.json"), "--out", str(out / "failed")]) == 2
+    assert "comparison_input_error" in capsys.readouterr().err
+
+
+def test_invalid_live_snapshot_reports_invalid_knowledge(out, tmp_path):
+    knowledge, labels = inputs(out, tmp_path)
+    snapshot = out / "broken"
+    snapshot.mkdir()
+    (snapshot / "manifest.json").write_text("{}", encoding="utf-8")
+    code = b.main(["--side", "live", "--snapshots", str(snapshot), "--knowledge", str(knowledge), "--labels", str(labels), "--out", str(out / "invalid")])
+    assert code == 2
+    report = json.loads((out / "invalid/report.json").read_text(encoding="utf-8"))
+    assert report["invalid_knowledge"][0]["status"] == "invalid_knowledge"
+    assert report["search"]["N"] == {}
+
+
+def test_cli_label_change_is_input_failure(out, tmp_path, monkeypatch):
+    knowledge, labels = inputs(out, tmp_path)
+    original = b.run_scenario
+    def mutation(k, s):
+        labels.write_text('{"scenarios":{}}', encoding="utf-8")
+        return original(k, s)
+    monkeypatch.setattr(b, "run_scenario", mutation)
+    assert b.main(["--side", "syn", "--knowledge", str(knowledge), "--labels", str(labels), "--out", str(out / "changed")]) == 2
+
+
+def test_source_must_resolve_not_just_look_like_a_data_path(tmp_path):
+    file = tmp_path / 'doc.md'
+    file.write_text('synthetic', encoding='utf-8')
+    assert pair(doc(path=file, source='data/missing-e826.md'))['status'] == 'different'
+
+
+def test_private_link_values_never_enter_comparison_output():
+    a = doc()
+    secret = 'https://www.notion.so/00000000000000000000000000000002'
+    n = doc(body=a.body.replace('보안 AI', secret) + '\n## ' + secret + '\n' + secret)
+    report = pair(a, n)
+    assert report['status'] == 'different'
+    assert secret not in json.dumps(report)
+
+
+def test_snapshot_variant_reuses_existing_writer_and_preserves_body(out, tmp_path, monkeypatch):
+    from eval.equivalence import build_synthetic_snapshots
+    from recon.knowledge import load_knowledge
+    from recon.notion_live import load_observations
+    knowledge, labels = inputs(out, tmp_path)
+    file = knowledge / 'doc.md'
+    text = file.read_text(encoding='utf-8').replace('2026-11-19', '2026-08-10').replace('<!-- build_knowledge.py generated -->', '<!-- build_knowledge.py generated -->\n<!-- synthetic retained comment -->')
+    file.write_text(text, encoding='utf-8')
+    original_body = load_knowledge(knowledge).docs[0].body
+    calls = []
+    def writer(source, destination, schedule, *, via):
+        calls.append((source, tuple(schedule), via))
+        folders = build_synthetic_snapshots(source, destination, schedule, via=via)
+        assert load_observations(destination)[-1].docs[0].body == original_body
+        return folders
+    def forbidden(*args, **kwargs):
+        pytest.fail('snapshot variant must skip MCP normalization')
+    monkeypatch.setattr(b, 'build_synthetic_snapshots', writer, raising=False)
+    monkeypatch.setattr(b, 'to_knowledge_text', forbidden)
+    code = b.main(['--side', 'syn', '--via', 'snapshot', '--knowledge', str(knowledge), '--labels', str(labels), '--out', str(out / 'syn-snapshot')])
+    assert code == 1  # Existing D-only build-comment exception is unchanged.
+    assert calls == [(knowledge, b.SCHEDULE, 'snapshot')]
+    report = json.loads((out / 'syn-snapshot/report.json').read_text(encoding='utf-8'))
+    assert report['via'] == 'snapshot'
+    assert report['normalization'] == 'NOT RUN (snapshot variant)'
+    assert report['raw_normalization'] == report['invalid_knowledge'] == []
+    assert report['search']['D'] == report['search']['N']
+    assert report['boundary']['N']['total'] == 0
+    assert report['allowed_diffs']['data_first_line'] == '<!-- build_knowledge.py … -->'
+    assert 'synthetic retained comment' not in json.dumps(report)
+
+
+def test_default_and_explicit_mcp_results_match(out, tmp_path):
+    knowledge, labels = inputs(out, tmp_path)
+    common = ['--side', 'syn', '--knowledge', str(knowledge), '--labels', str(labels)]
+    assert b.main(common + ['--out', str(out / 'default')]) == 1
+    assert b.main(common + ['--via', 'mcp', '--out', str(out / 'explicit')]) == 1
+    default = json.loads((out / 'default/report.json').read_text(encoding='utf-8'))
+    explicit = json.loads((out / 'explicit/report.json').read_text(encoding='utf-8'))
+    assert default == explicit
+    assert default['via'] == 'mcp'
+    assert default['raw_normalization'][0]['status'] == 'invalid_knowledge'
+
+
+def test_variants_cannot_overwrite_each_others_report(out, tmp_path):
+    knowledge, labels = inputs(out, tmp_path)
+    common = ['--side', 'syn', '--knowledge', str(knowledge), '--labels', str(labels), '--out', str(out / 'shared')]
+    assert b.main(common) == 1
+    path = out / 'shared/report.json'
+    before = path.read_bytes()
+    assert b.main(common + ['--via', 'snapshot']) == 2
+    assert path.read_bytes() == before
+
+
+def test_snapshot_variant_rejected_for_live(out):
+    with pytest.raises(SystemExit) as error:
+        b.main(['--side', 'live', '--via', 'snapshot', '--knowledge', str(out), '--labels', str(out / 'labels.json'), '--out', str(out / 'live')])
+    assert error.value.code == 2
+
+
+def test_duplicate_columns_keep_all_cell_differences():
+    a = doc(body='| ID | Task | Task |\n| --- | --- | --- |\n| ON-30 | before | same |')
+    n = doc(body=a.body.replace('before', 'after'))
+    assert b.doc_view(a)['rows']['ON-30']['Task#2'] == b.doc_view(n)['rows']['ON-30']['Task#2']
+    assert '$.rows.ON-30.Task' in pair(a, n)['documents'][0]['differences']
+
+
+@pytest.mark.parametrize('sid,value', [
+    ('R1', None), ('R2', {'docs': []}), ('R4', {'docs': ['x@v1']}),
+    ('R1', {'docs': 'x@v1'}), ('R2', {'docs': [42]}),
+    ('R1', {'docs': ['x@v1'], 'rows': 'ON-30'}),
+    ('R1', {'docs': ['x@v1', 'x@v1']}),
+])
+def test_invalid_label_meaning_rejected_before_search(out, tmp_path, monkeypatch, sid, value):
+    knowledge, labels = inputs(out, tmp_path)
+    content = json.loads(labels.read_text(encoding='utf-8'))
+    content['scenarios'][sid] = value
+    labels.write_text(json.dumps(content), encoding='utf-8')
+    def forbidden(*args, **kwargs):
+        pytest.fail('invalid labels must fail before retrieval')
+    monkeypatch.setattr(b, 'run_scenario', forbidden)
+    assert b.main(['--side', 'syn', '--knowledge', str(knowledge), '--labels', str(labels),
+                   '--out', str(out / 'bad-labels')]) == 2
+
+
+def stage_pair(a, n, *, scenario=None):
+    scenario = scenario or b.SCENARIOS[0]
+    kms = b.compare_kms(a, n, doc_ids={d.id for d in (*a.docs, *n.docs)})
+    return b.classify_first_difference(b.search_view(b.run_scenario(a, scenario)),
+                                     b.search_view(b.run_scenario(n, scenario)), kms,
+                                     scenario=scenario)
+
+
+def test_stage_ignores_unrelated_kms_difference(monkeypatch):
+    unrelated = doc(id='unrelated', source='notion:unrelated', kind='policy', body='unrelated')
+    a = kb(doc(), unrelated)
+    n = kb(doc(), unrelated.model_copy(update={'body': 'changed'}))
+    original = b.retrieve
+    def rank_change(knowledge, query, **kwargs):
+        rows = original(knowledge, query, **kwargs)
+        return tuple(c.model_copy(update={'score': c.score + 1}) for c in rows) if knowledge is n else rows
+    monkeypatch.setattr(b, 'retrieve', rank_change)
+    assert stage_pair(a, n) == 'rank'
+
+
+def test_top_k_membership_change_is_rank_not_filter(monkeypatch):
+    docs = kb(*(doc(id=f'd{i}', source=f'notion:d{i}') for i in range(7)))
+    other = kb(*docs.docs)
+    original = b.retrieve
+    def ranking(knowledge, query, **kwargs):
+        rows = original(knowledge, query, **(kwargs | {'top_k': 7}))
+        if knowledge is other:
+            rows = tuple(reversed(rows))
+        return rows[:kwargs['top_k']]
+    monkeypatch.setattr(b, 'retrieve', ranking)
+    assert stage_pair(docs, other) == 'rank'
+
+
+def test_stage_ignores_difference_in_irrelevant_old_version(monkeypatch):
+    old = doc(version='v3', effective_from=date(2026, 8, 10), effective_to=date(2026, 9, 3))
+    a = kb(old, doc())
+    n = kb(old.model_copy(update={'body': 'changed old body'}), doc())
+    original = b.retrieve
+    def ranking(knowledge, query, **kwargs):
+        rows = original(knowledge, query, **kwargs)
+        return tuple(c.model_copy(update={'score': c.score + 1}) for c in rows) if knowledge is n else rows
+    monkeypatch.setattr(b, 'retrieve', ranking)
+    assert stage_pair(a, n) == 'rank'
+
+
+def test_real_kb_normalize_filter_and_paragraph_stages(monkeypatch):
+    a = kb(doc())
+    changed = kb(doc(body=doc().body.replace('보안 AI', '보안')))
+    assert stage_pair(a, changed) == 'normalize'
+    same = kb(doc())
+    original = b.retrieve
+    def filtered(knowledge, query, **kwargs):
+        return () if knowledge is same else original(knowledge, query, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(b, 'retrieve', filtered)
+        assert stage_pair(a, same) == 'filter'
+    original_paragraphs = b.retrieve_paragraphs
+    def paragraphs(knowledge, query, **kwargs):
+        rows = original_paragraphs(knowledge, query, **kwargs)
+        return tuple(reversed(rows)) if knowledge is same else rows
+    monkeypatch.setattr(b, 'retrieve_paragraphs', paragraphs)
+    assert stage_pair(a, same) == 'paragraph_split'
+
+
+def test_link_stage_uses_observed_raw_to_normalized_loss(monkeypatch):
+    from recon.notion import AllowEntry
+    from recon.notion_normalize import NotionFetch, to_knowledge_text
+    from eval.kms_link_probe import knowledge_from_texts
+    entry = AllowEntry(doc_id=doc().id, kind='template', page_id='00000000-0000-0000-0000-000000000001')
+    raw = b.mcp_fixture(doc(body=doc().body + '<mention-page id="00000000-0000-0000-0000-000000000002"/>'), entry)
+    text = to_knowledge_text(NotionFetch.from_response(raw, doc().id), entry)
+    losses = {f'{doc().id}@{doc().version}': b.link_loss_count(raw, text)}
+    assert losses == {f'{doc().id}@{doc().version}': 1}
+    a = knowledge_from_texts({doc().id: text})
+    n = knowledge_from_texts({doc().id: text})
+    original = b.retrieve
+    def filtered(knowledge, query, **kwargs):
+        return () if knowledge is n else original(knowledge, query, **kwargs)
+    monkeypatch.setattr(b, 'retrieve', filtered)
+    kms = b.compare_kms(a, n, doc_ids={doc().id})
+    assert kms['status'] == 'equal'
+    assert b.classify_first_difference(b.search_view(b.run_scenario(a, b.SCENARIOS[0])),
+           b.search_view(b.run_scenario(n, b.SCENARIOS[0])), kms,
+           scenario=b.SCENARIOS[0], link_losses=losses) == 'link_extract'
+
+
+def test_synthetic_records_link_loss_evidence(out):
+    from eval.kms_link_probe import knowledge_from_texts
+    from recon.notion import AllowEntry
+    from recon.notion_normalize import NotionFetch, to_knowledge_text
+    entry = AllowEntry(doc_id=doc().id, kind='template', page_id='00000000-0000-0000-0000-000000000001')
+    text = to_knowledge_text(NotionFetch.from_response(b.mcp_fixture(doc(), entry), doc().id), entry)
+    source = knowledge_from_texts({doc().id: text}).docs[0]
+    source = source.model_copy(update={'body': source.body + '<mention-page id="00000000-0000-0000-0000-000000000002"/>'})
+    *_, losses = b._synthetic(kb(source), out)
+    assert losses == {f'{doc().id}@{doc().version}': 1}

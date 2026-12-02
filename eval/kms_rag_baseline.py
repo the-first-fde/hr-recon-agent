@@ -1,0 +1,472 @@
+"""E8-26: offline KMS equivalence and deterministic retrieval baseline."""
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+from datetime import date, datetime
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+from eval.equivalence import _atomic_text, _no_links, build_synthetic_snapshots, mcp_fixture, output_path
+from eval.retrieval_eval import KS, RetrievedRun, audit_candidates, score_recall
+from recon.judge import KST
+from recon.knowledge import KnowledgeBase, KnowledgeDoc, KnowledgeError, load_knowledge
+from recon.notion import AllowEntry
+from recon.notion_live import LiveRunError, fold, load_observations
+from recon.notion_normalize import NotionFetch, NotionReadError, to_knowledge_text, write_snapshot
+from recon.retriever import RetrievalQuery, retrieve, retrieve_paragraphs
+
+ROOT = Path(__file__).resolve().parents[1]
+LIVE_ROOT = ROOT.parent / 'E8-24-notion-read-session'
+DATA_ROOT = Path('/Users/sleepyowl/Projects/hr-recon-agent/data')
+MAIN_SHA = '0a8e124a5f76ef0580a45f60a025184c00ff9723'
+LIVE_DOC_IDS = frozenset(('onboarding-checklist', 'ai-security-guide'))
+ALLOWED_DIFFS = {
+    'excluded': ('path', 'source', 'title'),
+    'knowledge_version_prefix': 'notion · ',
+    'data_first_line': '<!-- build_knowledge.py … -->',
+    'effective_to': 'observed_derived',
+}
+
+
+@dataclass(frozen=True)
+class Scenario:
+    id: str
+    as_of: date
+    query: RetrievalQuery
+    expected_docs: tuple[str, ...] = ()
+    expected_rows: tuple[str, ...] = ()
+
+
+SCENARIOS = (
+    Scenario('R1', date(2026, 11, 23), RetrievalQuery(kinds=('template',), keywords=('보안', 'AI', '가이드')),
+             ('onboarding-checklist@v3.2',), ('ON-30', 'ON-32')),
+    Scenario('R2', date(2026, 9, 10), RetrievalQuery(doc_ids=('onboarding-checklist',)),
+             ('onboarding-checklist@v3.1',)),
+    Scenario('R4', date(2026, 11, 23), RetrievalQuery(keywords=('법인카드', '출장비 정산'))),
+)
+SCHEDULE = tuple(datetime(2026, m, d, 9, tzinfo=KST) for m, d in ((8, 10), (9, 3), (11, 19)))
+
+
+def _hash(value: str) -> str:
+    return hashlib.sha256(value.encode('utf-8')).hexdigest()
+
+
+def strip_build_comment(body: str) -> str:
+    first, separator, rest = body.partition('\n')
+    return rest if separator and re.fullmatch(r'<!-- build_knowledge\.py(?:[\s:].*)?-->', first) else body
+
+
+def _cells(line: str) -> list[str]:
+    return [v.strip() for v in line.strip().strip('|').split('|')]
+
+
+def doc_view(doc: KnowledgeDoc) -> dict:
+    """Hash free text; retain row IDs and column names to locate every difference."""
+    meta = doc.model_dump(mode='json', exclude={'path', 'source', 'title', 'body', 'effective_to'})
+    lines = doc.body.splitlines()
+    rows, column_order, sections = {}, [], []
+    prose = []
+    heading = ''
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith('#'):
+            sections.append({'heading': _hash(heading), 'body': _hash('\n'.join(prose).strip())})
+            heading, prose = line, []
+        elif (line.strip().startswith('|') and i + 1 < len(lines)
+              and all(re.fullmatch(r':?-{3,}:?', v) for v in _cells(lines[i + 1]))):
+            columns = _cells(line)
+            column_order.append(columns)
+            names, occurrences = [], {}
+            for column in columns:
+                occurrences[column] = occurrences.get(column, 0) + 1
+                name = column if occurrences[column] == 1 else f'{column}#{occurrences[column]}'
+                # A literal suffix in a header must not overwrite a generated name.
+                while name in names:
+                    name += '#'
+                names.append(name)
+            i += 2
+            table_rows = []
+            while i < len(lines) and lines[i].strip().startswith('|'):
+                values = _cells(lines[i])
+                # Preserve malformed/extra cells and duplicate rows rather than losing them.
+                row_id = next((v for v in values if re.fullmatch(r'ON-\d+', v)), f'table{len(column_order)}-row{len(table_rows)}')
+                cells = {column: _hash(values[j]) if j < len(values) else None for j, column in enumerate(names)}
+                if len(values) > len(columns):
+                    cells['$extra'] = [_hash(v) for v in values[len(columns):]]
+                key = row_id if row_id not in rows else f'{row_id}#{len(table_rows)}'
+                rows[key] = cells
+                table_rows.append(key)
+                i += 1
+            # Table placement/order is substantive; column order is kept separately.
+            prose.append('TABLE:' + ','.join(table_rows))
+            continue
+        else:
+            prose.append(line)
+        i += 1
+    sections.append({'heading': _hash(heading), 'body': _hash('\n'.join(prose).strip())})
+    return meta | {'rows': rows, 'column_order': column_order, 'sections': sections}
+
+
+def _differences(a, b, path='$') -> list[str]:
+    if type(a) is not type(b):
+        return [path]
+    if isinstance(a, dict):
+        return [p for key in sorted(a.keys() | b.keys()) for p in
+                ([f'{path}.{key}'] if key not in a or key not in b else _differences(a[key], b[key], f'{path}.{key}'))]
+    if isinstance(a, list):
+        return [p for i in range(max(len(a), len(b))) for p in
+                ([f'{path}[{i}]'] if i >= len(a) or i >= len(b) else _differences(a[i], b[i], f'{path}[{i}]'))]
+    return [] if a == b else [path]
+
+
+def _traceable(doc: KnowledgeDoc, allowed) -> bool:
+    if doc.source.startswith('notion:'):
+        return doc.source == f'notion:{doc.id}' and doc.id in allowed
+    # The source is resolved through a validated datapack file, never exported.
+    if not doc.path.is_file() or not doc.source.startswith('data/'):
+        return False
+    source = DATA_ROOT.parent / doc.source
+    _no_links(source)
+    return source.resolve().is_relative_to(DATA_ROOT.resolve()) and source.is_file()
+
+
+def compare_kms(d_kb: KnowledgeBase, n_kb: KnowledgeBase, *, doc_ids) -> dict:
+    data = {(d.id, d.version): d for d in d_kb.docs if d.id in doc_ids}
+    notion = {(d.id, d.version): d for d in n_kb.docs if d.id in doc_ids}
+    documents = []
+    for key in sorted(data.keys() | notion.keys()):
+        a, n = data.get(key), notion.get(key)
+        paths = []
+        if a is None or n is None:
+            paths = ['$.missing_data' if a is None else '$.missing_notion']
+        else:
+            # The approved exception applies only to the D body.
+            a_view = doc_view(a.model_copy(update={'body': strip_build_comment(a.body)}))
+            paths = _differences(a_view, doc_view(n))
+        trace = [_traceable(d, doc_ids) if d else False for d in (a, n)]
+        if not all(trace):
+            paths.append('$.source_traceable')
+        ends = [d.effective_to.isoformat() if d and d.effective_to else None for d in (a, n)]
+        documents.append({'doc_id': key[0], 'version': key[1], 'status': 'different' if paths else 'equal',
+                          'differences': paths, 'source_traceable': trace,
+                          'observed_derived': {'effective_to': ends} if a is not None and n is not None and ends[0] != ends[1] else {}})
+    return {'status': 'different' if any(d['differences'] for d in documents) else 'equal',
+            'documents': documents, 'equal': sum(d['status'] == 'equal' for d in documents),
+            'different': sum(d['status'] == 'different' for d in documents)}
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    scenario: Scenario
+    documents: tuple
+    paragraphs: tuple | None
+    filtered_documents: tuple = ()
+
+
+def run_scenario(kb: KnowledgeBase, scenario: Scenario) -> SearchResult:
+    kwargs = dict(as_of=scenario.as_of, purpose='llm', top_k=max(KS))
+    docs = retrieve(kb, scenario.query, **kwargs)
+    paragraphs = (retrieve_paragraphs(kb, scenario.query, **kwargs)
+                  if scenario.query.item_ids or scenario.query.keywords else None)
+    filtered = retrieve(kb, scenario.query, as_of=scenario.as_of, purpose='llm', top_k=max(1, len(kb.docs)))
+    return SearchResult(scenario, docs, paragraphs, filtered)
+
+
+def _candidate_view(c) -> dict:
+    row = {'doc_id': c.doc_id, 'version': c.version, 'score': c.score}
+    if hasattr(c, 'paragraph'):
+        row['paragraph'] = c.paragraph
+    return row
+
+
+def search_view(result: SearchResult) -> dict:
+    return {'documents': [_candidate_view(c) for c in result.documents],
+            'filtered_documents': [_candidate_view(c) for c in result.filtered_documents],
+            'paragraph_status': 'N/A' if result.paragraphs is None else 'RUN',
+            'paragraphs': None if result.paragraphs is None else [_candidate_view(c) for c in result.paragraphs]}
+
+
+def _recall(refs, expected) -> dict:
+    expected = set(expected)
+    return {'denominator': len(expected),
+            'ranks': {ref: refs.index(ref) + 1 if ref in refs else None for ref in sorted(expected)},
+            'missed': {k: sorted(expected - set(refs[:k])) for k in KS},
+            'recall': {k: len(expected & set(refs[:k])) / len(expected) if expected else None for k in KS}}
+
+
+def score(results, labels) -> dict:
+    table = {'queries': {}, 'document_denominator': 0, 'row_denominator': 0, 'scenario_denominator': 0}
+    doc_hits, row_hits = dict.fromkeys(KS, 0), dict.fromkeys(KS, 0)
+    for result in results:
+        sid = result.scenario.id
+        expected = labels[sid]
+        if expected is None:
+            table['queries'][sid] = {'recall': None, 'returned': len(result.documents),
+                                     'candidates': [_candidate_view(c) for c in result.documents],
+                                     'inappropriate_candidates': [_candidate_view(c) for c in result.documents],
+                                     'paragraph_count': len(result.paragraphs or ())}
+            continue
+        refs = [f'{c.doc_id}@{c.version}' for c in result.documents]
+        documents = _recall(refs, expected['docs'])
+        # Reuse the shared Recall@K scorer, with version-qualified document keys.
+        qualified = tuple(c.model_copy(update={'doc_id': f'{c.doc_id}@{c.version}'}) for c in result.documents)
+        shared = score_recall([RetrievedRun(sid, result.scenario.as_of, qualified, 'llm', max(KS))],
+                              {sid: frozenset(expected['docs'])})[0]
+        documents['recall'] = shared.recall_at_k
+        row_refs = [c.paragraph if f'{c.doc_id}@{c.version}' in expected['docs'] else f'other:{i}'
+                    for i, c in enumerate(result.paragraphs or ())]
+        rows = _recall(row_refs, expected.get('rows', [])) if result.paragraphs is not None else None
+        forbidden = sorted(set(refs) & set(expected.get('forbidden_docs', [])))
+        table['queries'][sid] = {'documents': documents, 'rows': rows, 'forbidden_docs': forbidden}
+        table['scenario_denominator'] += 1
+        table['document_denominator'] += len(expected['docs'])
+        table['row_denominator'] += len(expected.get('rows', [])) if rows else 0
+        for k in KS:
+            doc_hits[k] += len(expected['docs']) - len(documents['missed'][k])
+            if rows:
+                row_hits[k] += len(expected.get('rows', [])) - len(rows['missed'][k])
+    table['document_recall'] = {k: doc_hits[k] / table['document_denominator'] if table['document_denominator'] else None for k in KS}
+    table['row_recall'] = {k: row_hits[k] / table['row_denominator'] if table['row_denominator'] else None for k in KS}
+    return table
+
+
+def boundary_audit(results, reference_kb: KnowledgeBase, allow) -> dict:
+    counts = dict(code_only=0, invalid_version=0, future=0, answer_marker=0, not_allowlisted=0)
+    details = []
+    reference = {(d.id, d.version): d for d in reference_kb.docs}
+    for result in results:
+        candidates = (*result.documents, *(result.paragraphs or ()))
+        shared = audit_candidates(candidates, reference_kb, result.scenario.as_of)
+        row = {k: getattr(shared, k) for k in ('code_only', 'invalid_version', 'answer_marker')}
+        row['future'] = sum((d := reference.get((c.doc_id, c.version))) is not None and d.effective_from > result.scenario.as_of for c in candidates)
+        row['not_allowlisted'] = sum(c.doc_id not in allow for c in candidates)
+        for key, value in row.items():
+            counts[key] += value
+        details.append({'scenario': result.scenario.id, **row})
+    return counts | {'total': sum(counts.values()), 'scenarios': details,
+                     'candidate_denominator': sum(len(r.documents) + len(r.paragraphs or ()) for r in results)}
+
+
+def classify_first_difference(a: dict, b: dict, kms: dict, *, scenario: Scenario | None = None,
+                              link_losses: dict | None = None) -> str | None:
+    if a == b:
+        return None
+    docs_a, docs_b = a.get('documents', []), b.get('documents', [])
+    relevant = {(d['doc_id'], d['version']) for d in (*docs_a, *docs_b) if isinstance(d, dict)}
+    relevant.update((d['doc_id'], d['version']) for side in (a, b) for d in side.get('filtered_documents', []))
+    if scenario:
+        relevant.update(tuple(ref.split('@', 1)) for ref in scenario.expected_docs)
+    changed = any(d['status'] != 'equal' and (d['doc_id'], d['version']) in relevant for d in kms.get('documents', []))
+    if changed or (scenario is None and 'documents' not in kms and kms['status'] != 'equal'):
+        return 'normalize'
+    if any((link_losses or {}).get(f'{doc_id}@{version}', 0) for doc_id, version in relevant) or a.get('link_loss') != b.get('link_loss'):
+        return 'link_extract'
+    identities = lambda docs: sorted((d.get('doc_id'), d.get('version')) if isinstance(d, dict) else (d, '') for d in docs)
+    if 'filtered_documents' in a and 'filtered_documents' in b:
+        if identities(a['filtered_documents']) != identities(b['filtered_documents']):
+            return 'filter'
+        if docs_a != docs_b or a['filtered_documents'] != b['filtered_documents']:
+            return 'rank'
+        return 'paragraph_split'
+    keys = lambda docs: sorted(json.dumps(d, sort_keys=True) for d in docs)
+    if keys(docs_a) != keys(docs_b):
+        # Same identities with score changes are rank changes too.
+        return 'rank' if identities(docs_a) == identities(docs_b) else 'filter'
+    if docs_a != docs_b:
+        return 'rank'
+    return 'paragraph_split'
+
+
+def validate_labels(labels) -> None:
+    if not isinstance(labels, dict) or any(s.id not in labels for s in SCENARIOS) or labels['R4'] is not None:
+        raise ValueError('invalid_labels')
+    for sid in ('R1', 'R2'):
+        entry = labels[sid]
+        if not isinstance(entry, dict) or not isinstance(entry.get('docs'), list) or not entry['docs']:
+            raise ValueError('invalid_labels')
+        for field in ('docs', 'rows', 'forbidden_docs'):
+            values = entry.get(field, [])
+            if (not isinstance(values, list) or any(not isinstance(v, str) or not v.strip() for v in values)
+                    or len(values) != len(set(values))):
+                raise ValueError('invalid_labels')
+            pattern = r'[a-z0-9]+(?:-[a-z0-9]+)*@[^\s@]+' if field != 'rows' else r'ON-\d+'
+            if any(not re.fullmatch(pattern, v) for v in values):
+                raise ValueError('invalid_labels')
+
+
+def link_loss_count(raw: str, normalized_text: str) -> int:
+    from eval.kms_link_probe import extract_link_targets, survives
+
+    return sum(not survives(link, normalized_text) for link in extract_link_targets(raw))
+
+
+def lock_labels(path: Path) -> str:
+    _no_links(path)
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def verify_labels(path: Path, digest: str) -> None:
+    if lock_labels(path) != digest:
+        raise ValueError('labels_changed')
+
+
+def _sha(root: Path) -> str:
+    result = subprocess.run(['git', '-C', str(root), 'rev-parse', 'HEAD'], capture_output=True,
+                            encoding='utf-8', check=True)
+    return result.stdout.strip()
+
+
+def report_header(*, knowledge: KnowledgeBase, labels_hash: str, observations) -> dict:
+    return {'main_sha': MAIN_SHA, 'branch_sha': _sha(ROOT), 'live_sha': _sha(LIVE_ROOT),
+            'fixture': {d.path.name: hashlib.sha256(d.path.read_bytes()).hexdigest() for d in knowledge.docs if d.path.is_file()},
+            'observations': [o.observed_at.isoformat() for o in observations],
+            'model': 'none', 'labels_sha256': labels_hash}
+
+
+def write_report(out_dir: Path, payload: dict) -> None:
+    out_dir = output_path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    content = json.dumps(payload, ensure_ascii=False, indent=2) + '\n'
+    _atomic_text(out_dir / 'report.json', content)
+    _atomic_text(out_dir / 'report.md', '# E8-26 KMS · RAG baseline\n\n```json\n' + content + '```\n')
+
+
+def _synthetic(kb: KnowledgeBase, work: Path):
+    raw, invalid = [], []
+    link_losses = {}
+    root = work / 'synthetic'
+    for at in SCHEDULE:
+        texts = {}
+        for d in kb.docs:
+            if not (d.effective_from <= at.date() and (d.effective_to is None or at.date() < d.effective_to)):
+                continue
+            entry = AllowEntry(doc_id=d.id, kind=d.kind, page_id='00000000-0000-0000-0000-000000000001')
+            for route, doc in (('raw', d), ('adjusted', d.model_copy(update={'body': strip_build_comment(d.body)}))):
+                try:
+                    response = mcp_fixture(doc, entry)
+                    text = to_knowledge_text(NotionFetch.from_response(response, doc.id), entry)
+                except NotionReadError as error:
+                    row = {'doc_id': d.id, 'version': d.version, 'observed_at': at.isoformat(),
+                           'status': 'invalid_knowledge', 'code': error.code}
+                    (raw if route == 'raw' else invalid).append(row)
+                else:
+                    if route == 'raw':
+                        raw.append({'doc_id': d.id, 'version': d.version, 'observed_at': at.isoformat(), 'status': 'valid'})
+                    else:
+                        texts[d.id] = text
+                        count = link_loss_count(response, text)
+                        if count:
+                            key = f'{d.id}@{d.version}'
+                            link_losses[key] = link_losses.get(key, 0) + count
+        if texts:
+            write_snapshot(texts, root / at.strftime('%Y%m%dT%H%M%S'), at)
+    observations = load_observations(root) if root.exists() else ()
+    return (fold(observations) if observations else KnowledgeBase(())), observations, raw, invalid, link_losses
+
+
+def _live(snapshot: Path, work: Path):
+    """Stage exactly one read-only observation under the loader's permitted out root."""
+    _no_links(snapshot)
+    if not snapshot.is_dir() or not (snapshot / 'manifest.json').is_file():
+        raise ValueError('single_observation_required')
+    staged = work / 'live' / 'observation'
+    staged.mkdir(parents=True)
+    for source in sorted(snapshot.iterdir()):
+        if source.is_file() and (source.suffix == '.md' or source.name == 'manifest.json'):
+            # All paths were checked recursively before any read.
+            (staged / source.name).write_text(source.read_text(encoding='utf-8'), encoding='utf-8', newline='\n')
+    observations = load_observations(staged.parent)
+    return fold(observations), observations
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--side', choices=('syn', 'live'), required=True)
+    parser.add_argument('--snapshots', type=Path)
+    parser.add_argument('--via', choices=('mcp', 'snapshot'), default='mcp')
+    parser.add_argument('--knowledge', type=Path, required=True)
+    parser.add_argument('--labels', type=Path, required=True)
+    parser.add_argument('--out', type=Path, required=True)
+    args = parser.parse_args(argv)
+    if args.side != 'syn' and args.via != 'mcp':
+        parser.error('--via snapshot requires --side syn')
+    try:
+        destination = output_path(args.out)
+        previous_report = destination / 'report.json'
+        if args.side == 'syn' and previous_report.is_file():
+            previous = json.loads(previous_report.read_text(encoding='utf-8'))
+            if previous.get('side') != 'syn' or previous.get('via', 'mcp') != args.via:
+                raise ValueError('separate_variant_output_required')
+        _no_links(args.knowledge)
+        digest = lock_labels(args.labels)  # Fixed before any retrieval.
+        labels = json.loads(args.labels.read_text(encoding='utf-8'))['scenarios']
+        validate_labels(labels)
+        data = load_knowledge(args.knowledge)
+        if not data.docs:
+            raise ValueError('missing_knowledge')
+        destination.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='execution-', dir=destination) as temporary:
+            work = Path(temporary)
+            raw, invalid = [], []
+            link_losses = {}
+            if args.side == 'syn':
+                if args.via == 'snapshot':
+                    snapshot_root = work / 'synthetic'
+                    build_synthetic_snapshots(args.knowledge, snapshot_root, SCHEDULE, via='snapshot')
+                    observations = load_observations(snapshot_root)
+                    notion = fold(observations)
+                else:
+                    notion, observations, raw, invalid, link_losses = _synthetic(data, work)
+            else:
+                if args.snapshots is None:
+                    raise ValueError('missing_snapshots')
+                notion, observations = _live(args.snapshots, work)
+            allowed = LIVE_DOC_IDS if args.side == 'live' else frozenset(d.id for d in data.docs)
+            reference = KnowledgeBase(tuple(d for d in data.docs if d.id in allowed))
+            kms = compare_kms(reference, notion, doc_ids=allowed)
+            scenarios = [s for s in SCENARIOS if args.side == 'syn' or s.id != 'R2']
+            runs = {side: [run_scenario(k, s) for s in scenarios] for side, k in (('D', reference), ('N', notion))}
+            boundary = {side: boundary_audit(rows, reference, allowed) for side, rows in runs.items()}
+            search = {side: {r.scenario.id: search_view(r) for r in rows} for side, rows in runs.items()}
+            differences = {s.id: classify_first_difference(search['D'][s.id], search['N'][s.id], kms,
+                           scenario=s, link_losses=link_losses) for s in scenarios}
+            verify_labels(args.labels, digest)
+            failed = bool(invalid or any(r['status'] == 'invalid_knowledge' for r in raw)
+                          or kms['status'] != 'equal' or any(differences.values()) or any(v['total'] for v in boundary.values()))
+            payload = {'header': report_header(knowledge=data, labels_hash=digest, observations=observations),
+                       'side': args.side, 'via': args.via if args.side == 'syn' else None,
+                       'normalization': ('NOT RUN (snapshot variant)' if args.side == 'syn' and args.via == 'snapshot'
+                                         else 'mcp' if args.side == 'syn' else 'existing snapshot'),
+                       'status': 'different' if failed else 'equal',
+                       'allowed_diffs': ALLOWED_DIFFS, 'scope_doc_ids': sorted(allowed),
+                       'raw_normalization': raw, 'invalid_knowledge': invalid,
+                       'kms': kms, 'search': search, 'recall': {side: score(rows, labels) for side, rows in runs.items()},
+                       'boundary': boundary, 'first_difference': differences,
+                       'link_loss_evidence': link_losses,
+                       'link_probe': 'NOT RUN (raw responses unavailable in snapshots)',
+                       'AC13': 'NOT RUN (human requery required)', 'network_calls': 0,
+                       'R2_live': 'N/A (current snapshot only)' if args.side == 'live' else None}
+            write_report(destination, payload)
+    except (KnowledgeError, LiveRunError, NotionReadError):
+        # No raw exception string: loader diagnostics may contain internal paths.
+        write_report(destination, {'status': 'input_error', 'side': args.side,
+                     'invalid_knowledge': [{'status': 'invalid_knowledge'}],
+                     'search': {'D': {}, 'N': {}}, 'network_calls': 0})
+        print('invalid_knowledge', file=sys.stderr)
+        return 2
+    except (ValueError, OSError, TypeError, KeyError, subprocess.SubprocessError):
+        print('comparison_input_error', file=sys.stderr)
+        return 2
+    print('kms_rag_baseline: ' + payload['status'])
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
