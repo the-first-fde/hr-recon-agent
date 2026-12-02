@@ -14,7 +14,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from recon.knowledge import KnowledgeKind
-from recon.notion_normalize import DOC_ID, NotionFetch, NotionReadError
+from recon.notion_normalize import DOC_ID, NotionFetch, NotionReadError, checked_path
 
 QUERY_TOOL = "mcp__notion__notion-query-data-sources"
 FETCH_TOOL = "mcp__notion__notion-fetch"
@@ -93,8 +93,9 @@ class _AllowlistLoader(yaml.SafeLoader):
 
 
 def load_allowlist(path: Path) -> Allowlist:
+    path = checked_path(path)
     try:
-        return Allowlist.model_validate(yaml.load(Path(path).read_text(encoding="utf-8"), Loader=_AllowlistLoader))
+        return Allowlist.model_validate(yaml.load(path.read_text(encoding="utf-8"), Loader=_AllowlistLoader))
     except (OSError, ValueError, TypeError, yaml.YAMLError):
         raise NotionReadError("notion", "invalid_allowlist") from None
 

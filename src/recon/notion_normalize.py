@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from recon.notion import AllowEntry
 
 DOC_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+OUT_ROOT = Path(__file__).resolve().parents[2] / "out"
 
 
 class NotionReadError(ValueError):
@@ -29,6 +30,31 @@ class NotionReadError(ValueError):
         self.doc_id = doc_id if DOC_ID.fullmatch(doc_id) else "notion"
         self.code = code
         super().__init__(f"{self.doc_id}: {code}")
+
+
+def checked_path(path: Path) -> Path:
+    """out 아래의 실제 경로만 반환하며 파일과 상위 경로의 링크를 거부한다."""
+    try:
+        candidate = Path(path).absolute()
+        base = OUT_ROOT.absolute()
+        for original in (candidate, base):
+            if any(part.is_symlink() for part in (original, *original.parents)):
+                raise ValueError
+        resolved = candidate.resolve()
+        root = base.resolve()
+        if resolved == root or not resolved.is_relative_to(root):
+            raise ValueError
+        return resolved
+    except (OSError, RuntimeError, TypeError, ValueError):
+        raise NotionReadError("notion", "invalid_path") from None
+
+
+def _tag_content(text: str, tag: str) -> str:
+    _, opening, remainder = text.partition(f"<{tag}>")
+    content, closing, _ = remainder.partition(f"</{tag}>")
+    if not opening or not closing:
+        raise ValueError
+    return content
 
 
 class NotionProperties(BaseModel):
@@ -63,14 +89,10 @@ class NotionFetch(BaseModel):
             text = payload["text"]
             if not isinstance(text, str) or any(text.count(tag) != 1 for tag in ("<content>", "</content>", "<properties>", "</properties>")):
                 raise ValueError
-            props = re.findall(r"<properties>\s*(.*?)\s*</properties>", text, re.S)
-            contents = re.findall(r"<content>\n?(.*?)</content>", text, re.S)
-            if len(props) != 1 or len(contents) != 1:
-                raise ValueError
-            metadata = json.loads(props[0])
+            metadata = json.loads(_tag_content(text, "properties"))
             if "적용일" not in metadata and "date:적용일:start" in metadata:
                 metadata["적용일"] = metadata["date:적용일:start"]
-            result = cls(properties=NotionProperties.model_validate(metadata), content=contents[0],
+            result = cls(properties=NotionProperties.model_validate(metadata), content=_tag_content(text, "content").removeprefix("\n"),
                          truncated=payload.get("truncated", False),
                          unknown_block_count=payload.get("unknown_block_count", 0))
             if result.truncated or result.unknown_block_count != 0 or payload.get("unknown_block_ids"):
@@ -156,7 +178,7 @@ def to_knowledge_text(fetch: NotionFetch, entry: AllowEntry) -> str:
         if any(version != props.version for version in versions):
             raise ValueError
         if entry.section:
-            headings = list(re.finditer(r"(?m)^(#{1,6}) +([^\n]+)\s*$", body))
+            headings = list(re.finditer(r"(?m)^(#{1,6}) +(\S[^\n]*)$", body))
             matches = [i for i, heading in enumerate(headings) if heading[2].strip() == entry.section]
             if len(matches) != 1:
                 raise ValueError
@@ -188,7 +210,7 @@ def to_knowledge_text(fetch: NotionFetch, entry: AllowEntry) -> str:
 
 def write_snapshot(texts: dict[str, str], out_dir: Path, observed_at: datetime) -> Path:
     """검증을 모두 마친 디렉토리만 확정하고, 실패하면 이번 임시 산출물을 지운다."""
-    out_dir = Path(out_dir)
+    out_dir = checked_path(out_dir)
     temp: Path | None = None
     committed = False
     doc_id = "notion"

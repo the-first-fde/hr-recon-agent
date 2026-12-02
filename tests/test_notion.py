@@ -21,6 +21,12 @@ PROPS = {"문서 ID": ENTRY.doc_id, "판": "v1", "적용일": "2026-01-01", "제
 BODY = "판 v1 · 2026-01-01\n## 1. 설명\n설명만\n## 4. 체크리스트\n### 준비\n| ID | 항목 | 기준일 | 담당 (함께) | 완료 기준 | 비고 |\n| --- | --- | --- | --- | --- | --- |\n| ON-01 | 합성 항목 | D-1 | 가상팀 | 확인 | <callout><p>원문 그대로</p></callout><mention-user>PRIVATE</mention-user> |\n## 5. 기타\n<toggle>변경 기록</toggle>"
 
 
+@pytest.fixture(autouse=True)
+def notion_output_root(monkeypatch, tmp_path):
+    import recon.notion_normalize as normalize
+    monkeypatch.setattr(normalize, "OUT_ROOT", tmp_path, raising=False)
+
+
 def raw(body=BODY, props=None, **changes):
     return json.dumps({"text": "<properties>" + json.dumps(PROPS if props is None else props) + "</properties>\n<content>" + body + "</content>", **changes})
 
@@ -622,3 +628,105 @@ def test_snapshot_revalidation_failure_removes_committed_folder(monkeypatch, tmp
         write_snapshot({ENTRY.doc_id: text}, out, datetime.now(timezone.utc))
     assert len(calls) == 2
     assert not out.exists() and list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("boundary", ["allowlist", "snapshot"])
+@pytest.mark.parametrize("location", ["absolute", "traversal", "sibling-prefix", "root"])
+def test_notion_paths_reject_outside_root(monkeypatch, tmp_path, boundary, location):
+    import recon.notion_normalize as normalize
+    root = tmp_path / "out"
+    monkeypatch.setattr(normalize, "OUT_ROOT", root)
+    candidates = {
+        "absolute": tmp_path / "outside",
+        "traversal": root / ".." / "outside",
+        "sibling-prefix": tmp_path / "out-other" / "outside",
+        "root": root,
+    }
+    path = candidates[location]
+    with pytest.raises(NotionReadError, match="^notion: invalid_path$"):
+        if boundary == "allowlist":
+            load_allowlist(path)
+        else:
+            text = to_knowledge_text(NotionFetch.from_response(raw(), ENTRY.doc_id), ENTRY)
+            write_snapshot({ENTRY.doc_id: text}, path, datetime.now(timezone.utc))
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("boundary", ["allowlist", "snapshot"])
+@pytest.mark.parametrize("target_inside", [False, True])
+def test_notion_paths_reject_symlink_parents(monkeypatch, tmp_path, boundary, target_inside):
+    import recon.notion_normalize as normalize
+    root = tmp_path / "out"
+    root.mkdir()
+    monkeypatch.setattr(normalize, "OUT_ROOT", root)
+    target = (root if target_inside else tmp_path) / "target"
+    target.mkdir()
+    link = root / "link"
+    link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(NotionReadError, match="^notion: invalid_path$"):
+        if boundary == "allowlist":
+            load_allowlist(link / "allow.yaml")
+        else:
+            text = to_knowledge_text(NotionFetch.from_response(raw(), ENTRY.doc_id), ENTRY)
+            write_snapshot({ENTRY.doc_id: text}, link / "snapshot", datetime.now(timezone.utc))
+    assert list(target.iterdir()) == []
+
+
+def test_allowlist_rejects_symlink_file(monkeypatch, tmp_path):
+    import recon.notion_normalize as normalize
+    monkeypatch.setattr(normalize, "OUT_ROOT", tmp_path)
+    target = tmp_path / "target.yaml"
+    target.write_text("PRIVATE", encoding="utf-8")
+    link = tmp_path / "allow.yaml"
+    link.symlink_to(target)
+    with pytest.raises(NotionReadError, match="^notion: invalid_path$"):
+        load_allowlist(link)
+    assert target.read_text() == "PRIVATE"
+
+
+@pytest.mark.parametrize("boundary", ["allowlist", "snapshot"])
+def test_notion_paths_reject_symlink_root(monkeypatch, tmp_path, boundary):
+    import recon.notion_normalize as normalize
+    target = tmp_path / "actual"
+    target.mkdir()
+    root = tmp_path / "out"
+    root.symlink_to(target, target_is_directory=True)
+    monkeypatch.setattr(normalize, "OUT_ROOT", root)
+    with pytest.raises(NotionReadError, match="^notion: invalid_path$"):
+        if boundary == "allowlist":
+            load_allowlist(root / "allow.yaml")
+        else:
+            text = to_knowledge_text(NotionFetch.from_response(raw(), ENTRY.doc_id), ENTRY)
+            write_snapshot({ENTRY.doc_id: text}, root / "snapshot", datetime.now(timezone.utc))
+    assert list(target.iterdir()) == []
+
+
+def test_allowed_relative_path_is_resolved(monkeypatch, tmp_path):
+    import recon.notion_normalize as normalize
+    root = tmp_path / "out"
+    root.mkdir()
+    monkeypatch.setattr(normalize, "OUT_ROOT", root)
+    monkeypatch.chdir(tmp_path)
+    from pathlib import Path
+    path = Path("out/allow.yaml")
+    path.write_text(f"data_source_id: {SOURCE}\nentries:\n  - doc_id: synthetic-checklist\n    page_id: {PAGE}\n    kind: template\n    section: 4. 체크리스트\n")
+    assert load_allowlist(path) == ALLOW
+    text = to_knowledge_text(NotionFetch.from_response(raw(), ENTRY.doc_id), ENTRY)
+    snapshot = write_snapshot({ENTRY.doc_id: text}, Path("out/snapshot"), datetime.now(timezone.utc))
+    assert snapshot == root / "snapshot" and snapshot.is_absolute()
+    assert len(load_knowledge(snapshot).docs) == 1
+
+
+def test_tag_extraction_preserves_content_whitespace():
+    body = "\n\n  合成 body\n\t\n"
+    payload = "<properties>\n " + json.dumps(PROPS) + " \n</properties><content>\n" + body + "</content>"
+    fetch = NotionFetch.from_response(json.dumps({"text": payload}), ENTRY.doc_id)
+    assert fetch.content == body
+    assert fetch.properties.doc_id == ENTRY.doc_id
+
+
+@pytest.mark.parametrize("suffix", ["  ", "\t  ", "\r"])
+def test_section_and_child_headings_with_trailing_whitespace(suffix):
+    body = BODY.replace("## 4. 체크리스트", "## 4. 체크리스트" + suffix).replace("### 준비", "### 준비" + suffix)
+    text = to_knowledge_text(NotionFetch.from_response(raw(body), ENTRY.doc_id), ENTRY)
+    assert text.split("---\n", 2)[2].startswith("## 준비" + suffix + "\n")
