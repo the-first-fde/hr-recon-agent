@@ -207,7 +207,7 @@ class Manifest(_Strict):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 
-RunLimit = Literal["partial_range", "fake_mapper", "call_budget_exceeded", "draft_disabled", "draft_cache_miss",
+RunLimit = Literal["partial_range", "fake_mapper", "call_budget_exceeded", "draft_disabled", "draft_cache_miss", "draft_failed",
                    "freshness_failed",
                    "custom_component"]
 

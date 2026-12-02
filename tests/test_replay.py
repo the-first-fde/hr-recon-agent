@@ -529,6 +529,39 @@ def test_run_summary_marks_draft_cache_miss(misses, limits):
     assert run.limits == limits
 
 
+@pytest.mark.parametrize("failures,misses,limits", [
+    (0, 0, []), (2, 0, ["draft_failed"]), (1, 1, ["draft_cache_miss", "draft_failed"])])
+def test_run_summary_marks_draft_failed(failures, misses, limits):
+    # E5-08: 프롬프트 읽기 · 클라이언트 실패로 빠진 제안이 있으면 측정으로 쓰지 않는다
+    from types import SimpleNamespace
+    from eval.replay import _run_summary
+    drafter = SimpleNamespace(cache_misses=misses, failures=failures)
+    run = _run_summary(date(2026, 8, 10), date(2026, 11, 23), "18:00", "pipeline", None, drafter, "anthropic", [])
+    assert run.limits == limits
+
+
+def test_run_summary_counts_only_this_run(tmp_path):
+    # #95 리뷰 P3: 같은 매퍼 · 초안 인스턴스로 다시 돌려도 이전 실행의 누적값으로 limits · 호출 수가 잡히지 않는다
+    from types import SimpleNamespace
+    from eval.replay import _run_summary
+    from recon.output import RunSummary, run_summary_path
+    drafter = SimpleNamespace(cache_misses=3, failures=2, client=SimpleNamespace(model="m"))
+    mapper = SimpleNamespace(mode="cached", meter=SimpleNamespace(total_calls=5), blocked_events=1,
+                             cache=SimpleNamespace(hits=4, writes=1))
+    run_dir = tmp_path / "pipeline"
+    replay(FakeCollector(), RULES, date(2026, 8, 10), date(2026, 11, 23), runner=baseline.run,
+           runner_name="pipeline", run_dir=run_dir, mapper=mapper, mapper_name="m", drafter=drafter,
+           drafter_mode="cached")
+    run = RunSummary.model_validate_json(run_summary_path(run_dir).read_text(encoding="utf-8"))
+    assert run.limits == []
+    assert (run.api_calls, run.blocked_events, run.cache_hits, run.cache_writes) == (0, 0, 0, 0)
+
+    since = {"draft_failures": 2, "draft_cache_misses": 3}
+    drafter.failures, drafter.cache_misses = 3, 3          # 이번 실행에서 실패 1건만 늘었다
+    run = _run_summary(date(2026, 8, 10), date(2026, 11, 23), "18:00", "pipeline", None, drafter, "cached", [], since)
+    assert run.limits == ["draft_failed"]
+
+
 def test_client_exception_is_not_cached_and_keeps_response_order(tmp_path):
     # 타임아웃 같은 클라이언트 예외는 저장하지 않고 순번도 쓰지 않는다. 다음 성공 응답이 첫 자리에 저장되고,
     # cached 는 예외를 재현하지 않는다 (그 호출이 저장 응답을 받는다) — 재현 범위 밖이라는 경계
