@@ -12,6 +12,11 @@ from recon.judge import KST
 from recon.knowledge import KnowledgeBase, KnowledgeDoc
 from recon.models import Case
 from recon.output import ChangeProposal, Decision
+from scripts import build_knowledge
+
+
+def test_title_field_is_in_build_knowledge_fields():
+    assert module.TITLE_FIELD in build_knowledge.FIELDS
 
 
 def instant(day=10):
@@ -612,24 +617,75 @@ def test_e814_r2_pending_judgement_does_not_recalculate(kb, monkeypatch, decline
 
 @pytest.mark.parametrize('method', ['field_contains', 'field_values'])
 @pytest.mark.parametrize('baseline_value', ['', '   ', ' (v1). '])
-@pytest.mark.parametrize('matches_draft', [False, True])
-def test_e814_r3_empty_baseline_requires_matching_draft(kb, method, baseline_value, matches_draft):
+def test_e814_r3_empty_baseline_of_real_row_counts_as_change(kb, method, baseline_value):
     old = kb.docs[0].model_copy(update={
         'body': OLD.replace('| HR | original |', f'| HR | {baseline_value} |')})
     knowledge = KnowledgeBase((old,) + kb.docs[1:])
-    expected = 'safer setup' if matches_draft else 'different draft'
-    p = e814_pending(proposal(method, fields={'비고': expected}))
+    p = e814_pending(proposal(method, fields={'비고': 'different draft'}))
 
     result = module.reflect(p, knowledge, [], {}, instant(11), {})
 
     assert result.reflection.observed_version == 'v2'
     assert result.reflection.observed == '비고: safer setup (v2).'
-    if matches_draft:
-        assert result.reflection.status == '반영됨'
-        assert result.judgement == '확정' and result.reason is None
-        assert result.reflection.reason is None
+    assert result.reflection.status == '반영됨'
+    assert result.judgement == '확정' and result.reason is None
+    assert result.reflection.reason is None
+
+
+@pytest.mark.parametrize('method', ['field_contains', 'field_values'])
+@pytest.mark.parametrize('title', ['', '   ', ' (v1). ', None])
+@pytest.mark.parametrize('matches_draft', [False, True])
+def test_e817_empty_approximate_row_requires_matching_draft(kb, method, title, matches_draft):
+    body = OLD.replace('| HR | original |', '| HR |   |')
+    if title is None:
+        body = body.replace('| 항목 |', '| 제목 |')
     else:
-        assert result.reflection.status == ('확인 필요' if method == 'field_contains' else '남음')
+        body = body.replace('| Setup |', f'| {title} |')
+    old = kb.docs[0].model_copy(update={'body': body})
+    knowledge = KnowledgeBase((old,) + kb.docs[1:])
+    p = e814_pending(proposal(method, fields={
+        '비고': 'safer setup' if matches_draft else 'different draft'}))
+    result = module.reflect(p, knowledge, [], {}, instant(11), {})
+    expected = '반영됨' if matches_draft else '확인 필요' if method == 'field_contains' else '남음'
+    assert result.reflection.status == expected
+    if not matches_draft:
         assert (result.judgement, result.reason) == (p.judgement, p.reason)
-        if method == 'field_contains':
-            assert result.reflection.reason
+
+
+@pytest.mark.parametrize('method', ['field_contains', 'field_values'])
+@pytest.mark.parametrize('today_value', ['', '   ', ' (v2). '])
+def test_e817_empty_today_cell_is_not_a_change(kb, method, today_value):
+    old = kb.docs[0].model_copy(update={
+        'body': OLD.replace('| HR | original |', '| HR |   |')})
+    today = kb.docs[1].model_copy(update={
+        'body': NEW.replace('safer setup (v2).', today_value)})
+    knowledge = KnowledgeBase((old, today) + kb.docs[2:])
+    p = e814_pending(proposal(method, fields={'비고': 'different draft'}))
+    result = module.reflect(p, knowledge, [], {}, instant(11), {})
+    assert result.reflection.status == '남음'
+    assert (result.judgement, result.reason) == (p.judgement, p.reason)
+
+
+@pytest.mark.parametrize('method', ['field_contains', 'field_values'])
+@pytest.mark.parametrize('all_changed', [False, True])
+def test_e817_empty_baseline_requires_all_designated_cells_to_change(kb, method, all_changed):
+    old = kb.docs[0].model_copy(update={
+        'body': OLD.replace('| HR | original |', '| HR |   |')})
+    today = kb.docs[1].model_copy(update={
+        'body': NEW.replace('| Setup | HR |', '| Setup | Other |') if all_changed else NEW})
+    knowledge = KnowledgeBase((old, today) + kb.docs[2:])
+    p = e814_pending(proposal(method, fields={'비고': 'different draft', '담당': 'Third'}))
+    result = module.reflect(p, knowledge, [], {}, instant(11), {})
+    expected = '반영됨' if all_changed else '확인 필요' if method == 'field_contains' else '남음'
+    assert result.reflection.status == expected
+
+
+@pytest.mark.parametrize('method', ['field_contains', 'field_values'])
+def test_e817_filled_cell_still_requires_later_template(kb, method):
+    old = kb.docs[0].model_copy(update={
+        'body': OLD.replace('| HR | original |', '| HR |   |')})
+    today = kb.docs[1].model_copy(update={'effective_from': old.effective_from})
+    knowledge = KnowledgeBase((old, today) + kb.docs[2:])
+    p = proposal(method, fields={'비고': 'different draft'})
+    result = module._field_check(p, knowledge, instant(11).date(), today)
+    assert result.status == ('확인 필요' if method == 'field_contains' else '남음')
