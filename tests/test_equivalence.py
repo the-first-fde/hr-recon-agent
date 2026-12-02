@@ -741,3 +741,62 @@ def test_cli_rejects_outside_input_before_comparison(inputs, tmp_path, monkeypat
             flag, str(tmp_path.parent / "outside-checkout")]
     assert eq.main(argv) == 2
     assert capsys.readouterr().err.strip() == "invalid_path"
+
+
+def unsafe_client_path(tmp_path, kind):
+    if kind == "outside":
+        return tmp_path.parent / "outside-client-checkout"
+    if kind == "parent":
+        return tmp_path / "data" / ".." / "mock"
+    link = tmp_path / "client-input-link"
+    try:
+        link.symlink_to(tmp_path / "data", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlink creation unavailable")
+    return link
+
+
+@pytest.mark.parametrize("argument", ["mock_dir", "knowledge_dir", "rules_path"])
+@pytest.mark.parametrize("kind", ["outside", "parent", "link"])
+def test_compare_clients_rejects_inputs_before_reading(inputs, tmp_path, monkeypatch,
+                                                       argument, kind):
+    mock, knowledge, rules, out = inputs
+    kwargs = dict(mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                  out_root=out / "client", schedule=[instant()])
+    kwargs[argument] = unsafe_client_path(tmp_path, kind)
+    monkeypatch.setattr(eq, "input_fingerprints",
+                        lambda *a: pytest.fail("must reject before any input reads"))
+    with pytest.raises(ValueError, match="^invalid_path$"):
+        eq.compare_clients(**kwargs)
+
+
+@pytest.mark.parametrize("flag", ["--mock", "--knowledge", "--rules"])
+@pytest.mark.parametrize("kind", ["outside", "parent", "link"])
+def test_client_cli_rejects_inputs_before_comparison(inputs, tmp_path, monkeypatch,
+                                                     capsys, flag, kind):
+    mock, knowledge, rules, out = inputs
+    monkeypatch.setattr(eq, "compare_clients",
+                        lambda **kwargs: pytest.fail("must reject before comparison"))
+    destination = out / "client-reports"
+    destination.mkdir()
+    report = destination / "report.json"
+    report.write_text("previous", encoding="utf-8", newline="\n")
+    argv = ["--step", "client", "--mock", str(mock), "--knowledge", str(knowledge),
+            "--rules", str(rules), "--out", str(destination),
+            flag, str(unsafe_client_path(tmp_path, kind))]
+    assert eq.main(argv) == 2
+    assert report.read_text(encoding="utf-8") == "previous"
+    assert capsys.readouterr().out.strip() == "equivalence: comparison_failed"
+
+
+@pytest.mark.parametrize("kind", ["outside", "parent", "link"])
+def test_live_client_cli_rejects_knowledge_before_reading(inputs, tmp_path, monkeypatch,
+                                                        capsys, kind):
+    _, _, _, out = inputs
+    monkeypatch.setattr(eq, "load_knowledge",
+                        lambda *a: pytest.fail("must reject before knowledge reads"))
+    monkeypatch.setattr(eq, "compare_live_clients",
+                        lambda *a, **k: pytest.fail("must reject before model calls"))
+    assert eq.main(["--step", "client", "--live", "--knowledge",
+                    str(unsafe_client_path(tmp_path, kind)), "--out", str(out / "live")]) == 2
+    assert capsys.readouterr().out.strip() == "equivalence: comparison_failed"

@@ -590,7 +590,9 @@ def compare_clients(*, mock_dir: Path, knowledge_dir: Path, out_root: Path,
     from recon.llm_langchain import LangChainDraftClient
 
     out_root = output_path(out_root)
-    _no_links(knowledge_dir)
+    mock_dir = input_path(mock_dir)
+    knowledge_dir = input_path(knowledge_dir)
+    rules_path = input_path(rules_path)
     cache = mock_dir / "llm_cache"
     decisions = mock_dir / "decisions.jsonl"
     inputs = input_fingerprints(mock_dir, rules_path, cache, decisions)
@@ -706,11 +708,14 @@ def compare_live_clients(pairs, *, clients=None, max_calls=4) -> dict:
 
 def _client_main(args):
     try:
+        knowledge_dir = input_path(args.knowledge)
+        if not args.live:
+            mock_dir = input_path(args.mock)
+            rules_path = input_path(args.rules)
         destination = output_path(args.out or ROOT / "out/e825/client")
         destination.mkdir(parents=True, exist_ok=True)
         if args.live:
-            _no_links(args.knowledge)
-            kb = load_knowledge(args.knowledge)
+            kb = load_knowledge(knowledge_dir)
             pairs = []
             for source_id, version in (("ga-procedure", "v3"), ("ai-security-guide", "v3.1")):
                 source = kb.get(source_id)[0]
@@ -720,8 +725,8 @@ def _client_main(args):
             payload = {"mode": "live", "cases": [report], "network_calls": report["calls"]}
         else:
             work = Path(tempfile.mkdtemp(prefix="execution-", dir=destination))
-            report = compare_clients(mock_dir=args.mock, knowledge_dir=args.knowledge,
-                                     rules_path=args.rules, out_root=work).to_dict()
+            report = compare_clients(mock_dir=mock_dir, knowledge_dir=knowledge_dir,
+                                     rules_path=rules_path, out_root=work).to_dict()
             payload = {"mode": "fixed", "cases": [report], "network_calls": 0}
         _atomic_text(destination / "report.json", json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
         _atomic_text(destination / "report.md", "# E8-25 모델 호출부 비교\n\n```json\n" +
