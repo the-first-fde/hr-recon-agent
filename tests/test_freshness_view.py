@@ -9,7 +9,7 @@ import pytest
 
 from recon.output import (REFLECTION_STATUSES, RETRO_STATUSES, ReflectionCheck, StatusFile, freshness_path,
                           status_path, write_json)
-from ui.freshness_data import (REFLECTION_COLORS, REFLECTION_ORDER, SAMPLE_DIR, available_sources, case_progress,
+from ui.freshness_data import (retro_units, REFLECTION_COLORS, REFLECTION_ORDER, SAMPLE_DIR, available_sources, case_progress,
                                check_text, day_headline, day_label, draft_copy_label, filter_proposals, load_source, proposal_rows,
                                retro_rows, signal_label, sort_proposals, timeline, where)
 from ui.viewer_data import ROOT, source_signature
@@ -68,8 +68,10 @@ def test_retro_rows_before_and_after(src):
     assert {(r["항목"], r["체크리스트 반영"], r["기한"]) for r in before} == {("(새 항목, 번호 전)", "확인 필요", "미정")}
     assert all(r["이유"] for r in before)                                      # 확인 필요 이유를 그대로 보여 준다
     after = retro_rows(src.days[D19].proposals, {("E-15", "ON-32"): "진행 중 · 기한 11-25"})
-    assert [(r["항목"], r["체크리스트 반영"], r["진행 (온보딩 상태)"]) for r in after] == [
-        ("ON-30", "반영됨", ""), ("ON-32", "반영됨", "진행 중 · 기한 11-25")]
+    assert [(r["입사자"], r["항목"], r["체크리스트 반영"], r["진행 (온보딩 상태)"]) for r in after] == [
+        ("채다온 (E-15)", "ON-30", "반영됨", ""), ("채다온 (E-15)", "ON-32", "반영됨", "진행 중 · 기한 11-25"),
+        ("하윤슬 (S-01)", "ON-30", "반영됨", ""), ("하윤슬 (S-01)", "ON-32", "반영됨", "")]   # 진행은 케이스별로만 붙는다
+    assert (retro_units(before), retro_units(after), retro_units([])) == ("2명 · 4건", "2명 · 4건", "0명 · 0건")   # 새 항목 제안 2개 × 2명
 
 
 _EMPTY = {"item_id": None, "expect_present": None, "keywords": [], "fields": {}, "version": None, "text": None}

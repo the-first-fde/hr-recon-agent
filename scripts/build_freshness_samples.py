@@ -69,11 +69,17 @@ def proposals(day: date, tpl_version: str) -> list[ChangeProposal]:
                               reason=None if sure else RAG_ONLY, retro=list(retro), reflection=reflection)
 
     def retro(new_id):
-        if done:   # 11-19: 채다온 체크리스트도 v3.2 로 바뀌어 새 항목이 생김. 기한은 담당자가 11-25 로 정함
-            return [RetroTarget(case_id="E-15", name="채다온", item_id=new_id, due=date(2026, 11, 25), status="반영됨",
-                                reason=None, evidence_refs=["cases:E-15#template_history", f"rules/evidence_rules.yaml#{new_id}"])]
-        return [RetroTarget(case_id="E-15", name="채다온", item_id=None, due=None, status="확인 필요",
-                            reason="새 항목이라 소급 기한 규칙이 없음 — 담당자가 기한을 정해야 함", evidence_refs=["cases:E-15#start_on", "cases:E-15#template_history"])]
+        # 소급 대상 2명: 채다온(데이터팩) · 하윤슬(정상 비교 케이스, 합성 가명 · E1-06). 둘 다 11-18 에 수습 중 (12-02 팀 확정).
+        # 채점 정답(데이터팩)은 채다온 1명이다 — 이 샘플은 화면 기준값이고 실측이 아니다 (docs/08 6절)
+        people = (("E-15", "채다온"), ("S-01", "하윤슬"))
+        if done:   # 11-19: 입사자 체크리스트도 v3.2 로 바뀌어 새 항목이 생김. 기한은 담당자가 11-25 로 정함
+            return [RetroTarget(case_id=cid, name=name, item_id=new_id, due=date(2026, 11, 25), status="반영됨",
+                                reason=None, evidence_refs=[f"cases:{cid}#template_history", f"rules/evidence_rules.yaml#{new_id}"])
+                    for cid, name in people]
+        return [RetroTarget(case_id=cid, name=name, item_id=None, due=None, status="확인 필요",
+                            reason="새 항목이라 소급 기한 규칙이 없음 — 담당자가 기한을 정해야 함",
+                            evidence_refs=[f"cases:{cid}#start_on", f"cases:{cid}#template_history"])
+                for cid, name in people]
 
     def tpl(observed_before, observed_after, new_id=None):
         return refl("반영됨", day, "v3.2", observed_after, new_id) if done \

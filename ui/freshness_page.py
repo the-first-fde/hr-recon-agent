@@ -24,7 +24,7 @@ from pydantic import ValidationError  # noqa: E402
 from ui.freshness_data import (DAY_BUTTONS_MAX, FLOW_STEPS, OP_LABELS, REFLECTION_BADGES,  # noqa: E402
                                REFLECTION_COLORS, REFLECTION_ORDER, FreshnessSource, available_sources, case_progress,
                                change_text, check_text, day_headline, day_label, draft_copy_label, filter_proposals,
-                               knowledge_label, load_source, proposal_rows, retro_rows, signal_label, sort_proposals,
+                               knowledge_label, load_source, proposal_rows, retro_rows, retro_units, signal_label, sort_proposals,
                                timeline, where)
 from ui.viewer_data import RUNNER_LABELS, cell_css, fmt_date, kst, source_signature  # noqa: E402
 
@@ -119,13 +119,14 @@ with left_box.container(border=True):
     c1, c2, c3 = st.columns(3)
     c1.metric("남음", summary.reflection["남음"], help="원본에 아직 반영되지 않은 초안")
     c2.metric("확인 필요", summary.reflection["확인 필요"], help="원본이 초안과 다르게 바뀌어 담당자가 봐야 함")
-    c3.metric("소급 확인", retro_open, help="진행 중 입사자 체크리스트에 아직 없거나 기한이 정해지지 않음")
+    c3.metric("소급 확인 (건)", retro_open,
+              help="입사자 × 항목 단위. 진행 중 입사자 체크리스트에 아직 없거나 기한이 정해지지 않음. 사람 수는 「소급 대상」 탭")
 with right_box.container(border=True):
     st.markdown("**끝난 일**")
     c1, c2, c3 = st.columns(3)
     c1.metric("반영됨", summary.reflection["반영됨"])
     c2.metric("반영 안 함", summary.reflection["반영하지 않음"], help="담당자가 반영하지 않기로 정한 초안 (다시 묻지 않음)")
-    c3.metric("소급 반영됨", summary.retro["반영됨"])
+    c3.metric("소급 반영됨 (건)", summary.retro["반영됨"], help="입사자 × 항목 단위. 사람 수는 「소급 대상」 탭")
 
 shown = sort_proposals(filter_proposals(doc.proposals, reflection=reflection, judgement=judgement))
 try:
@@ -135,7 +136,7 @@ except (OSError, json.JSONDecodeError, ValidationError, ValueError) as e:   # �
     st.warning("같은 날 status.json 을 이 결과와 이을 수 없어 소급 대상의 「진행」 칸을 비웁니다.")
     st.caption(f"{type(e).__name__}: {str(e).splitlines()[0][:200]}")
 retro = retro_rows(doc.proposals, progress)
-tab_list, tab_detail, tab_retro = st.tabs(["목록", "초안 상세", f"소급 대상 ({len(retro)})"])
+tab_list, tab_detail, tab_retro = st.tabs(["목록", "초안 상세", f"소급 대상 ({retro_units(retro)})"])
 
 with tab_list:
     st.caption(f"{len(shown)} / {len(doc.proposals)} 곳 · 확인 필요 → 남음 → 반영하지 않음 → 반영됨 순")
@@ -205,7 +206,8 @@ with tab_detail:
             st.dataframe(_style(pd.DataFrame(steps), "반영 확인"), hide_index=True, width="stretch")
 
 with tab_retro:
-    st.caption("바뀐 내용이 생기기 전에 온보딩을 시작해 진행 중에 새로 챙겨야 하는 사람. 「체크리스트 반영」은 그 사람"
+    st.caption("바뀐 내용이 생기기 전에 온보딩을 시작해 진행 중에 새로 챙겨야 하는 사람. 한 줄은 입사자 한 명의 항목 하나. "
+               "「체크리스트 반영」은 그 사람"
                " 체크리스트에 항목이 생겼는지, 「진행」은 같은 날 온보딩 상태 판정(status.json)입니다")
     if retro:
         st.dataframe(_style(pd.DataFrame(retro), "체크리스트 반영"), hide_index=True, width="stretch")
