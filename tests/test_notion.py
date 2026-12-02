@@ -69,6 +69,41 @@ def authorize(session):
     capture(session, QUERY, query_args(), rows())
 
 
+@pytest.mark.parametrize(("tool", "args", "reason"), [
+    ("PRIVATE-tool", {"PRIVATE": PAGE}, "tool_not_allowed"),
+    (QUERY, {"data": {"PRIVATE": SOURCE}}, "query_args"),
+    (QUERY, None, "query_args"),
+    (FETCH, {"id": PAGE, "PRIVATE": SOURCE}, "fetch_args"),
+    (FETCH, {"id": "PRIVATE"}, "fetch_args"),
+    (FETCH, {"id": None}, "fetch_args"),
+    (FETCH, {"id": "33333333-3333-4333-8333-333333333333"}, "fetch_not_allowlisted"),
+    (FETCH, {"id": PAGE}, "fetch_before_query"),
+])
+def test_guard_denial_reason_is_sanitized_and_preserved(tool, args, reason, caplog):
+    caplog.set_level(logging.DEBUG)
+    session = ReadSession(ALLOW)
+    assert pre(session, tool, args)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    error = session.error
+    assert error.doc_id == "notion"
+    assert error.code == "tool_denied:" + reason
+    assert str(error) == "notion: tool_denied:" + reason
+    assert all(value not in str(error) + caplog.text for value in ("PRIVATE", PAGE, SOURCE, "33333333-3333-4333-8333-333333333333"))
+    for later_tool, later_args in [(QUERY, query_args()), (FETCH, {"id": PAGE}), ("Bash", {})]:
+        assert pre(session, later_tool, later_args)["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert session.error is error
+    with pytest.raises(NotionReadError) as caught:
+        session.finish()
+    assert caught.value is error
+
+
+@pytest.mark.parametrize("payload", [None, {}, {"tool_name": QUERY}])
+def test_malformed_guard_input_is_unexpected(payload):
+    session = ReadSession(ALLOW)
+    result = asyncio.run(session.guard_tool(payload))
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert str(session.error) == "notion: tool_denied:unexpected"
+
+
 @pytest.mark.parametrize("person", [None, "", [], "[]"])
 def test_empty_person_property_allows_fetch(person):
     session = ReadSession(ALLOW)
@@ -689,7 +724,7 @@ def test_fetch_id_rejects_noncanonical_forms(identifier):
     session = ReadSession(ALLOW)
     authorize(session)
     assert pre(session, FETCH, {"id": identifier})["hookSpecificOutput"]["permissionDecision"] == "deny"
-    with pytest.raises(NotionReadError, match="tool_denied"):
+    with pytest.raises(NotionReadError, match="^notion: tool_denied:fetch_args$"):
         session.finish()
 
 
@@ -725,7 +760,7 @@ def test_hooks_fail_closed_on_unexpected_exception(monkeypatch, method):
     monkeypatch.setattr(session, "_query", explode)
     if method == "guard_tool":
         assert pre(session, QUERY, query_args())["hookSpecificOutput"]["permissionDecision"] == "deny"
-        code = "tool_denied"
+        code = "tool_denied:unexpected"
     else:
         capture(session, QUERY, query_args(), rows())
         code = "invalid_tool_result"
