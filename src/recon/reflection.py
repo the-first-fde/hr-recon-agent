@@ -10,7 +10,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from recon.drafter import TITLE_FIELD, row_cells
-from recon.freshness import Impact, ImpactCandidate, retro_targets
+from recon.freshness import Impact, ImpactCandidate, judge_impacts, retro_targets
 from recon.judge import KST
 from recon.knowledge import KnowledgeBase, KnowledgeError
 from recon.mapper import redact
@@ -129,6 +129,18 @@ def _field_check(proposal, kb, day, template):
                for key, value in check.fields.items()]
     if all(matches):
         return _result(day, template, status='반영됨', observed=observed)
+    if proposal.op == 'modify':
+        try:
+            old = _baseline(proposal, kb, day)
+        except KnowledgeError:
+            old = None
+        old_cells = row_cells(old, check.item_id) if old is not None else None
+        if (old is not None and template.effective_from > old.effective_from
+                and old_cells is not None and not (set(check.fields) - old_cells.keys())
+                and all(normalize_text(old_cells[key])
+                        and normalize_text(old_cells[key]) != normalize_text(cells[key])
+                        for key in check.fields)):
+            return _result(day, template, status='반영됨', observed=observed)
     if check.method == 'field_values':
         return _result(day, template, observed=observed)
     def previous(old):
@@ -223,6 +235,18 @@ def _rebuild(proposal, reflection, kb, cases, rules, as_of):
             'new_item_id': None, 'decision': None})
         retro = proposal.retro
     data.update(reflection=reflection, retro=retro)
+    if reflection.status == '반영됨':
+        data.update(judgement='확정', reason=None)
+    elif proposal.judgement == '확정':
+        candidate = ImpactCandidate(
+            proposal.source.doc_id, proposal.source.version, proposal.target.doc_id,
+            proposal.target.item_id, proposal.target.section, proposal.op, 'candidate',
+            tuple(proposal.evidence_refs))
+        impacts = judge_impacts([candidate], kb, as_of)
+        if impacts:
+            data.update(judgement=impacts[0].judgement, reason=impacts[0].reason)
+        else:
+            data.update(judgement='확인 필요', reason='영향 판정 근거 지식 판을 관측할 수 없음')
     return ChangeProposal.model_validate(data)
 
 

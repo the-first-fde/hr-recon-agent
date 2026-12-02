@@ -225,6 +225,15 @@ def test_r1_cache_miss_does_not_retry_and_reports_code(kb, caplog):
     assert "PRIVATE CACHE ERROR" not in caplog.text
 
 
+def test_cache_misses_are_counted_for_run_summary(kb):
+    # E5-07: 리플레이가 run.json limits 에 draft_cache_miss 를 남기도록 건너뛴 횟수를 센다
+    miss, hit = Drafter(FakeClient(LookupError("x"))), Drafter(FakeClient())
+    for _ in range(2):
+        miss.draft(kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0])
+    hit.draft(kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0])
+    assert (miss.cache_misses, hit.cache_misses) == (2, 0)
+
+
 @pytest.mark.parametrize("response,code,exception", [
     (RuntimeError("PRIVATE CLIENT ERROR"), "draft_client_failed", "RuntimeError"),
     ('{"drafts": [', "draft_schema_failed", "ValidationError"),

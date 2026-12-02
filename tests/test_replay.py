@@ -519,6 +519,16 @@ def test_run_summary_of_direct_call_names_custom_parts(tmp_path):
     assert run.limits == ["draft_disabled", "custom_component"]
 
 
+@pytest.mark.parametrize("misses,limits", [(0, []), (3, ["draft_cache_miss"])])
+def test_run_summary_marks_draft_cache_miss(misses, limits):
+    # E5-07: 저장된 초안이 없어 건너뛴 지식 개정이 있으면 제안이 빠진 실행이다 → 측정으로 쓰지 않는다
+    from types import SimpleNamespace
+    from eval.replay import _run_summary
+    drafter = SimpleNamespace(cache_misses=misses)
+    run = _run_summary(date(2026, 8, 10), date(2026, 11, 23), "18:00", "pipeline", None, drafter, "cached", [])
+    assert run.limits == limits
+
+
 def test_client_exception_is_not_cached_and_keeps_response_order(tmp_path):
     # 타임아웃 같은 클라이언트 예외는 저장하지 않고 순번도 쓰지 않는다. 다음 성공 응답이 첫 자리에 저장되고,
     # cached 는 예외를 재현하지 않는다 (그 호출이 저장 응답을 받는다) — 재현 범위 밖이라는 경계

@@ -27,7 +27,7 @@ DRAFT_MODEL = "claude-sonnet-5-5"
 DRAFT_MAX_TOKENS = 4096
 _LOG = logging.getLogger(__name__)
 _ROW = re.compile(r"^\|\s*(ON-\d{2})\s*\|")
-_ANSWER_MARKERS = ("ground_truth/", "labels.jsonl")
+ANSWER_MARKERS = ("ground_truth/", "labels.jsonl")
 _CONTEXT_CODES = frozenset({"knowledge_access_denied", "future_knowledge", "answer_markers",
                             "private_template_columns"})
 _STOP_REASONS = frozenset({"end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal"})
@@ -139,7 +139,7 @@ def _guard_document(doc: KnowledgeDoc, as_of: date | None) -> None:
         raise ContextError("future_knowledge")
     values = (doc.id, doc.source, str(doc.path), doc.body)
     if any(marker in value.replace("\\", "/").casefold()
-           for value in values for marker in _ANSWER_MARKERS):
+           for value in values for marker in ANSWER_MARKERS):
         raise ContextError("answer_markers")
 
 
@@ -252,6 +252,7 @@ class Drafter:
         if max_attempts < 1:
             raise ValueError("max_attempts must be positive")
         self.client, self.max_attempts = client, max_attempts
+        self.cache_misses = 0   # 저장된 초안이 없어 건너뛴 횟수. 리플레이가 run.json limits 에 남긴다 (E5-07)
 
     def draft(self, source: KnowledgeDoc, template: KnowledgeDoc, *,
               as_of: date | None = None) -> DraftOutcome:
@@ -269,6 +270,7 @@ class Drafter:
                 result = _parse_envelope(self.client.complete(system, user))
             except LookupError as error:
                 _LOG.warning("draft_cache_miss exception=%s", type(error).__name__)
+                self.cache_misses += 1
                 return DraftOutcome((), (), self.client.model, PROMPT_VERSION, attempt)
             except ValidationError as error:
                 _LOG.warning("draft_schema_failed exception=%s", type(error).__name__)
