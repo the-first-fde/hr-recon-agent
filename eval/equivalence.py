@@ -686,7 +686,7 @@ def _client_main(args):
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--step", choices=["source", "client"], default="source")
+    parser.add_argument("--step", choices=["source", "client", "trace"], default="source")
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--max-calls", type=int, default=4)
     parser.add_argument("--rules", type=Path, default=ROOT / "rules/evidence_rules.yaml")
@@ -697,6 +697,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", type=Path)
     parser.add_argument("--via", choices=["mcp", "snapshot"], default="mcp")
     args = parser.parse_args(argv)
+    if args.step == "trace":
+        from eval.equivalence_trace import main as trace_main
+        return trace_main(args)
     if args.step == "client":
         return _client_main(args)
     if args.live:

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 import sys
 from pathlib import Path
 
@@ -17,37 +17,54 @@ from recon.collectors import MockCollector
 from recon.drafter import AnthropicDraftClient, CachedClient, Drafter
 from recon.notion_live import LiveRunError, run_live
 from recon.reflection import DEFAULT_DECISIONS
+from recon.tracing import CountingClient, NullTracer, make_tracer
 
 
 _LOG = logging.getLogger(__name__)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, *, client_factory: Callable | None = None,
+         tracing_env: Mapping[str, str] | None = None) -> int:
     parser = argparse.ArgumentParser(description='Notion 관측 → 자료 최신화 결과')
     parser.add_argument('--snapshots', type=Path, default=ROOT / 'out/notion/snapshots')
     parser.add_argument('--runs', type=Path, default=ROOT / 'out/notion/runs')
     parser.add_argument('--mock', type=Path, required=True)
     parser.add_argument('--decisions', type=Path)
     parser.add_argument('--drafter', choices=('none', 'cached', 'anthropic'), default='cached')
+    parser.add_argument('--trace', choices=('none', 'langsmith'), default='none')
     args = parser.parse_args(argv)
+    tracer = NullTracer()
     try:
+        tracer = make_tracer(args.trace, client_factory=client_factory, environ=tracing_env)
         collector = MockCollector(args.mock)
         rules = yaml.safe_load((ROOT / 'rules/evidence_rules.yaml').read_text(encoding='utf-8'))
         drafter = None
         if args.drafter != 'none':
             inner = AnthropicDraftClient() if args.drafter == 'anthropic' else None
-            drafter = Drafter(CachedClient(inner, args.mock / 'llm_cache'))
-        result = run_live(args.snapshots, args.runs, collector, rules, drafter,
-                          args.decisions if args.decisions is not None
-                          else args.mock / DEFAULT_DECISIONS.name,
-                          rules_version=f"evidence_rules v{rules['version']} · template {rules['template']}")
+            drafter = Drafter(CountingClient(CachedClient(inner, args.mock / 'llm_cache'), tracer))
+        with tracer.span('freshness'):
+            try:
+                result = run_live(args.snapshots, args.runs, collector, rules, drafter,
+                                  args.decisions if args.decisions is not None
+                                  else args.mock / DEFAULT_DECISIONS.name,
+                                  rules_version=f"evidence_rules v{rules['version']} · template {rules['template']}")
+            except LiveRunError as error:
+                tracer.fail(error.code)
+                raise
+            except Exception:
+                tracer.fail('engine_failed')
+                raise
     except LiveRunError as error:
+        tracer.fail(error.code)
         print(str(error), file=sys.stderr)
         return 1
     except Exception as error:
+        tracer.fail('engine_failed')
         _LOG.debug('%s', type(error).__name__)
         print('live_run_failed', file=sys.stderr)
         return 1
+    finally:
+        tracer.close()
     if result is not None:
         print(f'freshness: {result}')
     else:
