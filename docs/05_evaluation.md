@@ -89,6 +89,24 @@ M4가 "알림이 아니라 대사"를 보여 주는 숫자다. 예를 들어 ON-
 | 섞지 않는 것 | — | 합성 회신 · 합성 DM 을 리플레이 입력에 넣지 않는다. `blocked_dm.jsonl` 은 차단 검증용이라 수집기가 읽지 않는다 |
 | 보고 | 테스트 통과 여부 | `out/score.md` 수치 + 관측 불가 사례 표 |
 
+### 측정 결과 (2026-12-02, main `3ec8012`)
+
+전체 기간 리플레이(엔진 `--mapper cached --drafter cached` · 기준선 `--runner baseline`) 11-23 18:00 → `python -m eval.score --compare out/replay/baseline`. 실행 조건 충족(`full_range` · 상태와 관련된 `limits` 없음 · API 호출 0) → **측정**.
+
+| 지표 | 엔진 | 기준선 (체크박스만 믿음) | 목표 |
+|---|---|---|---|
+| M1 상태 일치 (전체 56) | **54/56 (96%)** | 45/56 (80%) | 90% 이상 |
+| M1 상태 일치 (자동 37) | **37/37 (100%)** | 30/37 (81%) | 100% |
+| M2 완료일 일치 | 45/47 (96%) | 45/47 (96%) | 95% 이상 |
+| M3 선행일 (ON-38 · 24 · 15) | 3건 모두 관측 불가 | — | 관측 불가 (값이 나오면 오류 신호) |
+| M4 체크박스 오류일 | 1 (ON-03) | — | — |
+| M5 오탐 (등급 B) | 1 | — | 0 |
+
+- **엔진만 틀린 2건은 모두 2절 관측 불가 사례다**: ON-15(흔적 없음 → 09-03 체크로 늦게 완료) · ON-38(총무 개인 메시지 → 09-14 체크로 늦게 완료). M2 를 놓친 2건도 같은 항목이다. 정답은 고치지 않는다.
+- **기준선만 틀린 11건**: ON-04 · 07 · 09 · 13 · 24 · 32 · 40 · 46 · 49 · 52 · 53. 체크박스는 ☑ 면 완료, ☐ 면 예정만 알아서 늦게 완료(6) · 지연(3) · 진행 중(2)을 놓친다. 이 차이가 「체크박스 대신 흔적으로 판정」의 효과다.
+- **M5 1건**: ON-31 막힘 신호의 근거 `05#6-06-1`(09-02 「PC 보안 초대 메일을 받지 못했습니다」)을 라벨(데이터팩 05 체크리스트 칸)은 ON-15 로 적었다. 팀 설계(E4-03)는 이 글을 ON-31 막힘으로 기대하므로 라벨과 설계가 다른 곳이다. 채점은 라벨 그대로 1로 센다. 등급 B 는 막힘 신호만 만들어 상태에는 영향이 없다 (02 5절).
+- **M4 는 엔진이 본 값**이다: `days_wrong` 합(07 4절)이라 엔진이 볼 수 없는 개인 메시지 구간(ON-38 09-03 ~ 09-13 등)은 들어가지 않는다. 정답에는 날짜별 표가 없어 「실제」 오류일은 따로 계산하지 않는다. 기준선은 체크박스를 그대로 믿어 정의상 0 이다.
+
 ## 4. 실행
 
 ```bash
@@ -98,7 +116,7 @@ python -m eval.replay                       # E5-01 엔진(pipeline.run), 08-10 
 python -m eval.replay --runner baseline     # 체크박스만 믿는 기준선 → out/replay/baseline/
 python -m eval.replay --mapper anthropic    # E5-04 매퍼 실호출(상한 --max-calls 20) · 응답을 data/mock/llm_cache 에 저장
 python -m eval.replay --mapper cached       # 저장한 응답만으로 같은 결과를 다시 낸다. 없는 응답이 있으면 멈춘다
-python -m eval.score  --truth data/ground_truth/chae_daon_2026-11-23.csv   # E5-02
+python -m eval.score --compare out/replay/baseline   # E5-02 M1~M5 → out/score.json · out/score.md (3절)
 python scripts/build_freshness_truth.py --supplement data/raw/보충   # E8-08 정답 (6절)
 python -m eval.freshness_score              # 마지막 날 freshness.json 채점 → out/freshness_score.md
 ```
@@ -169,6 +187,8 @@ python -m eval.freshness_score              # 마지막 날 freshness.json 채�
 - v3.2 의 「고칠 곳 7(체크리스트 양식 5 · 온보딩 페이지 양식 1 · 규정 페이지 1) · 소급 1명 · ON-30 · ON-32 기한 11-25」(docs/08 6절)는 **기준값**이다. 엔진이 이 값을 냈다는 것이 측정 결과다.
 
 ### 최종 측정 (2026-12-02, main `8b30c2f`)
+
+> main `3ec8012`(제출 직전)에서 다시 돌려 날짜별 `status.json` · `freshness.json` 이 모두 같고(`generated_at` 제외) 아래 숫자도 같다.
 
 재현 명령 (데이터팩 · 보충 자료 · 지식 데이터가 로컬에 있을 때):
 
