@@ -448,3 +448,49 @@ def test_e813_r2_previous_run_date_uses_kst(kb):
     client = FakeClient()
     assert build(kb, client, previous, 11, KnowledgeOnlyCollector()) is None
     assert not client.calls
+
+
+def test_e818_last_run_catches_missed_knowledge_revision(kb):
+    client = FakeClient()
+    result = build_freshness(
+        KnowledgeOnlyCollector(), {}, kb, instant(11), prev=None,
+        last_run=date(2026, 2, 9), drafter=Drafter(client),
+        runner='pipeline', rules_version='synthetic')
+    proposal, = result.proposals
+    assert proposal.source.effective_from == date(2026, 2, 10)
+    assert proposal.signal_id is None and len(client.calls) == 1
+    assert FreshnessFile.model_validate_json(result.model_dump_json()) == result
+
+    first_run_client = FakeClient()
+    assert build(kb, first_run_client, day=11, collector=KnowledgeOnlyCollector()) is None
+    assert not first_run_client.calls
+
+
+def test_e818_previous_freshness_takes_priority_over_last_run(kb):
+    client = FakeClient()
+    result = build_freshness(
+        KnowledgeOnlyCollector(), {}, kb, instant(11),
+        prev=e813_r2_previous_run(instant(9)), last_run=date(2026, 2, 10),
+        drafter=Drafter(client), runner='pipeline', rules_version='synthetic')
+    proposal, = result.proposals
+    assert proposal.source.effective_from == date(2026, 2, 10)
+    assert len(client.calls) == 1
+
+
+@pytest.mark.parametrize('last_run', [date(2026, 2, 11), date(2026, 2, 12)])
+@pytest.mark.parametrize('effective_day', [10, 11])
+def test_e818_same_or_future_last_run_selects_only_today(kb, last_run, effective_day):
+    knowledge = KnowledgeBase(tuple(
+        doc.model_copy(update={'effective_from': date(2026, 2, effective_day)})
+        if doc.id == 'sample-policy' else doc for doc in kb.docs))
+    client = FakeClient()
+    result = build_freshness(
+        KnowledgeOnlyCollector(), {}, knowledge, instant(11), prev=None,
+        last_run=last_run, drafter=Drafter(client),
+        runner='pipeline', rules_version='synthetic')
+    if effective_day == 11:
+        proposal, = result.proposals
+        assert proposal.source.effective_from == date(2026, 2, 11)
+        assert len(client.calls) == 1
+    else:
+        assert result is None and not client.calls
