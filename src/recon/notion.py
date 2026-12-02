@@ -143,21 +143,35 @@ class ReadSession:
 
     async def guard_tool(self, input, tool_use_id=None, context=None):
         decision = "deny"
+        reason = "unexpected"
         try:
             if self.error:
                 raise ValueError
             name, args = input["tool_name"], input["tool_input"]
             if name == QUERY_TOOL:
-                self._query(args)
+                try:
+                    self._query(args)
+                except ValueError:
+                    reason = "query_args"
+                    raise
             elif name == FETCH_TOOL:
-                entry = self._entry(args)
+                try:
+                    entry = self._entry(args)
+                except ValueError:
+                    reason = "fetch_args"
+                    raise
+                except StopIteration:
+                    reason = "fetch_not_allowlisted"
+                    raise
                 if entry.doc_id not in self.rows:
+                    reason = "fetch_before_query"
                     raise ValueError
             else:
+                reason = "tool_not_allowed"
                 raise ValueError
             decision = "allow"
         except Exception:
-            self.error = self.error or NotionReadError("notion", "tool_denied")
+            self.error = self.error or NotionReadError("notion", "tool_denied:" + reason)
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision}}
 
     async def capture(self, input, tool_use_id=None, context=None):

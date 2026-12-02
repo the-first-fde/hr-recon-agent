@@ -20,7 +20,7 @@ from recon.collectors import Collector, MockCollector, is_collectable
 from recon.context import CandidateItem
 from recon.pipeline import RuleCandidates, _answer_marker, _timestamp, candidates_for
 from recon import knowledge
-from recon.mapper import (AnthropicClient, LlmClient, Mapper, MappingOutcome, OutcomeStatus, PROMPT_VERSION,
+from recon.mapper import (AnthropicClient, LlmClient, Mapper, MappingOutcome, NoCandidateCause, OutcomeStatus, PROMPT_VERSION,
                           should_map)
 from recon.models import Case, Event
 from recon.output import write_json
@@ -44,6 +44,7 @@ class EvalRow(BaseModel):
     candidate_ids: tuple[str, ...] = ()
     status: Literal[OutcomeStatus, "no_rule_candidate"]
     reason_code: str | None = None
+    no_candidate_cause: NoCandidateCause | None = None
     item_id: str | None = None
     signal: str | None = None
     confidence: float | None = Field(default=None, ge=0, le=1)
@@ -64,6 +65,7 @@ class EvalSummary(BaseModel):
     purpose: str = "기능 검증 (실제 LLM 성과 아님)"
     set_counts: dict[str, int]
     status_counts: dict[str, int]
+    no_candidate_causes: dict[str, int] = Field(default_factory=dict)
     dataset_llm_calls: dict[str, int]
     total_llm_calls: int
     matched: int
@@ -174,6 +176,7 @@ def _map_row(mapper: Mapper, event: Event, case: Case, candidates: Sequence[Cand
                    candidate_ids=tuple(c.item_id for c in candidates),
                    status="rejected" if blocked else outcome.status,
                    reason_code="call_budget_exceeded" if blocked else outcome.reason_code,
+                   no_candidate_cause=None if blocked else outcome.no_candidate_cause,
                    attempts=outcome.attempts, llm_calls=meter.total_calls - before,
                    item_id=result.item_id if result else None,
                    signal=result.signal if result else None,
@@ -247,6 +250,8 @@ def score(rows: Sequence[EvalRow], expected: Mapping[str, tuple[str, str]], *,
         purpose=purpose or ("기능 검증 (실제 LLM 성과 아님)" if mode == "fake" else "실제 LLM 측정"),
         set_counts=dict(Counter(r.dataset for r in rows)),
         status_counts=dict(Counter(r.status for r in rows)), dataset_llm_calls=dict(calls),
+        no_candidate_causes=dict(Counter(r.no_candidate_cause for r in rows
+                                         if r.no_candidate_cause is not None)),
         total_llm_calls=sum(calls.values()), matched=len(hits), missed=len(set(expected) - hits),
         false_positives=sum(expected.get(r.event_ref) != (r.item_id, r.signal) for r in adopted),
         on38_seen=sum((r.dataset != "blocked_dm" and "ON-38" in r.candidate_ids)
@@ -400,7 +405,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     write_json(summary, folder / "summary.json")
     (folder / "summary.md").write_text(
-        "# 매퍼 평가\n\n" + summary.purpose + "\n\n```json\n" + summary.model_dump_json(indent=2)
+        "# 매퍼 평가\n\n" + summary.purpose + "\n\nno_candidate 원인별 건수: "
+        + (", ".join(f"{cause}={count}" for cause, count in sorted(summary.no_candidate_causes.items()))
+           or "없음")
+        + "\n\n```json\n" + summary.model_dump_json(indent=2)
         + "\n```\n", encoding="utf-8", newline="\n")
     return 0
 

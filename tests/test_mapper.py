@@ -549,3 +549,66 @@ def test_anthropic_adapter_request_budget_without_network(monkeypatch):
         "messages": [{"role": "user", "content": "synthetic-user"}],
     }]
     assert exited == [True]
+
+
+@pytest.mark.parametrize("case_null,item_null,signal,cause", [
+    (True, True, "done", "case_and_item_null"),
+    (True, True, "unrelated", "case_and_item_null"),
+    (False, True, "done", "item_null"),
+    (False, True, "unrelated", "item_null"),
+    (True, False, "done", "case_null"),
+    (True, False, "unrelated", "case_null"),
+    (False, False, "unrelated", "unrelated"),
+])
+@pytest.mark.parametrize("retry", [False, True])
+def test_no_candidate_cause_priority_and_privacy(
+        mapping_inputs, caplog, case_null, item_null, signal, cause, retry):
+    raw = response(case=None if case_null else "가상새봄",
+                   item_id=None if item_null else "ON-01", signal=signal,
+                   quote="PRIVATE_QUOTE_SENTINEL", reason="PRIVATE_REASON_SENTINEL")
+    client = FakeClient(*(["invalid json"] if retry else []), raw)
+    with caplog.at_level(logging.INFO, logger="recon.mapper"):
+        outcome = mapper_for(client).map(**mapping_inputs)
+    assert (outcome.status, outcome.reason_code, outcome.result) == ("rejected", "no_candidate", None)
+    assert outcome.no_candidate_cause == cause
+    assert outcome.attempts == len(client.calls) == 1 + int(retry)
+    assert f"no_candidate_cause={cause}" in caplog.text
+    for marker in ("PRIVATE_QUOTE_SENTINEL", "PRIVATE_REASON_SENTINEL"):
+        assert marker not in caplog.text + outcome.model_dump_json()
+
+
+@pytest.mark.parametrize("path,changes,status,reason,attempts", [
+    ("normal", {}, "accepted", None, 1),
+    ("normal", {"confidence": 0.1}, "needs_review", None, 1),
+    ("normal", {"item_id": "ON-02", "case": None}, "rejected", "item_not_allowed", 1),
+    ("normal", {"case": "다른가상인", "item_id": None}, "rejected", "case_not_allowed", 1),
+    ("normal", {"signal": "invalid"}, "rejected", "signal_not_allowed", 1),
+    ("normal", {"quote": "없는 합성 인용"}, "rejected", "quote_not_in_input", 1),
+    ("filtered", {}, "filtered", "not_mappable", 0),
+    ("context", {}, "rejected", "context_error", 0),
+    ("client", {}, "rejected", "client_error", 2),
+    ("invalid", {}, "rejected", "invalid_response", 2),
+])
+def test_other_outcomes_have_no_candidate_cause(
+        mapping_inputs, path, changes, status, reason, attempts):
+    options = dict(mapping_inputs)
+    if path == "filtered":
+        options["event"] = options["event"].model_copy(update={"kind": "dm"})
+    elif path == "context":
+        options["candidates"] = []
+    raw = (RuntimeError("PRIVATE_FAILURE") if path == "client" else
+           "invalid json" if path == "invalid" else response(**changes))
+    client = FakeClient(raw, raw)
+    outcome = mapper_for(client).map(**options)
+    assert (outcome.status, outcome.reason_code, outcome.attempts) == (status, reason, attempts)
+    assert outcome.no_candidate_cause is None
+    assert len(client.calls) == attempts
+    assert (outcome.result is not None) == (status in {"accepted", "needs_review"})
+
+
+def test_no_candidate_cause_rejects_free_text():
+    from recon.mapper import MappingOutcome
+
+    with pytest.raises(ValidationError):
+        MappingOutcome(status="rejected", reason_code="no_candidate", event_ref="synthetic",
+                       model="fake", attempts=1, no_candidate_cause="PRIVATE_FREE_TEXT")
