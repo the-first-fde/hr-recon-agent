@@ -116,7 +116,7 @@ def test_mock_main_keeps_links_on_normalization_failure(tmp_path, monkeypatch, c
     if broken == 'target':
         raw['guide'] = b.mcp_fixture(knowledge(body='<!-- unsupported -->').docs[0], entries.entries[1])
     (tmp_path / 'mock.yaml').write_text(entries.model_dump_json(), encoding='utf-8')
-    monkeypatch.setattr(p, 'load_allowlist', lambda path: entries)
+    monkeypatch.setattr(b, 'load_allowlist', lambda path: entries)
     async def fetch(allowlist):
         assert allowlist == entries
         return raw
@@ -157,13 +157,14 @@ from pathlib import Path
 from eval import kms_link_probe as p
 from recon import notion_normalize
 from recon.notion import load_allowlist as real_load_allowlist
-from eval.equivalence import input_path as real_input_path
+from eval import kms_rag_baseline as b
+real_selector = b._select_input
 validated = set()
-def checked(path):
-    result = real_input_path(path)
+def checked(path, *, missing_ok=False):
+    result = real_selector(path, missing_ok=missing_ok)
     validated.add(result)
     return result
-p.input_path = checked
+b._select_input = checked
 socket.create_connection = lambda *a, **k: (_ for _ in ()).throw(AssertionError("network forbidden"))
 socket.socket.connect = lambda *a, **k: (_ for _ in ()).throw(AssertionError("network forbidden"))
 assert notion_normalize.OUT_ROOT != p.LINK_OUT_ROOT
@@ -171,7 +172,7 @@ def load(path):
     assert path == Path(sys.argv[3]).resolve()
     assert path in validated
     return real_load_allowlist(path)
-p.load_allowlist = load
+b.load_allowlist = load
 async def fetch(allow):
     return {e.doc_id: json.dumps({"text": "<properties>" + json.dumps({"문서 ID":e.doc_id, "판":"v1", "적용일":"2026-01-01", "제목":"Synthetic", "AI 열람":"읽어도 됨"}) + "</properties><content>" + (("## " + e.section + "\\nSynthetic") if e.section else "Synthetic") + "</content>"}) for e in allow.entries}
 p.fetch_pages = fetch
@@ -211,7 +212,7 @@ def test_link_output_rejects_links_and_outside(tmp_path, monkeypatch, symlink_or
 
 @pytest.mark.parametrize('flag', ['--labels', '--allowlist'])
 def test_link_cli_rejects_unregistered_input_before_open(tmp_path, monkeypatch, flag):
-    from eval import equivalence as eq
+    from eval import equivalence as eq, kms_rag_baseline as b
     from recon import notion_normalize
     root = tmp_path / 'checkout'
     root.mkdir()
@@ -224,7 +225,7 @@ def test_link_cli_rejects_unregistered_input_before_open(tmp_path, monkeypatch, 
     foreign.write_bytes(labels.read_bytes())
     def forbidden(*args, **kwargs):
         pytest.fail('unregistered input must be rejected before loading/fetching')
-    monkeypatch.setattr(p, 'load_allowlist', forbidden)
+    monkeypatch.setattr(b, 'load_allowlist', forbidden)
     read_text, read_bytes = Path.read_text, Path.read_bytes
     def guard(method):
         def read(path, *args, **kwargs):
@@ -239,7 +240,7 @@ def test_link_cli_rejects_unregistered_input_before_open(tmp_path, monkeypatch, 
 
 
 def test_link_cli_uses_only_selected_input_paths(tmp_path, monkeypatch, capsys):
-    from eval import equivalence as eq
+    from eval import equivalence as eq, kms_rag_baseline as b
     checkout = tmp_path / 'checkout'
     checkout.mkdir()
     monkeypatch.setattr(eq, '_checkout_roots', lambda: (checkout,))
@@ -250,14 +251,15 @@ def test_link_cli_uses_only_selected_input_paths(tmp_path, monkeypatch, capsys):
     allowlist = checkout / 'selected-allowlist.yaml'
     allowlist.write_text(allow().model_dump_json(), encoding='utf-8')
     originals = (tmp_path / 'unselected-labels.json', tmp_path / 'unselected-allowlist.yaml')
-    def checked(path):
-        return {originals[0]: labels, originals[1]: allowlist}[path]
-    monkeypatch.setattr(p, 'input_path', checked)
+    selector = b._select_input
+    def checked(path, *, missing_ok=False):
+        return {originals[0]: labels, originals[1]: allowlist}.get(path) or selector(path, missing_ok=missing_ok)
+    monkeypatch.setattr(b, '_select_input', checked)
     def load(path):
         assert path == allowlist
         # Its out-only policy is covered by the real cross-worktree test.
         return Allowlist.model_validate_json(path.read_text(encoding='utf-8'))
-    monkeypatch.setattr(p, 'load_allowlist', load)
+    monkeypatch.setattr(b, 'load_allowlist', load)
     async def fetch(entries):
         assert entries == allow()
         return {'guide': json.dumps({'text': '<properties>' + json.dumps({'문서 ID': 'guide', '판': 'v1', '적용일': '2026-01-01', '제목': 'Synthetic', 'AI 열람': '읽어도 됨'}) + '</properties><content>Synthetic</content>'})}
@@ -275,3 +277,17 @@ def test_link_cli_uses_only_selected_input_paths(tmp_path, monkeypatch, capsys):
     report = json.loads((checkout / 'out/report/report.json').read_text(encoding='utf-8'))
     assert report['normalization']['guide']['status'] == 'valid'
     assert capsys.readouterr().err == ''
+
+
+def test_link_main_delegates_input_loading(tmp_path, monkeypatch, capsys):
+    from eval import kms_rag_baseline as b
+    monkeypatch.setattr(p, 'LINK_OUT_ROOT', tmp_path / 'out')
+    called = []
+    def read(labels, allowlist):
+        called.append((labels, allowlist))
+        raise ValueError('invalid_path')
+    monkeypatch.setattr(b, 'read_link_inputs', read, raising=False)
+    labels, allowlist = tmp_path / 'labels.json', tmp_path / 'allow.yaml'
+    assert p.main(['--labels', str(labels), '--allowlist', str(allowlist), '--as-of', '2026-11-23', '--out', str(tmp_path / 'out/report')]) == 2
+    assert called == [(labels, allowlist)]
+    assert capsys.readouterr().err.strip() == 'link_probe_input_error'

@@ -506,11 +506,12 @@ def test_cli_files_are_checked_by_input_path_before_each_read(out, tmp_path, mon
         targets.update(snapshot.iterdir())
         argv += ['--snapshots', str(snapshot)]
     validated = set()
+    selector = b._select_input
     def checked(path, *, missing_ok=False):
-        result = eq.input_path(path, missing_ok=missing_ok)
+        result = selector(path, missing_ok=missing_ok)
         validated.add(result)
         return result
-    monkeypatch.setattr(b, 'input_path', checked, raising=False)
+    monkeypatch.setattr(b, '_select_input', checked, raising=False)
     read_text, read_bytes = Path.read_text, Path.read_bytes
     def guarded(method):
         def read(path, *args, **kwargs):
@@ -541,7 +542,7 @@ def test_traceable_uses_selected_paths_before_stat(out, tmp_path, monkeypatch):
         assert missing_ok
         return {original: selected, source_argument: source, data: data}[path]
     monkeypatch.setattr(b, 'DATA_ROOT', data)
-    monkeypatch.setattr(b, 'input_path', checked)
+    monkeypatch.setattr(b, '_select_input', checked)
     monkeypatch.setattr(Path, 'is_file', guarded)
     assert b._traceable(doc(path=original, source='data/source.md'), {doc().id})
 
@@ -558,7 +559,7 @@ def test_header_uses_only_selected_fixture_path(out, tmp_path, monkeypatch):
     def checked(path, *, missing_ok=False):
         assert path == original and missing_ok
         return selected
-    monkeypatch.setattr(b, 'input_path', checked)
+    monkeypatch.setattr(b, '_select_input', checked)
     monkeypatch.setattr(Path, 'is_file', guarded)
     header = b.report_header(knowledge=kb(doc(path=original)), labels_hash='a' * 64, observations=[])
     assert header['fixture'] == {selected.name: hashlib.sha256(selected.read_bytes()).hexdigest()}
@@ -570,3 +571,77 @@ def test_optional_source_and_fixture_absence_remain_non_success(out, tmp_path):
     assert result['status'] == 'different'
     assert result['documents'][0]['source_traceable'] == [False, False]
     assert b.report_header(knowledge=kb(doc(path=missing)), labels_hash='a' * 64, observations=[])['fixture'] == {}
+
+
+@pytest.mark.parametrize('case,missing_ok,expected', [
+    ('file', False, 'file'), ('missing', True, None), ('missing', False, 'reject'),
+    ('middle', True, 'reject'), ('parent', False, 'reject'),
+    ('outside', False, 'reject'), ('prefix', False, 'reject'),
+])
+def test_local_selector_keeps_listing_boundaries(tmp_path, monkeypatch, case, missing_ok, expected):
+    from eval import equivalence as eq
+    root = tmp_path / 'checkout'
+    root.mkdir()
+    file = root / 'file'
+    file.write_text('synthetic', encoding='utf-8')
+    monkeypatch.setattr(eq, '_checkout_roots', lambda: (root,))
+    monkeypatch.setattr(eq, 'input_path', lambda *a, **k: pytest.fail('local selector must not delegate sanitization'))
+    paths = {'file': file, 'missing': root / 'missing', 'middle': root / 'missing/file',
+             'parent': root / 'folder/../file', 'outside': tmp_path / 'file',
+             'prefix': tmp_path / 'checkout-other/file'}
+    if expected == 'reject':
+        with pytest.raises(ValueError, match='^invalid_path$'):
+            b._select_input(paths[case], missing_ok=missing_ok)
+    else:
+        result = b._select_input(paths[case], missing_ok=missing_ok)
+        assert result == (file if expected == 'file' else None)
+
+
+@pytest.mark.parametrize('kind', ['middle', 'dangling', 'nested'])
+def test_local_selector_rejects_links(tmp_path, monkeypatch, symlink_or_skip, kind):
+    from eval import equivalence as eq
+    root = tmp_path / 'checkout'
+    root.mkdir()
+    target = tmp_path / 'target'
+    target.mkdir()
+    (target / 'file').write_text('synthetic', encoding='utf-8')
+    monkeypatch.setattr(eq, '_checkout_roots', lambda: (root,))
+    symlink_or_skip(root / 'link', target if kind != 'dangling' else tmp_path / 'absent', target_is_directory=True)
+    path = root if kind == 'nested' else root / 'link/file'
+    with pytest.raises(ValueError, match='^invalid_path$'):
+        b._select_input(path, missing_ok=True)
+
+
+def test_local_selector_returns_listing_spelling_without_realpath(tmp_path, monkeypatch):
+    import os
+    from eval import equivalence as eq
+    root = tmp_path / 'checkout'
+    root.mkdir()
+    selected = root / 'MiXeD.json'
+    selected.write_text('{}', encoding='utf-8')
+    monkeypatch.setattr(eq, '_checkout_roots', lambda: (root,))
+    monkeypatch.setattr(os.path, 'normcase', lambda value: str(value).lower())
+    monkeypatch.setattr(os.path, 'realpath', lambda *a, **k: pytest.fail('argument must not reach realpath'))
+    assert b._select_input(root / 'mixed.json') == selected
+
+
+def test_read_link_inputs_returns_validated_memory_values(out, tmp_path, monkeypatch):
+    import hashlib
+    from recon.notion import AllowEntry, Allowlist
+    knowledge, labels = inputs(out, tmp_path)
+    allow = Allowlist(data_source_id='00000000-0000-0000-0000-000000000002',
+                     entries=(AllowEntry(doc_id='guide', kind='policy', page_id='00000000-0000-0000-0000-000000000001'),))
+    allow_file = out / 'allow.yaml'
+    allow_file.write_text(allow.model_dump_json(), encoding='utf-8')
+    aliases = (tmp_path / 'unselected-labels', tmp_path / 'unselected-allow')
+    selector = b._select_input
+    seen = []
+    def selected(path, *, missing_ok=False):
+        seen.append(path)
+        return {aliases[0]: labels, aliases[1]: allow_file}.get(path) or selector(path, missing_ok=missing_ok)
+    monkeypatch.setattr(b, '_select_input', selected)
+    actual_labels, digest, actual_allow = b.read_link_inputs(*aliases)
+    assert seen[:2] == list(aliases)
+    assert actual_labels == json.loads(labels.read_text(encoding='utf-8'))['scenarios']
+    assert digest == hashlib.sha256(labels.read_bytes()).hexdigest()
+    assert actual_allow == allow

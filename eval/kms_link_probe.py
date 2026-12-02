@@ -18,9 +18,9 @@ from uuid import UUID
 
 import yaml
 
-from eval.equivalence import WINDOWS_DEVICES, _no_links, input_path
+from eval.equivalence import WINDOWS_DEVICES, _no_links
 from recon.knowledge import KnowledgeBase, KnowledgeDoc
-from recon.notion import Allowlist, fetch_pages, load_allowlist
+from recon.notion import Allowlist, fetch_pages
 from recon.notion_normalize import NotionFetch, NotionReadError, _is_junction, to_knowledge_text
 
 _UUID = r"(?:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32})"
@@ -176,7 +176,7 @@ def _write_report(destination: Path, payload: dict) -> None:
 
 def main(argv=None) -> int:
     """Human-run live entry point. Never persist the raw MCP responses."""
-    from eval.kms_rag_baseline import SCENARIOS, lock_labels, run_scenario, score, search_view, validate_labels, verify_labels
+    from eval.kms_rag_baseline import SCENARIOS, read_link_inputs, run_scenario, score, search_view, verify_labels
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--allowlist', type=Path, required=True)
@@ -187,12 +187,7 @@ def main(argv=None) -> int:
     try:
         destination = link_output_path(args.out)
         destination.mkdir(parents=True, exist_ok=True)
-        labels_path = input_path(args.labels)
-        allowlist_path = input_path(args.allowlist)
-        digest = lock_labels(labels_path)
-        labels = json.loads(labels_path.read_text(encoding='utf-8'))['scenarios']
-        validate_labels(labels)
-        allow = load_allowlist(allowlist_path)
+        labels, digest, allow = read_link_inputs(args.labels, args.allowlist)
         raw = asyncio.run(fetch_pages(allow))
         refs = {e.doc_id: extract_link_targets(raw[e.doc_id]) for e in allow.entries}
         texts, normalization, fetches, metadata_docs = {}, {}, {}, []
@@ -230,7 +225,7 @@ def main(argv=None) -> int:
                 classification=classifications[entry.doc_id][i - 1], normalized_text=texts.get(entry.doc_id))
                 for entry in allow.entries for i, link in enumerate(refs[entry.doc_id], 1)]
         result = run_scenario(kb, SCENARIOS[0])
-        verify_labels(labels_path, digest)
+        verify_labels(args.labels, digest)
         recall = score([result], labels)
         query = recall['queries']['R1']
         missing = bool(query['documents']['missed'][5] or query['rows']['missed'][5])

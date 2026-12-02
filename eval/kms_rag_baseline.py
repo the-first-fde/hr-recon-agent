@@ -6,17 +6,19 @@ from dataclasses import dataclass
 from datetime import date, datetime
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 
-from eval.equivalence import _atomic_text, build_synthetic_snapshots, input_path, mcp_fixture, output_path
+from eval import equivalence
+from eval.equivalence import _atomic_text, build_synthetic_snapshots, mcp_fixture, output_path
 from eval.retrieval_eval import KS, RetrievedRun, audit_candidates, score_recall
 from recon.judge import KST
 from recon.knowledge import KnowledgeBase, KnowledgeDoc, KnowledgeError, load_knowledge
-from recon.notion import AllowEntry
+from recon.notion import AllowEntry, Allowlist, load_allowlist
 from recon.notion_live import LiveRunError, fold, load_observations
 from recon.notion_normalize import NotionFetch, NotionReadError, to_knowledge_text, write_snapshot
 from recon.retriever import RetrievalQuery, retrieve, retrieve_paragraphs
@@ -51,6 +53,41 @@ SCENARIOS = (
     Scenario('R4', date(2026, 11, 23), RetrievalQuery(keywords=('법인카드', '출장비 정산'))),
 )
 SCHEDULE = tuple(datetime(2026, m, d, 9, tzinfo=KST) for m, d in ((8, 10), (9, 3), (11, 19)))
+
+
+# Sonar의 모듈 경계 정화 추적 한계 때문에 #123의 목록 선택을 이 모듈에 유지한다.
+def _select_input(path: Path, *, missing_ok: bool = False) -> Path | None:
+    """Select input paths from checkout directory listings, never from the argument."""
+    try:
+        path = Path(path)
+        if ".." in path.parts:
+            raise ValueError("invalid_path")
+        parts = Path(os.path.abspath(path)).parts
+        names = tuple(os.path.normcase(part) for part in parts)
+        for checkout in equivalence._checkout_roots():
+            root = Path(os.path.abspath(checkout))
+            prefix = tuple(os.path.normcase(part) for part in root.parts)
+            if names[:len(prefix)] != prefix:
+                continue
+            current = root
+            for index in range(len(prefix), len(parts)):
+                with os.scandir(current) as entries:
+                    entry = next((entry for entry in entries
+                                  if os.path.normcase(entry.name) == names[index]), None)
+                if entry is None:
+                    if missing_ok and index == len(parts) - 1:
+                        return None
+                    raise ValueError("invalid_path")
+                current = Path(entry.path)
+                if entry.is_symlink() or (hasattr(current, "is_junction")
+                                          and current.is_junction()):
+                    raise ValueError("invalid_path")
+            # Retain rejection of links inside input directories as well.
+            equivalence._no_links(current)
+            return current
+    except (ValueError, OSError):
+        pass
+    raise ValueError("invalid_path") from None
 
 
 def _hash(value: str) -> str:
@@ -132,10 +169,10 @@ def _traceable(doc: KnowledgeDoc, allowed) -> bool:
     # The source is resolved through a validated datapack file, never exported.
     if not doc.source.startswith('data/'):
         return False
-    path = input_path(doc.path, missing_ok=True)
+    path = _select_input(doc.path, missing_ok=True)
     if path is None or not path.is_file():
         return False
-    source = input_path(DATA_ROOT.parent / doc.source, missing_ok=True)
+    source = _select_input(DATA_ROOT.parent / doc.source, missing_ok=True)
     return source is not None and source.is_relative_to(DATA_ROOT) and source.is_file()
 
 
@@ -310,13 +347,24 @@ def link_loss_count(raw: str, normalized_text: str) -> int:
 
 
 def lock_labels(path: Path) -> str:
-    path = input_path(path)
+    path = _select_input(path)
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def verify_labels(path: Path, digest: str) -> None:
     if lock_labels(path) != digest:
         raise ValueError('labels_changed')
+
+
+def read_link_inputs(labels: Path, allowlist: Path) -> tuple[dict, str, Allowlist]:
+    """Read validated link inputs here so the link module handles memory values."""
+    labels_path = _select_input(labels)
+    allowlist_path = _select_input(allowlist)
+    digest = lock_labels(labels_path)
+    values = json.loads(labels_path.read_text(encoding='utf-8'))['scenarios']
+    validate_labels(values)
+    allow = load_allowlist(allowlist_path)
+    return values, digest, allow
 
 
 def _sha(root: Path) -> str:
@@ -328,7 +376,7 @@ def _sha(root: Path) -> str:
 def report_header(*, knowledge: KnowledgeBase, labels_hash: str, observations) -> dict:
     fixture = {}
     for doc in knowledge.docs:
-        path = input_path(doc.path, missing_ok=True)
+        path = _select_input(doc.path, missing_ok=True)
         if path is not None and path.is_file():
             fixture[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
     return {'main_sha': MAIN_SHA, 'branch_sha': _sha(ROOT), 'live_sha': _sha(LIVE_ROOT),
@@ -380,16 +428,16 @@ def _synthetic(kb: KnowledgeBase, work: Path):
 
 def _live(snapshot: Path, work: Path):
     """Stage exactly one read-only observation under the loader's permitted out root."""
-    snapshot = input_path(snapshot)
+    snapshot = _select_input(snapshot)
     if not snapshot.is_dir():
         raise ValueError('single_observation_required')
-    manifest = input_path(snapshot / 'manifest.json', missing_ok=True)
+    manifest = _select_input(snapshot / 'manifest.json', missing_ok=True)
     if manifest is None or not manifest.is_file():
         raise ValueError('single_observation_required')
     staged = work / 'live' / 'observation'
     staged.mkdir(parents=True)
     for source in sorted(snapshot.iterdir()):
-        source = input_path(source)
+        source = _select_input(source)
         if source.is_file() and (source.suffix == '.md' or source.name == 'manifest.json'):
             # Only the path selected from trusted directory listings is read.
             (staged / source.name).write_text(source.read_text(encoding='utf-8'), encoding='utf-8', newline='\n')
@@ -410,16 +458,16 @@ def main(argv=None) -> int:
         parser.error('--via snapshot requires --side syn')
     try:
         destination = output_path(args.out)
-        previous_report = (input_path(destination / 'report.json', missing_ok=True)
+        previous_report = (_select_input(destination / 'report.json', missing_ok=True)
                            if args.side == 'syn' and destination.is_dir() else None)
         if previous_report is not None:
             previous = json.loads(previous_report.read_text(encoding='utf-8'))
             if previous.get('side') != 'syn' or previous.get('via', 'mcp') != args.via:
                 raise ValueError('separate_variant_output_required')
-        knowledge = input_path(args.knowledge)
-        labels_path = input_path(args.labels)
+        knowledge = _select_input(args.knowledge)
+        labels_path = _select_input(args.labels)
         knowledge_files = [selected for file in knowledge.rglob('*.md')
-                           if (selected := input_path(file)).is_file()]
+                           if (selected := _select_input(file)).is_file()]
         digest = lock_labels(labels_path)  # Fixed before any retrieval.
         labels = json.loads(labels_path.read_text(encoding='utf-8'))['scenarios']
         validate_labels(labels)
