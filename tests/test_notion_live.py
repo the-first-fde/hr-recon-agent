@@ -1,0 +1,456 @@
+"""E8-21: 합성 관측만으로 최신화 실행 경계와 기존 엔진 연결을 검증한다."""
+import importlib.util
+import json
+import socket
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+import yaml
+
+from recon import notion_live as live
+from recon import notion_normalize
+from recon.drafter import CachedClient, Drafter
+from recon.judge import KST
+from recon.output import Decision, FreshnessFile
+from test_drafter import FakeClient
+from test_proposals import SyntheticCollector
+
+
+def symlink_or_skip(link, target, **kwargs):
+    try:
+        link.symlink_to(target, **kwargs)
+    except OSError:
+        pytest.skip('symlink creation unavailable on this platform')
+
+
+def instant(day=10, hour=18):
+    return datetime(2026, 2, day, hour, tzinfo=KST)
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    def blocked(*args, **kwargs):
+        pytest.fail('network forbidden')
+    monkeypatch.setattr(socket, 'socket', blocked)
+
+
+@pytest.fixture
+def roots(tmp_path, monkeypatch):
+    out = tmp_path / 'out'
+    out.mkdir()
+    monkeypatch.setattr(notion_normalize, 'OUT_ROOT', out)
+    return out / 'snapshots', out / 'runs'
+
+
+def snapshot(root, name, day=10, version='v3.1', start='2026-01-01', title='Old'):
+    folder = root / name
+    folder.mkdir(parents=True)
+    for doc_id, kind, v, effective, body, items in [
+        ('onboarding-checklist', 'template', version, start,
+         f'## Synthetic section\n| ID | 제목 | 담당 |\n| --- | --- | --- |\n| ON-01 | {title} | HR |\n', ['ON-01']),
+        ('sample-policy', 'policy', 'v1', '2026-02-10',
+         'Synthetic policy requires safer setup and training.\n', ['ON-01']),
+    ]:
+        meta = dict(id=doc_id, kind=kind, title='Synthetic', source=f'synthetic/{doc_id}',
+                    version=v, effective_from=effective, effective_to=None,
+                    item_ids=items, access_scope='llm_allowed')
+        (folder / f'{doc_id}.md').write_text('---\n' + yaml.safe_dump(meta) + '---\n' + body, encoding='utf-8')
+    manifest = {'documents': {doc_id: {'observed_at': instant(day).isoformat()}
+                              for doc_id in ('onboarding-checklist', 'sample-policy')}}
+    (folder / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+    return folder
+
+
+def run(roots, client=None, decisions=None):
+    return live.run_live(*roots, SyntheticCollector(), {'version': 'synthetic', 'template': 'v3.1'}, Drafter(client) if client else None,
+                         decisions or {}, rules_version='synthetic')
+
+
+def read(path):
+    return FreshnessFile.model_validate_json(path.read_text(encoding='utf-8'))
+
+
+def test_fold_closes_previous_version_and_preserves_observed_content(roots):
+    snapshots, _ = roots
+    snapshot(snapshots, 'z-first')
+    snapshot(snapshots, 'a-second', 11, 'v3.2', '2026-02-11', 'safer setup')
+    observations = live.load_observations(snapshots)
+    assert [o.observed_at for o in observations] == [instant(), instant(11)]
+    kb = live.fold(observations)
+    old, new = kb.get('onboarding-checklist')
+    assert (old.version, new.version) == ('v3.1', 'v3.2')
+    assert old.effective_to == new.effective_from == date(2026, 2, 11)
+    assert observations[0].docs[0].effective_to is None
+    # 재관측 원본의 열린 종료일과 접기 과정에서 닫힌 종료일은 구분한다.
+    snapshot(snapshots, 'third', 12, 'v3.2', '2026-02-11', 'safer setup')
+    assert live.fold(live.load_observations(snapshots)).docs == kb.docs
+
+
+@pytest.mark.parametrize('change,code', [('body', 'version_conflict'), ('metadata', 'version_conflict'),
+                                        ('order', 'effective_order'), ('equal', 'effective_order')])
+def test_conflicts_fail_without_output_or_body(roots, change, code, caplog):
+    snapshots, runs = roots
+    snapshot(snapshots, 'first')
+    kwargs = {'title': 'SECRET BODY'} if change == 'body' else {}
+    if change in ('order', 'equal'):
+        kwargs.update(version='v3.2', start='2025-12-31' if change == 'order' else '2026-01-01')
+    folder = snapshot(snapshots, 'second', 11, **kwargs)
+    if change == 'metadata':
+        path = folder / 'onboarding-checklist.md'
+        path.write_text(path.read_text(encoding='utf-8').replace('title: Synthetic', 'title: SECRET BODY'), encoding='utf-8')
+    with pytest.raises(live.LiveRunError) as error:
+        run(roots)
+    assert error.value.code == code
+    assert str(error.value) == f'onboarding-checklist: {code}'
+    assert not runs.exists()
+    assert 'SECRET BODY' not in caplog.text + str(error.value)
+
+
+def test_repeat_observation_has_same_proposals_and_no_drafter_call(roots):
+    snapshot(roots[0], 'first')
+    client = FakeClient()
+    first_path = run(roots, client)
+    first = read(first_path)
+    assert first.proposals and len(client.calls) == 1
+    snapshot(roots[0], 'second', 11)
+    second_client = FakeClient()
+    second_path = run(roots, second_client)
+    second = read(second_path)
+    assert second.as_of == instant(11)
+    assert {p.proposal_id for p in first.proposals} == {p.proposal_id for p in second.proposals}
+    assert not second_client.calls
+    assert first_path != second_path
+    assert second_path == roots[1] / '20260211T180000' / '2026-02-11' / 'freshness.json'
+    assert second.knowledge_version.startswith('notion · ')
+    assert second.proposals[0].reflection.status == '남음'
+    assert all(s.ts <= second.as_of for s in second.signals)
+    assert all(s.signal_id != 'mail:future' for s in second.signals)
+    assert live.latest_run(roots[1]) == second
+
+
+@pytest.mark.parametrize('status', ['반영됨', '남음', '확인 필요', '반영하지 않음'])
+def test_real_engine_reflection_and_decision_cutoff(roots, status):
+    snapshot(roots[0], 'first')
+    first = read(run(roots, FakeClient()))
+    pid = first.proposals[0].proposal_id
+    title = 'safer setup' if status in ('반영됨', '반영하지 않음') else 'Old'
+    folder = snapshot(roots[0], 'second', 11, 'v3.2', '2026-02-11', title)
+    if status == '확인 필요':
+        path = folder / 'onboarding-checklist.md'
+        path.write_text(path.read_text(encoding='utf-8').replace('| ON-01 | Old | HR |\n', ''), encoding='utf-8')
+    at = instant(11) if status == '반영하지 않음' else instant(12)
+    decision = Decision(proposal_id=pid, decision='반영하지 않음', at=at, by='Synthetic HR', note=None, ref='synthetic:decision')
+    result = read(run(roots, decisions={pid: decision}))
+    assert result.proposals[0].reflection.status == status
+
+
+@pytest.mark.parametrize('problem', ['missing_root', 'empty', 'no_manifest', 'invalid_json',
+                                    'empty_documents', 'naive', 'bad_time', 'wrong_ids', 'bad_knowledge'])
+def test_invalid_snapshots_fail_closed(roots, problem):
+    snapshots, runs = roots
+    if problem == 'empty':
+        snapshots.mkdir()
+    elif problem != 'missing_root':
+        folder = snapshot(snapshots, 'first')
+        path = folder / 'manifest.json'
+        manifest = json.loads(path.read_text(encoding='utf-8'))
+        if problem == 'no_manifest':
+            path.unlink()
+        elif problem == 'invalid_json':
+            path.write_text('SECRET BODY', encoding='utf-8')
+        elif problem == 'bad_knowledge':
+            (folder / 'sample-policy.md').write_text('SECRET BODY', encoding='utf-8')
+        else:
+            if problem == 'empty_documents':
+                manifest['documents'] = {}
+            elif problem == 'wrong_ids':
+                manifest['documents'].pop('sample-policy')
+            else:
+                manifest['documents']['sample-policy']['observed_at'] = (
+                    '2026-02-10T18:00:00' if problem == 'naive' else 'SECRET BODY')
+            path.write_text(json.dumps(manifest), encoding='utf-8')
+    with pytest.raises(live.LiveRunError) as error:
+        run(roots)
+    assert 'SECRET BODY' not in str(error.value)
+    assert not runs.exists()
+
+
+def test_manifest_max_time_is_kst_and_hidden_folders_are_ignored(roots):
+    folder = snapshot(roots[0], 'first')
+    (roots[0] / '.partial').mkdir()
+    path = folder / 'manifest.json'
+    manifest = json.loads(path.read_text(encoding='utf-8'))
+    manifest['documents']['sample-policy']['observed_at'] = '2026-02-10T10:00:00+00:00'
+    path.write_text(json.dumps(manifest), encoding='utf-8')
+    observation, = live.load_observations(roots[0])
+    assert observation.observed_at == instant(hour=19)
+    assert observation.observed_at.utcoffset() == timedelta(hours=9)
+
+
+def test_stale_snapshot_preserves_previous_run(roots):
+    folder = snapshot(roots[0], 'first', 11)
+    previous = run(roots, FakeClient())
+    content = previous.read_bytes()
+    path = folder / 'manifest.json'
+    path.write_text(path.read_text(encoding='utf-8').replace('2026-02-11', '2026-02-10'), encoding='utf-8')
+    with pytest.raises(live.LiveRunError, match='stale_snapshot'):
+        run(roots)
+    assert previous.read_bytes() == content
+    assert len(list(roots[1].iterdir())) == 1
+
+
+@pytest.mark.parametrize('stage', ['engine', 'write'])
+def test_failure_leaves_no_output(roots, monkeypatch, stage):
+    snapshot(roots[0], 'first')
+    def broken(*args, **kwargs):
+        if stage == 'write':
+            args[1].parent.mkdir(parents=True, exist_ok=True)
+            args[1].write_text('partial', encoding='utf-8')
+        raise RuntimeError('SECRET BODY')
+    monkeypatch.setattr(live, 'build_freshness' if stage == 'engine' else 'write_json', broken)
+    with pytest.raises(live.LiveRunError) as error:
+        run(roots, FakeClient())
+    assert 'SECRET BODY' not in str(error.value)
+    assert not roots[1].exists() or not list(roots[1].iterdir())
+
+
+def test_no_result_writes_nothing(roots):
+    folder = snapshot(roots[0], 'first')
+    # R1 이후 초안 대상이 없는 경우만 정상적인 결과 없음이다.
+    (folder / 'sample-policy.md').unlink()
+    manifest = folder / 'manifest.json'
+    payload = json.loads(manifest.read_text(encoding='utf-8'))
+    del payload['documents']['sample-policy']
+    manifest.write_text(json.dumps(payload), encoding='utf-8')
+    class EmptyCollector:
+        def cases(self, as_of):
+            return []
+    assert live.run_live(*roots, EmptyCollector(), {'version': 'synthetic', 'template': 'v3.1'}, None, {}, rules_version='synthetic') is None
+    assert not roots[1].exists()
+
+
+def test_paths_outside_out_and_linked_inputs_are_rejected(roots, tmp_path):
+    snapshot(roots[0], 'first')
+    with pytest.raises(live.LiveRunError, match='invalid_path'):
+        live.load_observations(tmp_path)
+    with pytest.raises(live.LiveRunError, match='invalid_path'):
+        live.run_live(roots[0], tmp_path, SyntheticCollector(), {}, None, {}, rules_version='synthetic')
+    symlink_or_skip(roots[0] / 'first' / 'leak.md', tmp_path / 'secret.md')
+    with pytest.raises(live.LiveRunError, match='invalid_path'):
+        run(roots)
+
+
+def test_latest_run_does_not_fall_back_from_corrupt_latest(roots):
+    snapshot(roots[0], 'first')
+    previous = run(roots, FakeClient())
+    bad = roots[1] / '99999999T999999' / '2026-02-11'
+    bad.mkdir(parents=True)
+    (bad / 'freshness.json').write_text('SECRET BODY', encoding='utf-8')
+    with pytest.raises(live.LiveRunError, match='invalid_previous'):
+        live.latest_run(roots[1])
+    assert previous.exists()
+
+
+def command():
+    spec = importlib.util.spec_from_file_location('run_notion_freshness', Path(__file__).resolve().parents[1] / 'scripts/run_notion_freshness.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_cli_failure_reports_only_code(roots, capsys):
+    module = command()
+    assert module.main(['--snapshots', str(roots[0]), '--runs', str(roots[1]),
+                        '--mock', 'missing', '--drafter', 'none']) == 1
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert 'Traceback' not in captured.err and 'missing' not in captured.err
+
+
+def test_decision_file_uses_existing_loader(roots):
+    snapshot(roots[0], 'first')
+    pid = read(run(roots, FakeClient())).proposals[0].proposal_id
+    snapshot(roots[0], 'second', 11)
+    decision = Decision(proposal_id=pid, decision='반영하지 않음', at=instant(11),
+                        by='Synthetic HR', note=None, ref='synthetic:decision')
+    path = roots[0].parent / 'decisions.jsonl'
+    path.write_text(decision.model_dump_json() + '\n', encoding='utf-8')
+    result = read(live.run_live(*roots, SyntheticCollector(),
+                               {'version': 'synthetic', 'template': 'v3.1'}, None, path, rules_version='synthetic'))
+    assert result.proposals[0].reflection.status == '반영하지 않음'
+    assert result.proposals[0].reflection.decision == decision
+
+
+def test_same_observation_retry_preserves_existing_result(roots):
+    snapshot(roots[0], 'first')
+    path = run(roots, FakeClient())
+    content = path.read_bytes()
+    client = FakeClient()
+    assert run(roots, client) == path
+    assert path.read_bytes() == content and not client.calls
+
+
+def test_output_links_rejected_without_writing_outside(roots, tmp_path):
+    snapshot(roots[0], 'first')
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    symlink_or_skip(roots[1], outside, target_is_directory=True)
+    with pytest.raises(live.LiveRunError, match='invalid_path'):
+        run(roots, FakeClient())
+    assert not list(outside.iterdir())
+
+
+def test_cli_success_is_printed_after_publication(roots, tmp_path, capsys, monkeypatch):
+    snapshot(roots[0], 'first')
+    mock = tmp_path / 'mock'
+    mock.mkdir()
+    # 기존 SyntheticCollector를 JSON으로 옮겨 CLI의 실제 MockCollector도 검증한다.
+    collector = SyntheticCollector()
+    (mock / 'cases.json').write_text(json.dumps([collector.cases(instant())[0].model_dump(mode='json')]), encoding='utf-8')
+    (mock / 'events.jsonl').write_text(collector.events(None, None, None)[0].model_dump_json() + '\n', encoding='utf-8')
+    for name in ('distractors.jsonl', 'checklist.jsonl'):
+        (mock / name).write_text('', encoding='utf-8')
+    module = command()
+    monkeypatch.setattr(module, 'CachedClient', lambda inner, path: FakeClient())
+    assert module.main(['--snapshots', str(roots[0]), '--runs', str(roots[1]),
+                        '--mock', str(mock), '--drafter', 'cached']) == 0
+    captured = capsys.readouterr()
+    result_path = Path(captured.out.strip().removeprefix('freshness: '))
+    assert result_path.is_file() and read(result_path).as_of == instant()
+    assert not captured.err
+
+
+def test_cli_cached_is_default_and_does_not_create_real_client(roots, monkeypatch):
+    module = command()
+    seen = {}
+    monkeypatch.setattr(module, 'MockCollector', lambda path: SyntheticCollector())
+    def forbidden(*args, **kwargs):
+        pytest.fail('real client must not be created')
+    monkeypatch.setattr(module, 'AnthropicDraftClient', forbidden)
+    def cached(inner, path):
+        seen.update(inner=inner, path=path)
+        return FakeClient()
+    monkeypatch.setattr(module, 'CachedClient', cached)
+    snapshot(roots[0], 'first')
+    mock = roots[0].parent / 'mock'
+    assert module.main(['--snapshots', str(roots[0]), '--runs', str(roots[1]), '--mock', str(mock)]) == 0
+    assert seen == {'inner': None, 'path': mock / 'llm_cache'}
+
+
+class NoEventCollector(SyntheticCollector):
+    def events(self, case, since, until):
+        return []
+
+
+@pytest.mark.parametrize('mode', ['none', 'empty', 'cache_miss'])
+@pytest.mark.parametrize('events', [True, False])
+def test_r1_incomplete_drafts_fail_and_can_retry(roots, mode, events):
+    snapshot(roots[0], 'first', 11)
+    collector = SyntheticCollector() if events else NoEventCollector()
+    client = CachedClient(None, roots[0].parent / 'data/mock/llm_cache') if mode == 'cache_miss' else FakeClient('{"drafts": []}')
+    drafter = None if mode == 'none' else Drafter(client)
+    with pytest.raises(live.LiveRunError, match='sample-policy: draft_incomplete'):
+        live.run_live(*roots, collector, {'version': 'synthetic', 'template': 'v3.1'}, drafter, {}, rules_version='synthetic')
+    assert not roots[1].exists()
+    client = FakeClient()
+    path = live.run_live(*roots, collector, {'version': 'synthetic', 'template': 'v3.1'}, Drafter(client), {}, rules_version='synthetic')
+    assert read(path).proposals and len(client.calls) == 1
+
+
+def test_r2_r4_first_observation_catches_up_then_reflects_without_events(roots):
+    snapshot(roots[0], 'first', 11)
+    client = FakeClient()
+    first = read(live.run_live(*roots, NoEventCollector(), {'version': 'synthetic', 'template': 'v3.1'}, Drafter(client), {}, rules_version='synthetic'))
+    assert first.proposals and not first.signals
+    assert first.proposals[0].target.version == 'v3.1'
+    snapshot(roots[0], 'second', 12, 'v3.2', '2026-02-12', 'safer setup')
+    second = read(live.run_live(*roots, NoEventCollector(), {'version': 'synthetic', 'template': 'v3.1'}, Drafter(client), {}, rules_version='synthetic'))
+    assert second.proposals[0].proposal_id == first.proposals[0].proposal_id
+    assert second.proposals[0].reflection.status == '반영됨'
+    assert len(client.calls) == 1
+
+
+def test_r3_cli_no_result_is_explicit(roots, monkeypatch, capsys):
+    module = command()
+    monkeypatch.setattr(module, 'MockCollector', lambda path: NoEventCollector())
+    monkeypatch.setattr(module, 'run_live', lambda *args, **kwargs: None)
+    assert module.main(['--mock', 'synthetic', '--drafter', 'none']) == 0
+    captured = capsys.readouterr()
+    assert captured.out == 'freshness: no_result\n' and not captured.err
+
+
+def test_r5_symlink_unavailable_is_skipped(tmp_path, monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise OSError('synthetic Windows restriction')
+    monkeypatch.setattr(Path, 'symlink_to', unavailable)
+    with pytest.raises(pytest.skip.Exception):
+        symlink_or_skip(tmp_path / 'link', tmp_path / 'target')
+
+
+def test_r6_rules_version_passed_to_engine(roots, monkeypatch):
+    snapshot(roots[0], 'first')
+    original = live.build_freshness
+    seen = {}
+    def capture(*args, **kwargs):
+        seen.update(kwargs)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(live, 'build_freshness', capture)
+    path = live.run_live(*roots, SyntheticCollector(), {}, Drafter(FakeClient()), {},
+                         rules_version='synthetic supplied version')
+    assert read(path).rules_version == seen['rules_version'] == 'synthetic supplied version'
+
+
+def test_r6_coded_failure_logs_exception_type_only(roots, monkeypatch, caplog):
+    snapshot(roots[0], 'first')
+    def broken(*args, **kwargs):
+        raise RuntimeError('SECRET BODY')
+    monkeypatch.setattr(live, 'build_freshness', broken)
+    with caplog.at_level('DEBUG', logger='recon.notion_live'):
+        with pytest.raises(live.LiveRunError, match='engine_failed'):
+            run(roots)
+    messages = [record.getMessage() for record in caplog.records if record.name == 'recon.notion_live']
+    assert 'RuntimeError' in messages
+    assert all(message in ('RuntimeError', 'LiveRunError') for message in messages)
+    assert 'SECRET BODY' not in caplog.text
+
+
+def test_r6_no_eval_import_and_public_annotations():
+    import ast
+    import inspect
+    tree = ast.parse(Path(live.__file__).read_text(encoding='utf-8'))
+    assert not any(isinstance(node, ast.ImportFrom) and (node.module or '').startswith('eval')
+                   for node in ast.walk(tree))
+    for function in (live.load_observations, live.fold, live.latest_run, live.run_live, command().main):
+        signature = inspect.signature(function)
+        assert signature.return_annotation is not inspect.Signature.empty
+        assert all(parameter.annotation is not inspect.Signature.empty
+                   for parameter in signature.parameters.values())
+
+
+def test_r1_new_unlinked_version_failure_preserves_previous_and_retries(roots):
+    snapshot(roots[0], 'first')
+    previous = run(roots, FakeClient())
+    original_bytes = previous.read_bytes()
+    folder = snapshot(roots[0], 'second', 11)
+    policy = folder / 'sample-policy.md'
+    policy.write_text(policy.read_text(encoding='utf-8').replace('version: v1', 'version: v2')
+                      .replace('effective_from: \'2026-02-10\'', 'effective_from: \'2026-02-11\''),
+                      encoding='utf-8')
+    with pytest.raises(live.LiveRunError, match='sample-policy: draft_incomplete'):
+        run(roots, FakeClient('{"drafts": []}'))
+    assert previous.read_bytes() == original_bytes
+    assert [path.name for path in roots[1].iterdir()] == ['20260210T180000']
+    result = read(run(roots, FakeClient()))
+    assert {p.source.version for p in result.proposals} == {'v1', 'v2'}
+
+
+def test_r1_cli_none_fails_without_success_output(roots, monkeypatch, capsys):
+    snapshot(roots[0], 'first')
+    module = command()
+    monkeypatch.setattr(module, 'MockCollector', lambda path: SyntheticCollector())
+    assert module.main(['--snapshots', str(roots[0]), '--runs', str(roots[1]),
+                        '--mock', 'synthetic', '--drafter', 'none']) == 1
+    captured = capsys.readouterr()
+    assert captured.out == '' and captured.err == 'sample-policy: draft_incomplete\n'
+    assert not roots[1].exists()

@@ -1,0 +1,238 @@
+"""E8-21: Notion 관측을 접어 기존 최신화 엔진에 전달한다."""
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Mapping
+import shutil
+import tempfile
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from recon.collectors import Collector
+from recon.drafter import Drafter
+from recon.freshness import detect_signals, unlinked_knowledge
+from recon.judge import KST
+from recon.knowledge import KnowledgeBase, KnowledgeDoc, _check_versions, load_knowledge
+from recon.notion_normalize import DOC_ID, NotionReadError, checked_path
+from recon.output import Decision, FreshnessFile, freshness_path, read_freshness, write_json
+from recon.proposals import TARGET_DOCS, build_freshness
+from recon.reflection import load_decisions
+
+_LOG = logging.getLogger(__name__)
+
+
+class LiveRunError(ValueError):
+    """외부 본문과 경로를 담지 않는 실행 오류."""
+
+    def __init__(self, code: str, doc_id: str | None = None) -> None:
+        _LOG.debug('%s', type(self).__name__)
+        self.code = code
+        self.doc_id = doc_id if isinstance(doc_id, str) and DOC_ID.fullmatch(doc_id) else None
+        super().__init__(f'{self.doc_id}: {code}' if self.doc_id else code)
+
+
+@dataclass(frozen=True)
+class Observation:
+    folder: Path
+    observed_at: datetime
+    docs: tuple[KnowledgeDoc, ...]
+
+
+def _path(path: Path) -> Path:
+    try:
+        return checked_path(path)
+    except NotionReadError as error:
+        _LOG.debug('%s', type(error).__name__)
+        raise LiveRunError('invalid_path') from None
+
+
+def _tree(root: Path) -> None:
+    """읽기 전 모든 자식의 링크 및 저장소 밖 경로를 거부한다."""
+    for child in root.iterdir():
+        child = _path(child)
+        if child.is_dir():
+            _tree(child)
+
+
+def load_observations(root: Path) -> tuple[Observation, ...]:
+    root = _path(root)
+    try:
+        observations = []
+        for folder in sorted(root.iterdir()):
+            if folder.name.startswith('.'):
+                continue
+            folder = _path(folder)
+            if not folder.is_dir():
+                continue
+            _tree(folder)
+            manifest = json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))
+            documents = manifest['documents']
+            if not isinstance(documents, dict) or not documents:
+                raise ValueError
+            times = []
+            for metadata in documents.values():
+                observed_at = datetime.fromisoformat(metadata['observed_at'])
+                if observed_at.tzinfo is None or observed_at.utcoffset() is None:
+                    raise ValueError
+                times.append(observed_at.astimezone(KST))
+            kb = load_knowledge(folder)
+            if {doc.id for doc in kb.docs} != set(documents) or not kb.docs:
+                raise ValueError
+            observations.append(Observation(folder, max(times), kb.docs))
+        if not observations:
+            raise ValueError
+        return tuple(sorted(observations, key=lambda o: (o.observed_at, o.folder.name)))
+    except LiveRunError:
+        raise
+    except Exception as error:
+        _LOG.debug('%s', type(error).__name__)
+        raise LiveRunError('invalid_snapshot') from None
+
+
+def fold(observations: tuple[Observation, ...]) -> KnowledgeBase:
+    # 비교에는 원본을 사용한다. 접기로 닫은 effective_to는 관측된 변경이 아니다.
+    originals: dict[tuple[str, str], KnowledgeDoc] = {}
+    latest: dict[str, tuple[str, str]] = {}
+    folded: dict[tuple[str, str], KnowledgeDoc] = {}
+    for observation in sorted(observations, key=lambda o: (o.observed_at, o.folder.name)):
+        for doc in observation.docs:
+            key = (doc.id, doc.version)
+            if key in originals:
+                if doc.model_dump(exclude={'path'}) != originals[key].model_dump(exclude={'path'}):
+                    raise LiveRunError('version_conflict', doc.id)
+                continue
+            previous_key = latest.get(doc.id)
+            if previous_key is not None:
+                previous = folded[previous_key]
+                if doc.effective_from <= previous.effective_from:
+                    raise LiveRunError('effective_order', doc.id)
+                folded[previous_key] = previous.model_copy(update={'effective_to': doc.effective_from})
+            originals[key] = doc
+            folded[key] = doc
+            latest[doc.id] = key
+    docs = tuple(sorted(folded.values(), key=lambda d: (d.id, d.effective_from)))
+    try:
+        _check_versions(docs)
+    except ValueError as error:
+        _LOG.debug('%s', type(error).__name__)
+        raise LiveRunError('effective_order') from None
+    return KnowledgeBase(docs)
+
+
+def latest_run(runs_root: Path) -> FreshnessFile | None:
+    runs_root = _path(runs_root)
+    try:
+        if not runs_root.exists():
+            return None
+        folders = []
+        for folder in sorted(runs_root.iterdir()):
+            if folder.name.startswith('.'):
+                continue
+            folder = _path(folder)
+            if folder.is_dir():
+                folders.append(folder)
+        if not folders:
+            return None
+        folder = folders[-1]
+        _tree(folder)
+        paths = list(folder.glob('*/freshness.json'))
+        if len(paths) != 1:
+            raise ValueError
+        result = read_freshness(_path(paths[0]))
+        if result.as_of.tzinfo is None or result.as_of.utcoffset() is None:
+            raise ValueError
+        return result
+    except LiveRunError:
+        raise
+    except Exception as error:
+        _LOG.debug('%s', type(error).__name__)
+        raise LiveRunError('invalid_previous') from None
+
+
+def _unlinked_attempts(collector: Collector, kb: KnowledgeBase, as_of: datetime,
+                       prev: FreshnessFile | None, last_run: date | None) -> set[tuple[str, str]]:
+    """엔진과 같은 이벤트·기간·기시도 필터로 비신호 초안 시도 대상을 구한다."""
+    events = {}
+    for case in collector.cases(as_of):
+        for event in collector.events(case, datetime.min.replace(tzinfo=KST), as_of):
+            events.setdefault(event.ref, event)
+    links = detect_signals(tuple(events.values()), kb, as_of)
+    attempted = {(link.knowledge.id, link.knowledge.version)
+                 for link in links if link.knowledge is not None}
+    if prev is not None:
+        attempted.update((s.knowledge.doc_id, s.knowledge.version)
+                         for s in prev.signals if s.knowledge is not None)
+        attempted.update((p.source.doc_id, p.source.version) for p in prev.proposals)
+    previous_day = prev.as_of.astimezone(KST).date() if prev else last_run
+    since = min(previous_day + timedelta(days=1), as_of.date()) if previous_day is not None else as_of.date()
+    return {(doc.id, doc.version) for doc in unlinked_knowledge(kb, links, as_of, since=since)
+            if doc.id not in TARGET_DOCS and (doc.id, doc.version) not in attempted}
+
+
+def run_live(snapshots_root: Path, runs_root: Path, collector: Collector, rules: dict,
+             drafter: Drafter | None, decisions: Path | Mapping[str, Decision], *,
+             rules_version: str) -> Path | None:
+    """결과 전체를 임시 폴더에 쓴 뒤 확정한다. 실패 시 이전 결과를 보존한다."""
+    snapshots_root, runs_root = _path(snapshots_root), _path(runs_root)
+    observations = load_observations(snapshots_root)
+    kb = fold(observations)
+    as_of = observations[-1].observed_at
+    prev = latest_run(runs_root)
+    if prev is not None and as_of < prev.as_of:
+        raise LiveRunError('stale_snapshot')
+    try:
+        if prev is not None:
+            last_run = prev.as_of.astimezone(KST).date()
+        else:
+            earliest = min((doc.effective_from for doc in kb.docs if doc.id not in TARGET_DOCS),
+                           default=None)
+            last_run = earliest - timedelta(days=1) if earliest is not None else None
+        expected = _unlinked_attempts(collector, kb, as_of, prev, last_run)
+        selected = load_decisions(decisions, as_of) if isinstance(decisions, Path) else {
+            key: decision for key, decision in decisions.items() if decision.at <= as_of
+        }
+        result = build_freshness(collector, rules, kb, as_of, prev=prev, drafter=drafter,
+                                 runner='pipeline', rules_version=rules_version,
+                                 decisions=selected, last_run=last_run)
+        sources = set()
+        if result is not None:
+            expected.update((signal.knowledge.doc_id, signal.knowledge.version)
+                            for signal in result.signals
+                            if signal.judgement == '확정' and signal.knowledge is not None)
+            sources.update((p.source.doc_id, p.source.version) for p in result.proposals)
+        missing = sorted(expected - sources)
+        if missing:
+            raise LiveRunError('draft_incomplete', missing[0][0])
+        if result is None:
+            return None
+        result = FreshnessFile.model_validate(result.model_dump() | {
+            'knowledge_version': f'notion · {result.knowledge_version}'})
+    except LiveRunError:
+        raise
+    except Exception as error:
+        _LOG.debug('%s', type(error).__name__)
+        raise LiveRunError('engine_failed') from None
+    destination = _path(runs_root / as_of.strftime('%Y%m%dT%H%M%S'))
+    target = _path(freshness_path(as_of.date(), destination))
+    temp = None
+    try:
+        if destination.exists():
+            _tree(destination)
+            if read_freshness(target) == result:
+                return target
+            raise LiveRunError('run_exists')
+        runs_root.mkdir(parents=True, exist_ok=True)
+        temp = Path(tempfile.mkdtemp(prefix='.notion-run-', dir=runs_root))
+        write_json(result, freshness_path(as_of.date(), temp))
+        temp.rename(destination)
+        return target
+    except LiveRunError:
+        raise
+    except Exception as error:
+        _LOG.debug('%s', type(error).__name__)
+        raise LiveRunError('write_failed') from None
+    finally:
+        if temp is not None and temp.exists():
+            shutil.rmtree(temp)
