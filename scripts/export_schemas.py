@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from recon.output import Bundle, FreshnessFile, Manifest, ScoreFile, StatusFile  # noqa: E402
+from recon.output import Bundle, FreshnessFile, Manifest, RunSummary, ScoreFile, StatusFile  # noqa: E402
 
 SCHEMAS = {
     "status.schema.json": StatusFile,
@@ -23,6 +23,7 @@ SCHEMAS = {
     "bundle.schema.json": Bundle,
     "score.schema.json": ScoreFile,
     "freshness.schema.json": FreshnessFile,
+    "run.schema.json": RunSummary,
 }
 
 

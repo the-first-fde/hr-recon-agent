@@ -21,6 +21,7 @@ out/                                ← 커밋하지 않음 (public 레포)
 ├─ replay/
 │  ├─ pipeline/                     판정기별 폴더 (runner). 엔진 결과
 │  │  ├─ manifest.json              실행 정보: 날짜 · 케이스 목록 · runner · mapper
+│  │  ├─ run.json                   실행 조건: 기간 · 매퍼 · 초안 모드 · 호출 수 · 막힌 이벤트 · limits (채점기가 읽음)
 │  │  ├─ 2026-08-10/status.json     그날 18:00 기준 상태
 │  │  ├─ 2026-08-10/report.md       사람용 현황 표 · 다이제스트 · 타임라인 (E3-05). status.json 만 읽어 만든다. 계약 아님
 │  │  ├─ 2026-11-18/freshness.json  그날 최신화 결과 (9절). 신호 · 제안이 있는 날부터
@@ -123,13 +124,13 @@ out/                                ← 커밋하지 않음 (public 레포)
 
 ## 5. 공통 규칙
 
-1. 날짜는 `YYYY-MM-DD`, 날짜시각은 `+09:00` 붙인 ISO 8601.
+1. 날짜는 `YYYY-MM-DD`, 날짜시각은 `+09:00` 붙인 ISO 8601. 시각에서 「그날」을 뽑을 때는 `recon.clock.kst_date()` 만 쓴다 — `as_of.date()` 는 UTC 로 들어온 KST 00~09시를 전날로 만든다.
 2. **키를 빼지 않는다.** 값이 없으면 `null` 이나 `[]`. 프론트가 키 존재를 검사하지 않아도 되게.
 3. 키 추가는 자유. 이름 변경 · 삭제는 `schema_version` 을 올리고 서로 알린다.
 4. 백엔드는 Pydantic 모델로 만들고 `model_dump_json()` 으로 쓴다. 손으로 dict 를 만들지 않는다.
 5. 개인정보: `quote` 는 `redact()` 거친 60자 이하. 개인 메일 · 연락처는 어떤 키에도 넣지 않는다.
 
-## 6. manifest.json · bundle.json · score.json
+## 6. manifest.json · bundle.json · run.json · score.json
 
 ```json
 // manifest.json
@@ -142,6 +143,15 @@ out/                                ← 커밋하지 않음 (public 레포)
 
 // bundle.json
 {"manifest": { …위와 같음… }, "days": {"2026-08-10": { …status.json… }, "…": {}}}
+
+// run.json (E5-04, #79 리뷰) — 실행 조건. limits 가 비어 있지 않으면 기능 검증용 (05 4절)
+// limits: partial_range · fake_mapper · call_budget_exceeded · draft_disabled
+//         · draft_cache_miss(저장된 초안이 없어 건너뛴 지식 개정이 있음, E5-07) · freshness_failed · custom_component
+{"schema_version": "1.0", "generated_at": "2026-12-01T17:40:00+09:00",
+ "runner": "pipeline", "from": "2026-08-10", "to": "2026-11-23", "at": "18:00", "full_range": true,
+ "mapper_mode": "cached", "drafter_mode": "cached",
+ "api_calls": 0, "blocked_events": 0, "cache_hits": 40, "cache_writes": 0,
+ "freshness_failed": [], "limits": []}
 
 // score.json (E5-02, 숫자는 자리 표시)
 {"as_of": "2026-11-23T18:00:00+09:00",
@@ -212,7 +222,7 @@ ADR-006(원본에 쓰지 않음) · ADR-007(RAG 는 후보, 판정은 코드)의
 | `check` | 객체 | 반영 확인 기준 (아래). 다음 실행이 이것으로 원본을 대조한다 |
 | `evidence_refs` | 배열 (1개 이상, 빈 문자열 없음) | 근거 ID: 신호 ref · 지식 위치(`kms:<doc_id>@<version>#<문단>`) · 규칙. CLAUDE.md 5 |
 | `quote` | 문자열 \| null | 근거 지식 **원문** 인용(요약 · 다른 문서의 바꿔 쓴 문장이 아니라), `redact()` 뒤 60자 이하. 판정에 쓰지 않는다 |
-| `judgement` · `reason` | | `확정` 이면 `reason=null`, `확인 필요` 면 이유 필수 |
+| `judgement` · `reason` | | `확정` 이면 `reason=null`, `확인 필요` 면 이유 필수. **반영 확인이 「반영됨」이면 `확정`** 으로 올린다. 다음 실행에서 반영됨에서 빠지면(판 원복 등) 근거 판정으로 되돌린다 |
 | `retro` | 배열 | 소급 대상 (아래) |
 | `reflection` | 객체 | 반영 확인 결과 (아래) |
 
@@ -222,8 +232,8 @@ ADR-006(원본에 쓰지 않음) · ADR-007(RAG 는 후보, 판정은 코드)의
 |---|---|---|---|
 | `item_presence` | `item_id` · `expect_present` | 그 항목이 있다(`true`) · 없다(`false`) | 기존 항목 삭제 |
 | `new_item` | `keywords` (1개 이상) | 제안 때 판(`target.version`)에 없던 항목 가운데 **제목에 핵심어가 모두 든** 항목이 `target.section` 에 생겼다. 그 항목 ID 를 `reflection.new_item_id` 에 쓴다. 여러 개면 확인 필요 | 항목 추가 |
-| `field_values` | `item_id` · `fields` (열 이름 → 기대값) | 칸 값이 정규화 뒤 **같다** | 담당 · 기준일 같은 구조화 값 |
-| `field_contains` | `item_id` · `fields` | 칸 값에 기대 문장이 정규화 뒤 **들어 있다** | 비고 · 안내 문서처럼 문장을 더하는 수정 |
+| `field_values` | `item_id` · `fields` (열 이름 → 기대값) | 칸 값이 정규화 뒤 **같다**. 또는 `modify` 에서 지정 칸이 **모두** 제안 때 판과 달라졌다(제안 때 판의 칸 값이 있을 때만) | 담당 · 기준일 같은 구조화 값 |
+| `field_contains` | `item_id` · `fields` | 칸 값에 기대 문장이 정규화 뒤 **들어 있다**. 또는 `field_values` 와 같은 「지정 칸이 모두 바뀜」 | 비고 · 안내 문서처럼 문장을 더하는 수정 |
 | `template_version` | `version` | 판이 그 판이거나 그 뒤 판이다 — 문자열 비교가 아니라 **KMS 적용일 · 판 순서**로 본다 | 입사자 체크리스트가 어느 판인지 |
 | `text` | `text` | 문서(`target.section` 이 있으면 그 문단)에 정규화 뒤 **들어 있다** | 항목이 없는 문서 (온보딩 페이지 양식 · 규정 페이지) |
 

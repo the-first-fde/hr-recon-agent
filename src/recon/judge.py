@@ -1,6 +1,7 @@
 """E3-04: 매치·체크박스로 상태, 불일치, 이력을 결정론적으로 조립한다."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import date, datetime, time, timedelta, timezone
 
 from recon.evidence import RuleMatch
@@ -57,7 +58,7 @@ def _status(completed: date | None, due: date, today: date,
         return "늦게 완료" if completed > due else "완료"
     if today > due:
         return "지연"
-    return "진행 중" if any(e.role == "start" for e in evidence) else "예정"
+    return "진행 중" if any(e.grade != "B" and e.role == "start" for e in evidence) else "예정"
 
 
 def _mismatches(rule: dict, check: Checkbox, match: RuleMatch | None,
@@ -98,7 +99,7 @@ def _suggestions(rule: dict, mismatch: list[str], a_completed: date | None,
     title, owner = rule["title"], rule["owner"]
     for mismatch_kind in mismatch:
         if mismatch_kind == Mismatch.CHECK_SUGGESTED:
-            ref = next(e.ref for e in evidence if e.role == "done")
+            ref = next(e.ref for e in evidence if e.grade == "A" and e.role == "done")
             text = f"{title} 완료로 보임 (근거 {ref}, {completed:%m-%d}). 체크할까요?"
         elif mismatch_kind == Mismatch.EVIDENCE_MISSING:
             text = f"{title} 체크됐지만 흔적을 못 찾음. 근거를 남겨 둘까요?"
@@ -114,7 +115,8 @@ def _suggestions(rule: dict, mismatch: list[str], a_completed: date | None,
 
 def judge_item(rule: dict, *, applies: bool, due: date | None,
                match: RuleMatch | None, check: CheckState | None,
-               as_of: datetime, prev: ItemStatus | None = None) -> ItemStatus:
+               as_of: datetime, prev: ItemStatus | None = None,
+               mapped: Sequence[EvidenceOut] = ()) -> ItemStatus:
     """이미 계산된 적용 여부·기한과 매치를 출력 계약으로 변환한다."""
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
@@ -129,6 +131,8 @@ def judge_item(rule: dict, *, applies: bool, due: date | None,
     human = checkbox_evidence(rule, check) if applies else None
     if human:
         evidence.append(human)
+    if applies:
+        evidence.extend(e.model_copy(deep=True) for e in mapped if e.grade == "B")
     evidence.sort(key=lambda e: (e.ts, e.role, e.ref))
     completed = _completion(match, evidence) if applies else None
     status = _status(completed, due, today, evidence) if applies else "해당 없음"

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from recon.clock import kst_date
 from recon.models import Mismatch, Status
 
 if TYPE_CHECKING:
@@ -116,7 +117,7 @@ class ItemStatus(_Strict):
             done = [e for e in self.evidence if e.role == "done"]
             if not done:
                 raise ValueError(f"{sid}: 완료 상태인데 done 증거가 없음 (CLAUDE.md 5)")
-            if self.completed_on not in {e.ts.date() for e in done}:
+            if self.completed_on not in {kst_date(e.ts) for e in done}:
                 # all_of 매치는 마지막 조건이 만족된 시각이 증거 시각이라, 「가장 이른 done 증거」가 아닐 수 있다 (07 3절)
                 raise ValueError(f"{sid}: completed_on 은 done 증거 가운데 하나의 날짜여야 한다 (02 2절)")
             if self.due and (self.completed_on > self.due) != (self.status == "늦게 완료"):
@@ -202,6 +203,34 @@ class Manifest(_Strict):
     runner: Runner
     mapper: str | None        # 등급 B 매핑에 쓴 매퍼 (예: "claude-sonnet-5-5 · prompts/mapping_v1"). 없으면 null
     rules_version: str
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+
+RunLimit = Literal["partial_range", "fake_mapper", "call_budget_exceeded", "draft_disabled", "draft_cache_miss",
+                   "freshness_failed",
+                   "custom_component"]
+
+
+class RunSummary(_Strict):
+    """리플레이 한 번의 실행 조건 (run.json, 07 6절). 판정 결과가 아니다.
+
+    채점기는 이것으로 「제출 수치로 써도 되는 실행인가」를 본다. limits 가 비어 있지 않으면 기능 검증용이다 (#79 리뷰)."""
+    schema_version: Literal["1.0"]
+    generated_at: datetime
+    runner: Runner
+    from_: date = Field(alias="from")
+    to: date
+    at: str = Field(pattern=r"^\d{2}:\d{2}$")
+    full_range: bool                     # 08-10 ~ 11-23 전체인가 (부분 기간은 history 가 다르다)
+    mapper_mode: Literal["none", "fake", "cached", "anthropic", "custom"]    # custom: 코드에서 직접 넘긴 매퍼
+    drafter_mode: Literal["none", "cached", "anthropic", "custom"]
+    api_calls: int = Field(ge=0)         # 실제 매퍼 API 호출 (캐시 적중 제외)
+    blocked_events: int = Field(ge=0)    # 호출 상한으로 매핑하지 못한 이벤트
+    cache_hits: int = Field(ge=0)
+    cache_writes: int = Field(ge=0)
+    freshness_failed: list[date]         # freshness.json 을 만들지 못한 날
+    limits: list[RunLimit]               # 측정으로 쓰기 전에 볼 것. 비면 조건을 모두 채운 실행
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -557,7 +586,7 @@ class FreshnessFile(_Strict):
         pids = [p.proposal_id for p in self.proposals]
         if pids != sorted(pids) or len(pids) != len(set(pids)):
             raise ValueError("proposals 는 proposal_id 순서, 겹치지 않게")
-        today = self.as_of.date()
+        today = kst_date(self.as_of)
         for s in self.signals:
             if s.ts > self.as_of:
                 raise ValueError(f"{s.signal_id}: as_of 뒤의 신호")
@@ -602,6 +631,11 @@ OUT_DIR = Path("out")
 def replay_dir(runner: str, out_dir: Path = OUT_DIR) -> Path:
     """판정기별 리플레이 폴더: out/replay/<runner>/ (07 2절). 엔진 · 기준선 결과가 서로 덮어쓰지 않게."""
     return out_dir / "replay" / runner
+
+
+def run_summary_path(run_dir: Path) -> Path:
+    """리플레이 실행 조건: <run_dir>/run.json (07 6절). manifest.json 옆에 둔다."""
+    return run_dir / "run.json"
 
 
 def status_path(day: date, run_dir: Path) -> Path:

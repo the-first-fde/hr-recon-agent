@@ -297,3 +297,20 @@ def test_same_day_history_reversion_removes_duplicate_row(rule):
     assert reverted.history == first.history
     assert reverted.days_wrong == 0
     assert changed == before
+
+
+@pytest.mark.parametrize("role", ["done", "start", "blocker"])
+def test_b_evidence_only_changes_blocker_mismatch(rule, role):
+    from recon.output import EvidenceOut
+    evidence = EvidenceOut(grade="B", role=role, channel="chat", kind="space_post",
+                           ref="synthetic:b", ts=stamp(), quote="합성 인용", confidence=0.9,
+                           title=None, actor=None, source=None)
+    plain = run(rule)
+    result = run(rule, mapped=[evidence])
+    assert result.evidence == [evidence]
+    assert (result.status, result.completed_on, result.days_wrong) == (
+        plain.status, plain.completed_on, plain.days_wrong)
+    assert result.mismatch == (["막힘 신호"] if role == "blocker" else [])
+    assert run(rule, applies=False, mapped=[evidence]).evidence == []
+    completed = run(rule, match=matched(), mapped=[evidence])
+    assert completed.mismatch == ["체크 제안"]
