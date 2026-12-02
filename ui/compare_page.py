@@ -5,7 +5,7 @@
     python -m eval.replay                                                     # 채다온 (out/replay/pipeline)
     streamlit run ui/app.py      # 사이드바 「시연 모드」를 켜면 메뉴에 「시연 · 정상과 비교」가 생긴다
 
-같은 날 18:00 기준으로 두 입사자의 온보딩 상태를 나란히 보여 준다. 읽기만 한다: 숫자 · 상태는 각 status.json 값이다.
+같은 날 같은 기준 시각 · 엔진 결과 · 규칙 판인지 확인한 뒤 두 입사자의 온보딩 상태를 나란히 보여 준다. 읽기만 한다: 숫자 · 상태는 각 status.json 값이다.
 하윤슬은 규칙에서 합성한 기준선이라 엔진 성능이 아니다. 그래서 시연 모드를 켰을 때만 메뉴에 보인다 (기본 꺼짐).
 """
 from __future__ import annotations
@@ -24,8 +24,9 @@ import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
-from ui.compare_data import (Run, as_of_label, ask_drafts, available_runs, checkbox_gap_rows,  # noqa: E402
-                             common_dates, compare_rows, filled_columns, find_item, first_case, load_run, trail_rows)
+from ui.compare_data import (Run, ask_drafts, available_runs, checkbox_gap_rows, common_dates,  # noqa: E402
+                             compare_rows, condition_label, condition_problems, filled_columns, find_item, first_case,
+                             load_run, trail_rows)
 from ui.freshness_data import day_label  # noqa: E402
 from ui.viewer_data import (MISMATCH_COLORS, OUT_STATUSES, STATUS_COLORS, cell_css, checkbox_label,  # noqa: E402
                             fmt_date)
@@ -68,7 +69,7 @@ with st.sidebar:
     if not dates:
         st.info("두 리플레이에 같은 날짜가 없습니다.")
         st.stop()
-    day = st.select_slider("날짜 (매일 18:00 기준)", options=dates, value=dates[-1], format_func=day_label)
+    day = st.select_slider("날짜", options=dates, value=dates[-1], format_func=day_label)
     only_different = st.toggle("상태가 다른 항목만", value=True)
 
 # ── 본문 ─────────────────────────────────────────────────────────────
@@ -78,9 +79,16 @@ if any(case is None for _, _, case in pairs):
     st.info("이 날짜에 온보딩 중인 케이스가 없는 결과가 있습니다.")
     st.stop()
 
+problems = condition_problems([(run.label, status_file) for run, status_file, _ in pairs])
+if problems:                                # 날짜만 같고 조건이 다르면 나란히 놓지 않는다
+    st.error("두 결과의 비교 조건이 달라 나란히 보지 않습니다.")
+    for p in problems:
+        st.markdown(f"- {p}")
+    st.stop()
+
 st.title(" vs ".join(case.name for _, _, case in pairs))
-st.markdown(f"**{as_of_label(pairs[0][1])}**")
-st.caption("같은 엔진 · 같은 규칙으로 돌린 두 리플레이를 같은 날 18:00 로 나란히 봅니다. 정상 비교(합성)는 규칙에서 "
+st.markdown(f"**{condition_label(pairs[0][1])}**")
+st.caption("두 결과의 기준 시각 · 판정기 · 규칙 판이 같은 것을 확인했습니다. 정상 비교(합성)는 규칙에서 "
            "만든 기준선이라 엔진 성능 수치가 아닙니다 (E1-06). 이 화면은 읽기만 합니다.")
 
 for col, (run, _, case) in zip(st.columns(len(pairs)), pairs):
@@ -155,4 +163,5 @@ with tab_ask:
                 st.markdown(f"**받는 사람** {d['to']}")
                 st.markdown(f"**제목** [확인 요청] {d['item_id']} {d['title']}")
                 st.markdown(d["body"])
-                st.caption(f"{d['action']} · 근거 {' · '.join(d['refs'])}")
+                template = f" · 템플릿 `{d['template']}`" if d["template"] else ""
+                st.caption(f"{d['action']} · 근거 {' · '.join(d['refs'])}{template}")

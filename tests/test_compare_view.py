@@ -5,10 +5,10 @@ import pytest
 
 from recon.output import StatusFile, status_path
 from ui.compare_data import (HIDDEN_BY_CHECKBOX, TRAIL_COLUMNS, Run, as_of_label, ask_drafts, available_runs,
-                             checkbox_gap_rows, common_dates, compare_rows, filled_columns, find_item, first_case,
-                             load_run, trail_rows)
+                             checkbox_gap_rows, common_dates, compare_rows, condition_label, condition_problems,
+                             filled_columns, find_item, first_case, load_run, trail_rows)
 from ui.freshness_data import day_label
-from ui.viewer_data import SAMPLE_PATH, STATUS_COLORS, cell_css, checkbox_label
+from ui.viewer_data import SAMPLE_PATH, STATUS_COLORS, cell_css, checkbox_label, kst
 
 DAY = date(2026, 9, 3)
 
@@ -139,7 +139,48 @@ def test_ask_drafts_copy_engine_text_and_refs(sample):
     pairs = [(i, s) for i in case.items for s in i.suggestions]
     assert len(drafts) == len(pairs) > 0
     for d, (i, s) in zip(drafts, pairs):
-        assert d["body"] == (s.template or s.text)                       # 화면이 문장을 만들지 않는다
+        assert d["body"] == s.text and d["template"] == s.template      # 화면이 문장을 만들지 않는다
         assert d["to"] == (s.target or i.owner) and d["refs"] == [e.ref for e in i.evidence]
     quiet = case.model_copy(update={"items": [i.model_copy(update={"suggestions": []}) for i in case.items]})
     assert ask_drafts(quiet) == []
+
+
+def test_ask_draft_body_is_text_even_with_template_id(sample):
+    """#105 리뷰: template 은 템플릿 ID. 채워져 있어도 본문은 엔진 text 그대로."""
+    case = first_case(sample)
+    item = next(i for i in case.items if i.suggestions)
+    sug = item.suggestions[0].model_copy(update={"template": "ask_gamu_door_access"})
+    one = case.model_copy(update={"items": [item.model_copy(update={"suggestions": [sug]})]})
+    draft, = ask_drafts(one)
+    assert draft["body"] == sug.text and draft["template"] == "ask_gamu_door_access"
+
+
+def _pipeline(sample: StatusFile) -> StatusFile:
+    return sample.model_copy(update={"runner": "pipeline"})
+
+
+def test_condition_problems_pass_only_same_moment_runner_rules(sample):
+    left, right = _pipeline(sample), _pipeline(_renamed(sample))
+    assert condition_problems([("A", left), ("B", right)]) == []
+    assert condition_label(left) == f"{as_of_label(left)} · 엔진 결과 · 규칙 {left.rules_version}"
+
+
+@pytest.mark.parametrize("change, expected", [
+    ({"as_of": datetime(2026, 9, 3, 0, 0, tzinfo=timezone.utc)}, "기준 시각"),     # 같은 날 KST 09:00 (--at 09:00)
+    ({"runner": "baseline"}, "판정기"),                                             # --runner baseline
+    ({"rules_version": "other"}, "규칙 판"),
+])
+def test_condition_problems_catch_same_date_different_conditions(sample, change, expected):
+    """#105 리뷰: 폴더 날짜는 같아도 시각 · 판정기 · 규칙이 다르면 같은 조건으로 보이지 않는다."""
+    left = _pipeline(sample)
+    right = _pipeline(_renamed(sample)).model_copy(update=change)
+    assert kst(right.as_of).date() == kst(left.as_of).date()
+    problems = condition_problems([("A", left), ("B", right)])
+    assert len(problems) == 1 and expected in problems[0]
+
+
+@pytest.mark.parametrize("page", ["app.py", "compare_page.py", "status_page.py", "freshness_page.py"])
+def test_ui_pages_compile(page):
+    """화면 파일은 테스트가 import 하지 않아 문법 오류를 못 잡는다 — 컴파일만 확인한다 (Streamlit 실행 없이)."""
+    path = SAMPLE_PATH.parents[2] / "ui" / page
+    compile(path.read_text(encoding="utf-8"), str(path), "exec")

@@ -2,7 +2,8 @@
 온보딩 상태를 같은 날로 나란히. 백로그: E7-06. 시연 모드를 켰을 때만 메뉴에 보인다 — 합성 기준선을 엔진 결과와 섞지 않게.
 
 원칙 (ADR-005 · docs/07 1절): 판정 · 집계를 하지 않는다. 상태 · 불일치 · summary 는 각 리플레이의 status.json 값을
-그대로 쓴다. 여기서는 읽기 · 검증 · 같은 날 고르기 · 항목 ID 로 나란히 놓기 · 표시용 문자열만 한다.
+그대로 쓴다. 여기서는 읽기 · 검증 · 같은 날 고르기 · 비교 조건(기준 시각 · 판정기 · 규칙 판) 확인 · 항목 ID 로
+나란히 놓기 · 표시용 문자열만 한다.
 """
 from __future__ import annotations
 
@@ -13,8 +14,8 @@ from pathlib import Path
 from recon.clock import kst_date
 from recon.output import CaseStatus, ItemStatus, StatusFile, status_path
 from ui.freshness_data import day_label
-from ui.viewer_data import (ACTION_LABELS, ALLOWED_DIRS, GRADE_LABELS, REPLAY_ROOT, checkbox_label, evidence_rows,
-                             fmt_date, kst, safe_input_path)
+from ui.viewer_data import (ACTION_LABELS, ALLOWED_DIRS, GRADE_LABELS, REPLAY_ROOT, RUNNER_LABELS, checkbox_label,
+                             evidence_rows, fmt_date, kst, safe_input_path)
 
 # 코드가 정한 폴더만 비교한다 (경로를 입력받지 않음). 하윤슬은 규칙에서 합성한 기준선이라 엔진 성능이 아니다 (E1-06)
 COMPARE_RUNS: tuple[tuple[str, Path], ...] = (
@@ -22,6 +23,7 @@ COMPARE_RUNS: tuple[tuple[str, Path], ...] = (
     ("정상 비교 (합성)", REPLAY_ROOT / "normal"),
 )
 MISSING = "-"
+EXPECTED_RUNNER = "pipeline"     # 두 쪽 다 엔진 결과여야 「같은 엔진」 비교다 (baseline · sample 은 비교하지 않음)
 # 체크박스 ☑/☐ 만으로는 드러나지 않는 상태 (늦었는지 · 기한을 넘겼는지 · 하는 중인지). 값 비교만, 판정은 엔진이 했다
 HIDDEN_BY_CHECKBOX = ("늦게 완료", "지연", "진행 중")
 TRAIL_COLUMNS = ("시각", "등급", "역할", "채널", "제목", "누가", "참조")
@@ -76,6 +78,25 @@ def as_of_label(status_file: StatusFile) -> str:
     return f"{day_label(at.date())} {at:%H:%M} 기준"
 
 
+def condition_problems(docs: list[tuple[str, StatusFile]]) -> list[str]:
+    """나란히 보기 전에 확인할 비교 조건. 같은 순간(as_of) · 둘 다 엔진 결과 · 같은 규칙 판이 아니면 다른 점을 돌려준다.
+    날짜(폴더)만 같고 시각(--at) · 판정기(--runner) · 규칙이 다른 결과를 같은 조건으로 보이지 않게 (#105 리뷰)."""
+    problems = []
+    for label, doc in docs:
+        if doc.runner != EXPECTED_RUNNER:
+            problems.append(f"{label}: 판정기가 {RUNNER_LABELS[doc.runner]} 입니다 (엔진 결과만 비교)")
+    if len({doc.as_of for _, doc in docs}) > 1:
+        problems.append("기준 시각이 다릅니다: " + " · ".join(f"{label} {kst(doc.as_of):%m-%d %H:%M}" for label, doc in docs))
+    if len({doc.rules_version for _, doc in docs}) > 1:
+        problems.append("규칙 판이 다릅니다: " + " · ".join(f"{label} {doc.rules_version}" for label, doc in docs))
+    return problems
+
+
+def condition_label(doc: StatusFile) -> str:
+    """확인을 통과한 공통 조건 한 줄: 11-23 (월) 18:00 기준 · 엔진 결과 · 규칙 <판>. 값은 파일 그대로."""
+    return f"{as_of_label(doc)} · {RUNNER_LABELS[doc.runner]} · 규칙 {doc.rules_version}"
+
+
 def filled_columns(rows: list[dict]) -> list[str]:
     """표시용: 모든 줄이 빈 칸인 열(예: 불일치가 하나도 없는 쪽)을 뺀 열 이름. 값은 바꾸지 않는다."""
     return [c for c in (rows[0] if rows else {}) if any(r[c] != "" for r in rows)]
@@ -126,8 +147,9 @@ def trail_rows(item: ItemStatus) -> list[dict]:
 
 def ask_drafts(case: CaseStatus) -> list[dict]:
     """확인 요청 초안 카드: 항목의 suggestions 를 그대로. 받는 사람이 없으면 항목 담당.
-    본문은 엔진이 쓴 text(템플릿이 있으면 템플릿)이고 화면은 문장을 만들지 않는다. 보내는 기능은 없다 (CLAUDE.md 7)."""
+    본문은 엔진이 쓴 text 그대로이고 화면은 문장을 만들지 않는다. template 은 본문이 아니라 템플릿 ID 라 따로 둔다
+    (docs/07 · 상태 화면과 같음, #105 리뷰). 보내는 기능은 없다 (CLAUDE.md 7)."""
     return [{
         "item_id": i.item_id, "title": i.title, "to": s.target or i.owner, "action": ACTION_LABELS[s.action],
-        "body": s.template or s.text, "refs": [e.ref for e in i.evidence], "mismatch": list(i.mismatch),
+        "body": s.text, "template": s.template, "refs": [e.ref for e in i.evidence], "mismatch": list(i.mismatch),
     } for i in case.items for s in i.suggestions]
