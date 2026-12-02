@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from recon.drafter import template_headers, template_rows
+from recon.drafter import TITLE_FIELD, row_cells
 from recon.freshness import Impact, ImpactCandidate, judge_impacts, retro_targets
 from recon.judge import KST
 from recon.knowledge import KnowledgeBase, KnowledgeError
@@ -69,14 +69,6 @@ def known_decisions(decisions: Mapping[str, Decision], proposal_ids) -> dict[str
             _LOG.warning('decision_rejected line=%d code=unknown_proposal',
                          getattr(decisions, 'lines', {}).get(pid, 0))
     return selected
-
-
-def row_cells(template, item_id) -> dict[str, str] | None:
-    row = template_rows(template).get(item_id)
-    if row is None:
-        return None
-    cells = [cell.strip() for cell in re.split(r'(?<!\\)\|', row.strip().strip('|'))]
-    return dict(zip(template_headers(template), cells))
 
 
 def _section_body(template, section) -> str | None:
@@ -172,10 +164,10 @@ def _new_check(proposal, kb, day, template):
     matches, unreadable = [], False
     for item in added:
         cells = row_cells(template, item)
-        if cells is None or '항목' not in cells:
+        if cells is None or TITLE_FIELD not in cells:
             unreadable = True
             continue
-        if all(normalize_text(word) in normalize_text(cells['항목']) for word in proposal.check.keywords):
+        if all(normalize_text(word) in normalize_text(cells[TITLE_FIELD]) for word in proposal.check.keywords):
             matches.append(item)
     if len(matches) == 1:
         return _result(day, template, status='반영됨', observed=observed, item_id=matches[0])

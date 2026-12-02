@@ -19,6 +19,8 @@ from recon.knowledge import KnowledgeDoc
 from recon.mapper import LlmClient, redact
 from recon.output import ReflectionCheck, normalize_text
 
+TITLE_FIELD = "항목"
+VERSION_SUMMARY_FIELD = "이 판 내용(변경기록 요약)"
 PROMPT_VERSION = "draft_change.v3"
 KEYWORD_MAX_CHARS = 12
 DRAFT_MODEL = "claude-sonnet-5-5"
@@ -120,6 +122,14 @@ def template_headers(template: KnowledgeDoc) -> tuple[str, ...]:
         if cells and not all(re.fullmatch(r":?-+:?", cell) for cell in cells):
             return cells
     return ()
+
+
+def row_cells(template, item_id) -> dict[str, str] | None:
+    row = template_rows(template).get(item_id)
+    if row is None:
+        return None
+    cells = [cell.strip() for cell in re.split(r'(?<!\\)\|', row.strip().strip('|'))]
+    return dict(zip(template_headers(template), cells))
 
 
 def _guard_document(doc: KnowledgeDoc, as_of: date | None) -> None:
