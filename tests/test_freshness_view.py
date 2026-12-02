@@ -10,8 +10,8 @@ import pytest
 from recon.output import (REFLECTION_STATUSES, RETRO_STATUSES, ReflectionCheck, StatusFile, freshness_path,
                           status_path, write_json)
 from ui.freshness_data import (REFLECTION_COLORS, REFLECTION_ORDER, SAMPLE_DIR, available_sources, case_progress,
-                               check_text, filter_proposals, load_source, proposal_rows, retro_rows, sort_proposals,
-                               timeline, where)
+                               check_text, day_headline, day_label, filter_proposals, load_source, proposal_rows,
+                               retro_rows, sort_proposals, timeline, where)
 from ui.viewer_data import ROOT, source_signature
 
 D18, D19, D23 = date(2026, 11, 18), date(2026, 11, 19), date(2026, 11, 23)
@@ -214,3 +214,18 @@ def test_folder_with_mixed_runners_is_rejected(tmp_path):
         load_source(run_dir, allowed=(tmp_path,))
     freshness_path(D23, run_dir).unlink()                      # 같은 runner 만 남으면 연다
     assert load_source(run_dir, allowed=(tmp_path,)).runner == "sample"
+
+
+def test_day_label_has_korean_weekday():
+    assert day_label(D18) == "11-18 (수)"
+    assert day_label(D19) == "11-19 (목)"
+
+
+def test_day_headline_uses_file_values_only(src):
+    for d in (D18, D19, D23):
+        doc = src.days[d]
+        line = day_headline(doc)
+        assert line.startswith(day_label(d))
+        assert f"바뀐 규칙 {len(doc.signals)}건" in line
+        assert f"고칠 곳 {len(doc.proposals)}곳" in line
+        assert f"반영됨 {doc.summary.reflection['반영됨']}곳" in line

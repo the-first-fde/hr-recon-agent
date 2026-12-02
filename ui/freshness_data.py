@@ -26,6 +26,9 @@ REFLECTION_COLORS: dict[str, str] = {
 REFLECTION_BADGES: dict[str, str] = {"반영됨": "green", "남음": "orange", "반영하지 않음": "gray", "확인 필요": "red"}
 # 사람이 먼저 봐야 할 것부터: 확인 필요 → 남음 → 반영하지 않음 → 반영됨 (정렬만, 값은 그대로)
 REFLECTION_ORDER: tuple[str, ...] = ("확인 필요", "남음", "반영하지 않음", "반영됨")
+WEEKDAYS = "월화수목금토일"
+DAY_BUTTONS_MAX = 7     # 날짜가 이보다 적으면 본문 위 버튼으로, 많으면 사이드바 막대로 고른다 (시연 · 영상용)
+FLOW_STEPS: tuple[str, ...] = ("바뀐 규칙", "고칠 곳 초안", "담당자가 원본 수정", "다음 실행에서 반영 확인")
 
 
 @dataclass(frozen=True)
@@ -85,6 +88,18 @@ def where(p: ChangeProposal) -> str:
         return f"{t.title} · {t.item_id}"
     found = f" → {p.reflection.new_item_id}" if p.reflection.new_item_id else ""
     return f"{t.title} · 「{t.section}」{found}"
+
+
+def day_label(d: date) -> str:
+    """날짜 버튼 · 제목용: 11-18 (수)."""
+    return f"{d:%m-%d} ({WEEKDAYS[d.weekday()]})"
+
+
+def day_headline(doc: FreshnessFile) -> str:
+    """그날 한 줄 요약. 숫자는 파일의 목록 길이 · summary 값 그대로다 (새로 판정하지 않는다)."""
+    done = doc.summary.reflection["반영됨"]
+    return (f"{day_label(doc.as_of.date())} {doc.as_of:%H:%M} 기준 · 바뀐 규칙 {len(doc.signals)}건 · "
+            f"고칠 곳 {len(doc.proposals)}곳 · 반영됨 {done}곳")
 
 
 def knowledge_label(k: KnowledgeRef | None) -> str:
