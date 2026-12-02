@@ -126,6 +126,14 @@ def _mismatch(proposal, kb, day, template, observed, previous):
                    reason='대상 내용이 바뀌었으나 반영 기준과 다름' if changed else None)
 
 
+def _field_changed(old_cells, cells, key) -> bool:
+    before = normalize_text(old_cells[key])
+    after = normalize_text(cells[key])
+    if before:
+        return before != after
+    return bool(after and normalize_text(old_cells.get('항목', '')))
+
+
 def _field_check(proposal, kb, day, template):
     check = proposal.check
     cells = row_cells(template, check.item_id)
@@ -145,9 +153,7 @@ def _field_check(proposal, kb, day, template):
         old_cells = row_cells(old, check.item_id) if old is not None else None
         if (old is not None and template.effective_from > old.effective_from
                 and old_cells is not None and not (set(check.fields) - old_cells.keys())
-                and all(normalize_text(old_cells[key])
-                        and normalize_text(old_cells[key]) != normalize_text(cells[key])
-                        for key in check.fields)):
+                and all(_field_changed(old_cells, cells, key) for key in check.fields)):
             return _result(day, template, status='반영됨', observed=observed)
     if check.method == 'field_values':
         return _result(day, template, observed=observed)
