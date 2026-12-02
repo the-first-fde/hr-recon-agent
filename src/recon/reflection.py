@@ -17,6 +17,7 @@ from recon.mapper import redact
 from recon.output import ChangeProposal, Decision, Reflection, RetroTarget, normalize_text
 
 DEFAULT_DECISIONS = Path('data/mock/decisions.jsonl')
+TITLE_FIELD = '항목'
 _LOG = logging.getLogger(__name__)
 _CONTRACT_REASON = '반영 확인 결과 계약 검증 실패'
 _RETRO_KNOWLEDGE_REASON = '소급 판정 근거 지식 판을 관측할 수 없음'
@@ -131,7 +132,7 @@ def _field_changed(old_cells, cells, key) -> bool:
     after = normalize_text(cells[key])
     if before:
         return before != after
-    return bool(after and normalize_text(old_cells.get('항목', '')))
+    return bool(after and normalize_text(old_cells.get(TITLE_FIELD, '')))
 
 
 def _field_check(proposal, kb, day, template):
@@ -178,10 +179,10 @@ def _new_check(proposal, kb, day, template):
     matches, unreadable = [], False
     for item in added:
         cells = row_cells(template, item)
-        if cells is None or '항목' not in cells:
+        if cells is None or TITLE_FIELD not in cells:
             unreadable = True
             continue
-        if all(normalize_text(word) in normalize_text(cells['항목']) for word in proposal.check.keywords):
+        if all(normalize_text(word) in normalize_text(cells[TITLE_FIELD]) for word in proposal.check.keywords):
             matches.append(item)
     if len(matches) == 1:
         return _result(day, template, status='반영됨', observed=observed, item_id=matches[0])

@@ -12,6 +12,11 @@ from recon.judge import KST
 from recon.knowledge import KnowledgeBase, KnowledgeDoc
 from recon.models import Case
 from recon.output import ChangeProposal, Decision
+from scripts import build_knowledge
+
+
+def test_title_field_is_in_build_knowledge_fields():
+    assert module.TITLE_FIELD in build_knowledge.FIELDS
 
 
 def instant(day=10):
