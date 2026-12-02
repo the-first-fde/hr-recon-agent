@@ -705,3 +705,75 @@ def test_meter_distinguishes_retry_denial_from_client_failure(inputs, limit, blo
     assert outcome.status == "rejected"
     assert was_blocked is blocked
     assert meter.total_calls == limit
+
+
+@pytest.mark.parametrize("changes,cause", [
+    ({"case": None, "item_id": None}, "case_and_item_null"),
+    ({"item_id": None}, "item_null"),
+    ({"case": None}, "case_null"),
+    ({"signal": "unrelated"}, "unrelated"),
+])
+def test_eval_copies_no_candidate_cause_without_response_text(inputs, changes, cause):
+    row, client = evaluate(inputs, Client(quote="PRIVATE_QUOTE", **changes))
+    assert (row.status, row.reason_code, row.item_id, row.quote) == ("rejected", "no_candidate", None, None)
+    assert row.no_candidate_cause == cause
+    assert row.attempts == row.llm_calls == len(client.calls) == 1
+    assert "RAW_SENTINEL" not in row.model_dump_json()
+    assert "PRIVATE_QUOTE" not in row.model_dump_json()
+    assert ev.score([row, row], {}).no_candidate_causes == {cause: 2}
+
+
+def test_eval_non_candidate_and_budget_rows_have_no_cause(inputs):
+    case, event, rules, kb = inputs
+    accepted, _ = evaluate(inputs)
+    other, _ = evaluate(inputs, Client(item_id="ON-56"))
+    dm = ev.evaluate_dm(Mapper(Client(), kb, ()), event.model_copy(update={"kind": "dm"}),
+                        case=case, rules=rules)
+    blocked, _ = evaluate(inputs, ev.MeteredClient(Client(item_id=None), max_calls=0))
+    rules["items"] = []
+    no_rule, _ = evaluate(inputs)
+    rows = [accepted, other, dm, blocked, no_rule]
+    assert blocked.reason_code == "call_budget_exceeded" and blocked.llm_calls == 0
+    assert all(row.no_candidate_cause is None for row in rows)
+    assert ev.score(rows, {}).no_candidate_causes == {}
+
+
+def test_fake_run_and_cli_persist_no_candidate_counts(inputs, cli_root, monkeypatch):
+    case, event, rules, kb = inputs
+    causes = ["case_and_item_null", "item_null", "case_null", "unrelated", "item_null"]
+    changes = [dict(case=None, item_id=None), dict(item_id=None), dict(case=None),
+               dict(signal="unrelated"), dict(item_id=None)]
+
+    class BatchCollector(Collector):
+        def events(self, case, since, until):
+            return [event.model_copy(update={"ref": f"synthetic:cause-{i}"}) for i in range(5)]
+
+    class BatchClient(Client):
+        def __init__(self):
+            super().__init__()
+            self.responses = iter(changes)
+
+        def complete(self, system, user):
+            self.changes = next(self.responses)
+            return super().complete(system, user)
+
+    collector = BatchCollector(case, event)
+    dm = event.model_copy(update={"kind": "dm"})
+    rows = ev.run_eval(Mapper(BatchClient(), kb, ()), collector, rules, [dm], False)
+    assert [row.no_candidate_cause for row in rows] == causes + [None]
+    counts = {"case_and_item_null": 1, "item_null": 2, "case_null": 1, "unrelated": 1}
+    summary = ev.score(rows, {})
+    assert summary.no_candidate_causes == counts
+    assert (summary.matched, summary.missed, summary.false_positives, summary.dm_llm_calls) == (0, 0, 0, 0)
+    assert summary.total_llm_calls == 5
+    monkeypatch.setattr(ev, "load_inputs", lambda: (collector, rules, kb, [dm]))
+    monkeypatch.setattr(ev, "make_client", lambda *a, **k: BatchClient())
+    assert ev.main(["--out", str(cli_root / "out")]) == 0
+    folder = next((cli_root / "out/fake").iterdir())
+    assert json.loads((folder / "summary.json").read_text())["no_candidate_causes"] == counts
+    markdown = (folder / "summary.md").read_text()
+    assert "no_candidate 원인별 건수:" in markdown
+    for cause, count in counts.items():
+        assert f"{cause}={count}" in markdown
+    saved = [json.loads(line) for line in (folder / "rows.jsonl").read_text().splitlines()]
+    assert [row["no_candidate_cause"] for row in saved] == causes + [None]
