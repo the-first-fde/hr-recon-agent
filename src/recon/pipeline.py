@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from types import MappingProxyType
 
+from recon.answer_markers import has_event_answer_marker
 from recon.collectors import Collector, is_collectable, template_version_on
 from recon.context import CandidateItem
 from recon.deadlines import item_due
@@ -30,8 +31,7 @@ def _timestamp(event: Event) -> datetime:
 
 
 def _answer_marker(event: Event) -> bool:
-    return any(marker in (value or "").casefold() for value in (event.ref, event.source)
-               for marker in ("labels", "ground_truth"))
+    return has_event_answer_marker(event.ref, event.source)
 
 
 @dataclass(frozen=True)

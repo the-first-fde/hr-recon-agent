@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal
 
+from recon.answer_markers import DOC_ANSWER_MARKERS as ANSWER_MARKERS, has_doc_answer_marker  # noqa: F401
 from recon.deadlines import applies
-from recon.drafter import ANSWER_MARKERS
 from recon.judge import KST
 from recon.knowledge import (
     CHECKLIST_DOC_ID, KnowledgeBase, KnowledgeDoc, KnowledgeError,
@@ -149,8 +149,7 @@ def unlinked_knowledge(kb: KnowledgeBase, links: Sequence[SignalLink],
                 or _ref(doc) in linked_refs):
             continue
         values = (doc.id, doc.source, str(doc.path), doc.body)
-        if any(marker in value.replace("\\", "/").casefold()
-               for value in values for marker in ANSWER_MARKERS):
+        if has_doc_answer_marker(*values):
             continue
         selected.append(doc)
     return tuple(sorted(selected, key=lambda doc: (doc.id, doc.version)))

@@ -14,6 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from recon.answer_markers import DOC_ANSWER_MARKERS, has_doc_answer_marker
 from recon.context import ContextError
 from recon.knowledge import KnowledgeDoc
 from recon.mapper import LlmClient, redact
@@ -27,7 +28,7 @@ DRAFT_MODEL = "claude-sonnet-5-5"
 DRAFT_MAX_TOKENS = 4096
 _LOG = logging.getLogger(__name__)
 _ROW = re.compile(r"^\|\s*(ON-\d{2})\s*\|")
-ANSWER_MARKERS = ("ground_truth/", "labels.jsonl")
+ANSWER_MARKERS = DOC_ANSWER_MARKERS
 _CONTEXT_CODES = frozenset({"knowledge_access_denied", "future_knowledge", "answer_markers",
                             "private_template_columns"})
 _STOP_REASONS = frozenset({"end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal"})
@@ -138,8 +139,7 @@ def _guard_document(doc: KnowledgeDoc, as_of: date | None) -> None:
     if as_of is not None and doc.effective_from > as_of:
         raise ContextError("future_knowledge")
     values = (doc.id, doc.source, str(doc.path), doc.body)
-    if any(marker in value.replace("\\", "/").casefold()
-           for value in values for marker in ANSWER_MARKERS):
+    if has_doc_answer_marker(*values):
         raise ContextError("answer_markers")
 
 

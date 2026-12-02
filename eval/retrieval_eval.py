@@ -14,11 +14,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from recon.answer_markers import has_doc_answer_marker, has_event_answer_marker
 from recon.collectors import MockCollector
 from recon.context import (
     CandidateItem, ContextBudget, ContextBundle, ContextError, build_context,
 )
-from recon.drafter import ANSWER_MARKERS
 from recon.knowledge import (
     KnowledgeBase, KnowledgeDoc, KnowledgeError, active_items, load_knowledge,
 )
@@ -208,7 +208,7 @@ def score_recall(runs: Sequence[RetrievedRun], labels: Mapping[str, frozenset[st
 
 
 def answer_marker(*values: str | None) -> bool:
-    return any(marker in (value or '').casefold() for value in values for marker in ('labels', 'ground_truth'))
+    return has_event_answer_marker(*values)
 
 
 def effective(doc: KnowledgeDoc, day: date) -> bool:
@@ -234,9 +234,7 @@ def audit_candidates(candidates: Sequence[Candidate], kb: KnowledgeBase, as_of: 
         flags = {
             'code_only': isinstance(doc, KnowledgeDoc) and doc.access_scope == 'code_only',
             'invalid_version': doc is None or (isinstance(doc, KnowledgeDoc) and not effective(doc, as_of)),
-            'answer_marker': any(marker in value.replace('\\', '/')
-                                 for value in (candidate.ref, candidate.source)
-                                 for marker in ANSWER_MARKERS) or (
+            'answer_marker': has_doc_answer_marker(candidate.ref, candidate.source) or (
                 isinstance(doc, KnowledgeDoc) and has_answer_markers(doc)),
         }
         for key, flag in flags.items():
