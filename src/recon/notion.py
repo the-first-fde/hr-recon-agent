@@ -14,7 +14,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from recon.knowledge import KnowledgeKind
-from recon.notion_normalize import DOC_ID, PERSON_PROPERTIES, NotionFetch, NotionReadError, checked_path
+from recon.notion_normalize import DOC_ID, NotionFetch, NotionReadError, checked_path, validate_properties
 
 QUERY_TOOL = "mcp__notion__notion-query-data-sources"
 FETCH_TOOL = "mcp__notion__notion-fetch"
@@ -179,9 +179,7 @@ class ReadSession:
                     matches = [row for row in payload["results"] if row.get("문서 ID") == doc_id]
                     if len(matches) != 1:
                         raise ValueError
-                    if any(prop not in matches[0] or matches[0][prop] not in (None, "", [], "[]") for prop in PERSON_PROPERTIES):
-                        self.error = NotionReadError(doc_id, "person_property_present")
-                        return {}
+                    validate_properties(matches[0], doc_id)
                     if matches[0].get("AI 열람") != "읽어도 됨":
                         self.error = NotionReadError(doc_id, "access_denied")
                         return {}

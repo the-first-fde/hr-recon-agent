@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import stat
 import tempfile
 from datetime import date, datetime
 from html.parser import HTMLParser
@@ -22,6 +24,11 @@ if TYPE_CHECKING:
 DOC_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 OUT_ROOT = Path(__file__).resolve().parents[2] / "out"
 PERSON_PROPERTIES = ("담당자",)
+USED_PROPERTIES = frozenset({
+    "문서 ID", "판", "적용일", "date:적용일:start", "date:적용일:end",
+    "date:적용일:is_datetime", "AI 열람", "제목", "url", "userDefined:URL",
+})
+IGNORED_PROPERTIES = frozenset({"상위 항목", "하위 항목", "인사팀 Project", "업무 분류", "업데이트"})
 
 
 class NotionReadError(ValueError):
@@ -33,13 +40,32 @@ class NotionReadError(ValueError):
         super().__init__(f"{self.doc_id}: {code}")
 
 
+def validate_properties(properties: dict, doc_id: str) -> None:
+    if not isinstance(properties, dict):
+        raise ValueError
+    if any(properties.get(prop) not in (None, "", [], "[]") for prop in PERSON_PROPERTIES):
+        raise NotionReadError(doc_id, "person_property_present")
+    if properties.keys() - USED_PROPERTIES - IGNORED_PROPERTIES - set(PERSON_PROPERTIES):
+        raise NotionReadError(doc_id, "unknown_property")
+
+
+def _is_junction(path: Path) -> bool:
+    if hasattr(path, "is_junction"):
+        return path.is_junction()
+    try:
+        metadata = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return getattr(metadata, "st_reparse_tag", None) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
 def checked_path(path: Path) -> Path:
     """out 아래의 실제 경로만 반환하며 파일과 상위 경로의 링크를 거부한다."""
     try:
         candidate = Path(path).absolute()
         base = OUT_ROOT.absolute()
         for original in (candidate, base):
-            if any(part.is_symlink() for part in (original, *original.parents)):
+            if any(part.is_symlink() or _is_junction(part) for part in (original, *original.parents)):
                 raise ValueError
         resolved = candidate.resolve()
         root = base.resolve()
@@ -91,8 +117,7 @@ class NotionFetch(BaseModel):
             if not isinstance(text, str) or any(text.count(tag) != 1 for tag in ("<content>", "</content>", "<properties>", "</properties>")):
                 raise ValueError
             metadata = json.loads(_tag_content(text, "properties"))
-            if any(prop in metadata and metadata[prop] not in (None, "", [], "[]") for prop in PERSON_PROPERTIES):
-                raise NotionReadError(doc_id, "person_property_present")
+            validate_properties(metadata, doc_id)
             if "적용일" not in metadata and "date:적용일:start" in metadata:
                 metadata["적용일"] = metadata["date:적용일:start"]
             result = cls(properties=NotionProperties.model_validate(metadata), content=_tag_content(text, "content").removeprefix("\n"),

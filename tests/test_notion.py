@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import sys
 from datetime import datetime, timezone
 
 import pytest
@@ -18,7 +19,15 @@ ENTRY = AllowEntry(doc_id="synthetic-checklist", page_id=PAGE, kind="template", 
 ALLOW = Allowlist(data_source_id=SOURCE, entries=(ENTRY,))
 QUERY = "mcp__notion__notion-query-data-sources"
 FETCH = "mcp__notion__notion-fetch"
-PROPS = {"문서 ID": ENTRY.doc_id, "판": "v1", "적용일": "2026-01-01", "제목": "합성 양식", "AI 열람": "읽어도 됨"}
+PROPS = {
+    "문서 ID": ENTRY.doc_id, "판": "v1", "date:적용일:start": "2026-01-01",
+    "date:적용일:is_datetime": False, "제목": "합성 양식", "AI 열람": "읽어도 됨",
+    "url": "https://www.notion.so/" + PAGE.replace("-", ""),
+    "userDefined:URL": "https://example.invalid/synthetic",
+    "상위 항목": ["synthetic-parent"], "하위 항목": ["synthetic-child"],
+    "인사팀 Project": ["synthetic-project"], "업무 분류": "synthetic-category",
+    "업데이트": "2026-01-02",
+}
 BODY = "판 v1 · 2026-01-01\n## 1. 설명\n설명만\n## 4. 체크리스트\n### 준비\n| ID | 항목 | 기준일 | 담당 (함께) | 완료 기준 | 비고 |\n| --- | --- | --- | --- | --- | --- |\n| ON-01 | 합성 항목 | D-1 | 가상팀 | 확인 | <callout><p>원문 그대로</p></callout><mention-user>PRIVATE</mention-user> |\n## 5. 기타\n<toggle>변경 기록</toggle>"
 
 
@@ -40,7 +49,7 @@ def raw(body=BODY, props=None, **changes):
 
 
 def rows(access="읽어도 됨", **changes):
-    return json.dumps({"results": [{"문서 ID": ENTRY.doc_id, "판": "v1", "date:적용일:start": "2026-01-01", "AI 열람": access, "url": "https://www.notion.so/" + PAGE.replace("-", ""), "담당자": "[]", **changes}], "has_more": False})
+    return json.dumps({"results": [PROPS | {"AI 열람": access} | changes], "has_more": False})
 
 
 def pre(session, tool, args):
@@ -102,16 +111,16 @@ def test_person_property_blocks_fetch_and_snapshot(monkeypatch, tmp_path, capsys
         session.finish()
 
 
-def test_missing_query_person_property_denies_fetch(caplog):
+def test_missing_query_person_property_allows_fetch(caplog):
     caplog.set_level(logging.DEBUG)
     payload = json.loads(rows())
-    del payload["results"][0]["담당자"]
+    payload["results"][0].pop("담당자", None)
     session = ReadSession(ALLOW)
     capture(session, QUERY, query_args(), json.dumps(payload))
-    assert session.rows == {} and session.raw == {}
-    assert pre(session, FETCH, {"id": PAGE})["hookSpecificOutput"]["permissionDecision"] == "deny"
-    with pytest.raises(NotionReadError, match="^synthetic-checklist: person_property_present$"):
-        session.finish()
+    assert session.error is None
+    assert pre(session, FETCH, {"id": PAGE})["hookSpecificOutput"]["permissionDecision"] == "allow"
+    capture(session, FETCH, {"id": PAGE}, raw())
+    assert session.finish() == {ENTRY.doc_id: raw()}
     assert "PRIVATE" not in caplog.text
 
 
@@ -153,6 +162,128 @@ def test_empty_fetch_person_property_and_populated_relations_allowed(person):
     assert "synthetic-parent" not in text and "synthetic-project" not in text
 
 
+@pytest.mark.parametrize("boundary", ["query", "fetch"])
+@pytest.mark.parametrize("key", ["작성자", "담당자 (정)"])
+@pytest.mark.parametrize("value", ["PRIVATE", None])
+def test_unknown_property_rejected_without_snapshot(monkeypatch, tmp_path, capsys, caplog, boundary, key, value):
+    from scripts import fetch_notion
+    caplog.set_level(logging.DEBUG)
+    session = ReadSession(ALLOW)
+    fetch_calls = []
+
+    async def synthetic_fetch(allow):
+        query_response = rows(**{key: value}) if boundary == "query" else rows()
+        await session.capture({"tool_name": QUERY, "tool_input": query_args(), "tool_response": query_response})
+        decision = await session.guard_tool({"tool_name": FETCH, "tool_input": {"id": PAGE}})
+        if decision["hookSpecificOutput"]["permissionDecision"] == "allow":
+            fetch_calls.append(PAGE)
+            await session.capture({"tool_name": FETCH, "tool_input": {"id": PAGE}, "tool_response": raw(props=PROPS | {key: value})})
+        return session.finish()
+
+    monkeypatch.setattr(fetch_notion, "load_allowlist", lambda _: ALLOW)
+    monkeypatch.setattr(fetch_notion, "fetch_pages", synthetic_fetch)
+    out = tmp_path / "snapshot"
+    assert fetch_notion.main(["--allowlist", "synthetic.yaml", "--out", str(out)]) == 1
+    assert fetch_calls == ([] if boundary == "query" else [PAGE])
+    assert session.raw == {} and not out.exists() and list(tmp_path.iterdir()) == []
+    output = capsys.readouterr()
+    assert output.out == "" and output.err == "synthetic-checklist: unknown_property\n"
+    assert "PRIVATE" not in caplog.text and key not in caplog.text
+
+
+@pytest.mark.parametrize("boundary", ["query", "fetch"])
+@pytest.mark.parametrize(("person", "expected"), [("PRIVATE", "person_property_present"), (None, "unknown_property")])
+def test_property_checks_precede_access_check(boundary, person, expected):
+    props = {"담당자": person, "작성자": "PRIVATE", "AI 열람": "읽지 않음"}
+    if boundary == "query":
+        session = ReadSession(ALLOW)
+        capture(session, QUERY, query_args(), rows(**props))
+        with pytest.raises(NotionReadError, match=f"^synthetic-checklist: {expected}$"):
+            session.finish()
+    else:
+        with pytest.raises(NotionReadError, match=f"^synthetic-checklist: {expected}$"):
+            NotionFetch.from_response(raw(props=PROPS | props), ENTRY.doc_id)
+
+
+def test_unknown_properties_on_unselected_query_rows_are_ignored():
+    payload = json.loads(rows())
+    payload["results"].append({"문서 ID": "synthetic-unselected", "작성자": "PRIVATE"})
+    session = ReadSession(ALLOW)
+    capture(session, QUERY, query_args(), json.dumps(payload))
+    assert session.error is None and set(session.rows) == {ENTRY.doc_id}
+    capture(session, FETCH, {"id": PAGE}, raw())
+    assert session.finish() == {ENTRY.doc_id: raw()}
+
+
+@pytest.mark.parametrize("boundary", ["allowlist", "snapshot"])
+@pytest.mark.parametrize("location", ["file", "parent", "root"])
+@pytest.mark.parametrize("kind", ["symlink", "junction"])
+def test_notion_paths_reject_simulated_links(monkeypatch, tmp_path, boundary, location, kind):
+    from pathlib import Path
+    import recon.notion_normalize as normalize
+    root = tmp_path / "out"
+    path = root / "parent" / "target"
+    link = {"file": path, "parent": path.parent, "root": root}[location]
+    monkeypatch.setattr(normalize, "OUT_ROOT", root)
+    monkeypatch.setattr(Path, "is_symlink", lambda self: kind == "symlink" and self == link)
+    monkeypatch.setattr(normalize, "_is_junction", lambda self: kind == "junction" and self == link, raising=False)
+    with pytest.raises(NotionReadError, match="^notion: invalid_path$"):
+        if boundary == "allowlist":
+            load_allowlist(path)
+        else:
+            text = to_knowledge_text(NotionFetch.from_response(raw(), ENTRY.doc_id), ENTRY)
+            write_snapshot({ENTRY.doc_id: text}, path, datetime.now(timezone.utc))
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("result", [False, True])
+def test_junction_detection_uses_path_api(monkeypatch, tmp_path, result):
+    from pathlib import Path
+    import recon.notion_normalize as normalize
+    monkeypatch.setattr(Path, "is_junction", lambda self: result, raising=False)
+    assert normalize._is_junction(tmp_path) is result
+
+
+@pytest.mark.parametrize("tag", [None, 0, 0xA0000003, 0xA000000C])
+def test_junction_detection_fallback(monkeypatch, tmp_path, tag):
+    from pathlib import Path
+    from types import SimpleNamespace
+    import recon.notion_normalize as normalize
+    monkeypatch.delattr(Path, "is_junction", raising=False)
+    metadata = SimpleNamespace() if tag is None else SimpleNamespace(st_reparse_tag=tag)
+    with monkeypatch.context() as patch:
+        patch.setattr(normalize.os, "lstat", lambda path: metadata)
+        assert normalize._is_junction(tmp_path) is (tag == 0xA0000003)
+
+
+def test_junction_fallback_missing_path_is_not_junction(monkeypatch, tmp_path):
+    from pathlib import Path
+    import recon.notion_normalize as normalize
+    monkeypatch.delattr(Path, "is_junction", raising=False)
+    assert normalize._is_junction(tmp_path / "missing") is False
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows junction requires Windows")
+def test_notion_paths_reject_real_junction(monkeypatch, tmp_path):
+    import _winapi
+    import recon.notion_normalize as normalize
+    target = tmp_path / "target"
+    target.mkdir()
+    root = tmp_path / "out"
+    root.mkdir()
+    junction = root / "junction"
+    _winapi.CreateJunction(str(target), str(junction))
+    monkeypatch.setattr(normalize, "OUT_ROOT", root)
+    try:
+        with pytest.raises(NotionReadError, match="^notion: invalid_path$"):
+            load_allowlist(junction / "allow.yaml")
+        with pytest.raises(NotionReadError, match="^notion: invalid_path$"):
+            write_snapshot({ENTRY.doc_id: "PRIVATE"}, junction / "snapshot", datetime.now(timezone.utc))
+        assert list(target.iterdir()) == []
+    finally:
+        junction.rmdir()
+
+
 def test_normalization_snapshot_contract(tmp_path):
     text = to_knowledge_text(NotionFetch.from_response(raw(), ENTRY.doc_id), ENTRY)
     out = write_snapshot({ENTRY.doc_id: text}, tmp_path / "snapshot", datetime(2026, 12, 2, tzinfo=timezone.utc))
@@ -177,7 +308,7 @@ def test_bad_fetch(changes):
     assert "PRIVATE" not in str(caught.value)
 
 
-@pytest.mark.parametrize("props", [PROPS | {"판": "v2"}, PROPS | {"문서 ID": "other"}, PROPS | {"AI 열람": "항목 상태만"}, {k: v for k, v in PROPS.items() if k != "적용일"}])
+@pytest.mark.parametrize("props", [PROPS | {"판": "v2"}, PROPS | {"문서 ID": "other"}, PROPS | {"AI 열람": "항목 상태만"}, {k: v for k, v in PROPS.items() if k != "date:적용일:start"}])
 def test_bad_properties(props):
     with pytest.raises(NotionReadError):
         to_knowledge_text(NotionFetch.from_response(raw(props=props), ENTRY.doc_id), ENTRY)
@@ -493,7 +624,7 @@ def test_fake_session_only(monkeypatch, extra_page, pending_count, mcp_clock):
             for index, entry in enumerate(entries, 1):
                 assert lines[index].startswith(f"{index + 1}. {FETCH} ")
                 assert json.loads(lines[index].split(" ", 2)[2]) == {"id": entry.page_id}
-            for value in PROPS.values():
+            for value in (PROPS["판"], PROPS["date:적용일:start"], PROPS["제목"], PROPS["AI 열람"]):
                 assert value not in prompt
         async def receive_response(self):
             post = self.options.hooks["PostToolUse"][0].hooks[0]
