@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from recon.drafter import template_headers, template_rows
+from recon.drafter import TITLE_FIELD, row_cells
 from recon.freshness import Impact, ImpactCandidate, judge_impacts, retro_targets
 from recon.judge import KST
 from recon.knowledge import KnowledgeBase, KnowledgeError
@@ -17,7 +17,6 @@ from recon.mapper import redact
 from recon.output import ChangeProposal, Decision, Reflection, RetroTarget, normalize_text
 
 DEFAULT_DECISIONS = Path('data/mock/decisions.jsonl')
-TITLE_FIELD = '항목'
 _LOG = logging.getLogger(__name__)
 _CONTRACT_REASON = '반영 확인 결과 계약 검증 실패'
 _RETRO_KNOWLEDGE_REASON = '소급 판정 근거 지식 판을 관측할 수 없음'
@@ -70,14 +69,6 @@ def known_decisions(decisions: Mapping[str, Decision], proposal_ids) -> dict[str
             _LOG.warning('decision_rejected line=%d code=unknown_proposal',
                          getattr(decisions, 'lines', {}).get(pid, 0))
     return selected
-
-
-def row_cells(template, item_id) -> dict[str, str] | None:
-    row = template_rows(template).get(item_id)
-    if row is None:
-        return None
-    cells = [cell.strip() for cell in re.split(r'(?<!\\)\|', row.strip().strip('|'))]
-    return dict(zip(template_headers(template), cells))
 
 
 def _section_body(template, section) -> str | None:

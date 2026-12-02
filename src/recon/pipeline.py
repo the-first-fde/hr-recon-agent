@@ -13,9 +13,10 @@ from types import MappingProxyType
 from recon.collectors import Collector, is_collectable, template_version_on
 from recon.context import CandidateItem
 from recon.deadlines import item_due
+from recon.drafter import TITLE_FIELD, VERSION_SUMMARY_FIELD, row_cells
 from recon.evidence import evaluate_rule
 from recon.judge import KST, judge_item
-from recon.knowledge import KnowledgeBase, active_items, is_retroactive
+from recon.knowledge import CHECKLIST_DOC_ID, KnowledgeBase, active_items, is_retroactive
 from recon.mapper import Mapper, MappingOutcome, redact, should_map
 from recon.models import Case, CheckState, Event, MappingResult
 from recon.output import SCHEMA_VERSION, CaseStatus, EvidenceOut, ItemStatus, StatusFile
@@ -45,6 +46,19 @@ class RuleCandidates:
         return len(self.items)
 
 
+def item_name(kb: KnowledgeBase, case: Case, item_id: str, day: date, *, fallback: str) -> str:
+    """그날 케이스 양식의 항목 문구, 빈 항목의 판 요약, 규칙 제목 순으로 고른다."""
+    template = kb.version(CHECKLIST_DOC_ID, template_version_on(case, day), day)
+    fields = row_cells(template, item_id)
+    if fields is None:
+        return fallback
+    if name := fields.get(TITLE_FIELD, ""):
+        return name
+    if summary := fields.get(VERSION_SUMMARY_FIELD, ""):
+        return summary
+    return fallback
+
+
 def candidates_for(event: Event, case: Case, rules: dict, events: Sequence[Event],
                    as_of: datetime, *, kb: KnowledgeBase) -> RuleCandidates:
     """당일 양식의 활성 항목에서 현재 ref의 후보와 signal을 함께 계산한다."""
@@ -58,8 +72,9 @@ def candidates_for(event: Event, case: Case, rules: dict, events: Sequence[Event
         match = evaluate_rule(rule, rules["roles"], case, pool, as_of)
         selected = frozenset(hit.signal for hit in match.candidates if hit.event.ref == event.ref)
         if selected:
-            candidates.append(CandidateItem(item_id=rule["id"], name=rule["title"],
-                                            owner=rule["owner"]))
+            candidates.append(CandidateItem(
+                item_id=rule["id"], owner=rule["owner"], name=item_name(
+                    kb, case, rule["id"], _timestamp(event).date(), fallback=rule["title"])))
             signals[rule["id"]] = selected
     return RuleCandidates(tuple(candidates), MappingProxyType(signals))
 

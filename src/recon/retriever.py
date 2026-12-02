@@ -266,7 +266,8 @@ def extract_keywords(text: str) -> tuple[str, ...]:
     return tuple(keywords)
 
 
-def _has_answer_markers(doc: KnowledgeDoc) -> bool:
+def has_answer_markers(doc: KnowledgeDoc) -> bool:
+    """문서의 정답 표지를 검색과 평가에서 같은 기준으로 검사한다."""
     return any(
         "ground_truth/" in value or "labels.jsonl" in value
         for value in (str(part).replace("\\", "/") for part in (
@@ -307,7 +308,7 @@ def retrieve_paragraphs(
     words = tuple(dict.fromkeys(word.casefold() for word in query.keywords))
     candidates = []
     for doc in kb.docs:
-        if not _is_accessible(doc, as_of, purpose) or _has_answer_markers(doc):
+        if not _is_accessible(doc, as_of, purpose) or has_answer_markers(doc):
             continue
         if doc.id in exclude_doc_ids or (query.doc_ids and doc.id not in query.doc_ids):
             continue
@@ -328,7 +329,7 @@ def _validate_source(source: KnowledgeDoc, as_of: date) -> None:
         raise ValueError("knowledge_access_denied")
     if source.effective_from > as_of:
         raise ValueError("future_knowledge")
-    if _has_answer_markers(source):
+    if has_answer_markers(source):
         raise ValueError("answer_markers")
 
 
