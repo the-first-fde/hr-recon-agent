@@ -19,8 +19,9 @@ from recon.knowledge import KnowledgeDoc
 from recon.mapper import LlmClient, redact
 from recon.output import ReflectionCheck, normalize_text
 
-PROMPT_VERSION = "draft_change.v3"
+PROMPT_VERSION = "draft_change.v4"
 KEYWORD_MAX_CHARS = 12
+VERSION_SUMMARY_FIELD = "이 판 내용(변경기록 요약)"
 DRAFT_MODEL = "claude-sonnet-5-5"
 DRAFT_MAX_TOKENS = 4096
 _LOG = logging.getLogger(__name__)
@@ -194,6 +195,8 @@ def _keywords_error(item: DraftItem) -> str | None:
 def _check_content_error(item: DraftItem, template: KnowledgeDoc) -> str | None:
     if error := _keywords_error(item):
         return error
+    if VERSION_SUMMARY_FIELD in item.check.fields:
+        return "version_summary_field"
     if set(item.check.fields) - set(template_headers(template)):
         return "unknown_field"
     values = list(item.check.fields.values()) + item.check.keywords
