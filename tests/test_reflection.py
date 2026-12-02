@@ -8,8 +8,9 @@ import pytest
 from pydantic import ValidationError
 
 from recon import reflection as module
+from recon.drafter import VERSION_SUMMARY_FIELD
 from recon.judge import KST
-from recon.knowledge import KnowledgeBase, KnowledgeDoc
+from recon.knowledge import CHECKLIST_DOC_ID, KnowledgeBase, KnowledgeDoc
 from recon.models import Case
 from recon.output import ChangeProposal, Decision
 from scripts import build_knowledge
@@ -689,3 +690,125 @@ def test_e817_filled_cell_still_requires_later_template(kb, method):
     p = proposal(method, fields={'비고': 'different draft'})
     result = module._field_check(p, knowledge, instant(11).date(), today)
     assert result.status == ('확인 필요' if method == 'field_contains' else '남음')
+
+
+@pytest.fixture
+def e816_kb(kb):
+    old = kb.docs[0].model_copy(update={
+        'body': OLD.replace('비고', VERSION_SUMMARY_FIELD)})
+    today = kb.docs[1].model_copy(update={
+        'body': NEW.replace('비고', VERSION_SUMMARY_FIELD).replace('| Setup |', '| Revised setup |')})
+    return KnowledgeBase((old, today) + kb.docs[2:])
+
+
+@pytest.mark.parametrize('method', ['field_values', 'field_contains'])
+@pytest.mark.parametrize('mixed', [False, True])
+@pytest.mark.parametrize('scenario', ['matching', 'changed', 'unchanged'])
+def test_e816_summary_field_requires_review(e816_kb, method, mixed, scenario):
+    day = 10 if scenario == 'unchanged' else 11
+    fields = {VERSION_SUMMARY_FIELD: 'safer setup' if scenario == 'matching' else 'different draft'}
+    if mixed:
+        fields['항목'] = 'Revised setup' if scenario == 'matching' else 'different title'
+    result = module.check_reflection(proposal(method, fields=fields), e816_kb, instant(day).date())
+    assert result.status == '확인 필요'
+    assert result.reason and '판마다' in result.reason and '반영 기준' in result.reason
+    assert result.observed_version == ('v1' if day == 10 else 'v2')
+    assert result.checked_on == instant(day).date()
+
+
+@pytest.mark.parametrize('method', ['field_values', 'field_contains'])
+@pytest.mark.parametrize('mixed', [False, True])
+def test_e816_summary_field_decision_takes_priority(e816_kb, method, mixed):
+    fields = {VERSION_SUMMARY_FIELD: 'safer setup'}
+    if mixed:
+        fields['항목'] = 'Revised setup'
+    p = proposal(method, fields=fields)
+    declined = decision(p.proposal_id)
+    result = module.reflect(p, e816_kb, [], {}, instant(11), {p.proposal_id: declined})
+    assert result.reflection.status == '반영하지 않음'
+    assert result.reflection.decision == declined
+
+
+@pytest.mark.parametrize('method', ['field_values', 'field_contains'])
+def test_e816_summary_field_without_original_preserves_reason(method):
+    p = proposal(method, fields={VERSION_SUMMARY_FIELD: 'safer setup'})
+    result = module.check_reflection(p, KnowledgeBase(()), instant(11).date())
+    assert result.status == '확인 필요'
+    assert result.reason == '원본과 수정 기록이 없어 대조할 수 없음 — HR 확인'
+    assert result.observed_version is None
+
+
+@pytest.mark.parametrize('method', ['field_values', 'field_contains'])
+def test_e816_other_field_is_still_checked(e816_kb, method):
+    p = proposal(method, fields={'항목': 'Revised setup'})
+    result = module.check_reflection(p, e816_kb, instant(11).date())
+    assert result.status == '반영됨'
+
+
+@pytest.mark.parametrize('method', ['item_presence', 'new_item', 'text', 'template_version'])
+def test_e816_other_methods_keep_results_with_summary_column(kb, e816_kb, method):
+    p = proposal(method)
+    result = module.check_reflection(p, e816_kb, instant(11).date())
+    original = module.check_reflection(p, kb, instant(11).date())
+    # 문서 본문을 바꿨으므로 관측 문자열은 달라져도 판정과 메타데이터는 같다.
+    assert result.model_dump(exclude={'observed'}) == original.model_dump(exclude={'observed'})
+    assert result.status == '반영됨'
+
+
+@pytest.fixture
+def e816_checklist_text(e816_kb):
+    knowledge = KnowledgeBase(tuple(doc.model_copy(update={'id': CHECKLIST_DOC_ID})
+                                    if doc.id == 'synthetic-template' else doc
+                                    for doc in e816_kb.docs))
+    data = proposal('text').model_dump()
+    data['target']['doc_id'] = CHECKLIST_DOC_ID
+    data['proposal_id'] = data['proposal_id'].replace('synthetic-template', CHECKLIST_DOC_ID)
+    return ChangeProposal.model_validate(data), knowledge
+
+
+@pytest.mark.parametrize('day', [10, 11])
+@pytest.mark.parametrize('text', ['safer setup', 'different draft'])
+@pytest.mark.parametrize('section', ['Alpha', 'Beta', 'absent'])
+def test_e816_checklist_text_requires_review_without_comparison(
+        e816_checklist_text, monkeypatch, day, text, section):
+    p, knowledge = e816_checklist_text
+    data = p.model_dump()
+    data['check']['text'] = text
+    data['target']['section'] = section
+    p = ChangeProposal.model_validate(data)
+    today = knowledge.effective(CHECKLIST_DOC_ID, instant(day).date())
+    assert VERSION_SUMMARY_FIELD in today.body
+    if day == 11 and text == 'safer setup':
+        assert text in module.row_cells(today, 'ON-01')[VERSION_SUMMARY_FIELD]
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError('checklist text must not compare sections or versions')
+
+    monkeypatch.setattr(module, '_section_body', forbidden)
+    monkeypatch.setattr(module, '_baseline', forbidden)
+    result = module.check_reflection(p, knowledge, instant(day).date())
+    assert result.status == '확인 필요'
+    assert result.reason and all(word in result.reason for word in ('양식', '판 요약 칸', '문구 대조', '반영 기준'))
+    assert result.observed_version == ('v1' if day == 10 else 'v2')
+    assert result.checked_on == instant(day).date()
+
+
+def test_e816_checklist_text_decision_takes_priority(e816_checklist_text, monkeypatch):
+    p, knowledge = e816_checklist_text
+    declined = decision(p.proposal_id)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError('human decision must precede text checking')
+
+    monkeypatch.setattr(module, '_text_check', forbidden)
+    result = module.reflect(p, knowledge, [], {}, instant(11), {p.proposal_id: declined})
+    assert result.reflection.status == '반영하지 않음'
+    assert result.reflection.decision == declined
+
+
+def test_e816_checklist_text_without_original_preserves_reason(e816_checklist_text):
+    p, _ = e816_checklist_text
+    result = module.check_reflection(p, KnowledgeBase(()), instant(11).date())
+    assert result.status == '확인 필요'
+    assert result.reason == '원본과 수정 기록이 없어 대조할 수 없음 — HR 확인'
+    assert result.observed_version is None
