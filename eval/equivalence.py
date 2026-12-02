@@ -625,6 +625,7 @@ def compare_live_clients(pairs, *, clients=None, max_calls=4) -> dict:
                 as_of=max(source.effective_from, template.effective_from)) for source, template in pairs]
     result = {"status": "equal", "calls": 0, "first": None, "pairs": []}
     for index, (system, user) in enumerate(contexts):
+        allowed_items = set(pairs[index][1].item_ids)
         summaries = []
         for client in clients:
             result["calls"] += 1
@@ -640,7 +641,9 @@ def compare_live_clients(pairs, *, clients=None, max_calls=4) -> dict:
                 continue
             summaries.append({"schema": True, "count": len(parsed.drafts),
                 "operations": sorted({d.op for d in parsed.drafts}),
-                "items": sorted({d.item_id for d in parsed.drafts if d.item_id is not None}),
+                "items": sorted({d.item_id for d in parsed.drafts if d.item_id in allowed_items}),
+                "unknown_item": sum(d.item_id is not None and d.item_id not in allowed_items
+                                    for d in parsed.drafts),
                 "checks": sorted({d.check.method for d in parsed.drafts})})
         diff = first_difference(*summaries)
         result["pairs"].append({"system": text_hash(system), "user": text_hash(user),

@@ -16,6 +16,13 @@ from recon.judge import KST
 from recon.output import FreshnessFile, FreshnessSummary
 
 
+@pytest.fixture
+def langchain_runtime():
+    pytest.importorskip("langchain_core")
+    pytest.importorskip("langsmith")
+
+
+@pytest.mark.usefixtures("langchain_runtime")
 def test_client_fixed_responses(inputs, monkeypatch):
     monkeypatch.setenv("LANGSMITH_TRACING", "true")
     monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
@@ -32,6 +39,7 @@ def test_client_fixed_responses(inputs, monkeypatch):
     assert "safer setup" not in json.dumps(report.to_dict())
 
 
+@pytest.mark.usefixtures("langchain_runtime")
 def test_client_first_boundary_kept(inputs, monkeypatch):
     from recon.llm_langchain import LangChainDraftClient
     mock, knowledge, rules, out = inputs
@@ -44,6 +52,7 @@ def test_client_first_boundary_kept(inputs, monkeypatch):
     assert report.boundaries["B7"]["status"] == "not_run"
 
 
+@pytest.mark.usefixtures("langchain_runtime")
 def test_client_cli(inputs):
     mock, knowledge, rules, out = inputs
     assert eq.main(["--step", "client", "--mock", str(mock), "--knowledge", str(knowledge),
@@ -112,6 +121,7 @@ def test_live_semantic_difference_and_same_context_per_pair(inputs):
 
 
 @pytest.mark.parametrize("boundary", ["B5", "B7"])
+@pytest.mark.usefixtures("langchain_runtime")
 def test_client_downstream_difference(inputs, monkeypatch, boundary):
     mock, knowledge, rules, out = inputs
     name = "business_view" if boundary == "B5" else "screen_view"
@@ -131,6 +141,7 @@ def test_client_downstream_difference(inputs, monkeypatch, boundary):
     assert report.boundaries["B7"]["status"] == ("equal" if boundary == "B5" else "different")
 
 
+@pytest.mark.usefixtures("langchain_runtime")
 def test_client_missing_cache_preserves_failure(inputs):
     mock, knowledge, rules, out = inputs
     for path in (mock / "llm_cache").glob("*.json"):
@@ -141,6 +152,29 @@ def test_client_missing_cache_preserves_failure(inputs):
     assert report.first["boundary"] == "B5"
     assert report.boundaries["B5"]["status"] == "not_run"
     assert list((mock / "llm_cache").iterdir()) == []
+
+
+def test_live_report_only_contains_template_item_ids(inputs):
+    mock, knowledge, _, _ = inputs
+    raw = json.loads(next((mock / "llm_cache").glob("*.json")).read_text(encoding="utf-8"))["response"]
+    payload = json.loads(raw)
+    valid = payload["drafts"][0]
+    arbitrary = ["PRIVATE ITEM SENTINEL", "ON-99", "arbitrary/not-an-item"]
+    payload["drafts"] += [valid | {"item_id": value} for value in arbitrary]
+    # Null is legitimate for additions and must not count as an unknown ID.
+    payload["drafts"].append(valid | {"item_id": None})
+    class Client:
+        model = DRAFT_MODEL
+        def complete(self, *context):
+            return json.dumps(payload)
+    kb = eq.load_knowledge(knowledge)
+    pairs = [(kb.get("sample-policy")[0], template) for template in kb.get("onboarding-checklist")]
+    report = eq.compare_live_clients(pairs, clients=[Client(), Client()])
+    for pair in report["pairs"]:
+        for result in pair["results"]:
+            assert result["items"] == ["ON-01"]
+            assert result["unknown_item"] == 3
+    assert all(value not in json.dumps(report) for value in arbitrary)
 
 
 @pytest.fixture(autouse=True)

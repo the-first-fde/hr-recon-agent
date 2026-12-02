@@ -26,10 +26,19 @@ class LangChainDraftClient:
                 from langchain_anthropic import ChatAnthropic
                 factory = ChatAnthropic
             chat = factory(model=self.model, max_tokens=DRAFT_MAX_TOKENS,
-                           max_retries=0, api_key=os.environ.get("ANTHROPIC_API_KEY"))
-            response = chat.invoke([SystemMessage(content=system), HumanMessage(content=user)],
-                                   config={"callbacks": []})
-        reason = response.response_metadata.get("stop_reason")
+                           max_retries=0, api_key=os.environ.get("ANTHROPIC_API_KEY"),
+                           anthropic_api_url=os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com",
+                           cache=False,
+                           # 1.7.13 accepts only float timeouts. A nonpositive value
+                           # omits the SDK option, preserving DEFAULT_TIMEOUT (600/5s).
+                           timeout=-1)
+            # invoke/generate configure global callbacks, debug output and caches.
+            result = chat._generate([SystemMessage(content=system), HumanMessage(content=user)],
+                                    stop=None, run_manager=None)
+            response = result.generations[0].message
+        # Direct _generate does not merge llm_output into response_metadata.
+        reason = response.response_metadata.get("stop_reason",
+                                                response.response_metadata.get("finish_reason"))
         reason = reason if reason in _STOP_REASONS else "other"
         _LOG.info("draft_stop_%s", reason)
         if isinstance(response.content, str):
