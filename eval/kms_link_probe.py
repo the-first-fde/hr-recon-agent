@@ -18,7 +18,7 @@ from uuid import UUID
 
 import yaml
 
-from eval.equivalence import WINDOWS_DEVICES, _no_links
+from eval.equivalence import WINDOWS_DEVICES, _no_links, input_path
 from recon.knowledge import KnowledgeBase, KnowledgeDoc
 from recon.notion import Allowlist, fetch_pages, load_allowlist
 from recon.notion_normalize import NotionFetch, NotionReadError, _is_junction, to_knowledge_text
@@ -187,10 +187,12 @@ def main(argv=None) -> int:
     try:
         destination = link_output_path(args.out)
         destination.mkdir(parents=True, exist_ok=True)
-        digest = lock_labels(args.labels)
-        labels = json.loads(args.labels.read_text(encoding='utf-8'))['scenarios']
+        labels_path = input_path(args.labels)
+        allowlist_path = input_path(args.allowlist)
+        digest = lock_labels(labels_path)
+        labels = json.loads(labels_path.read_text(encoding='utf-8'))['scenarios']
         validate_labels(labels)
-        allow = load_allowlist(args.allowlist)
+        allow = load_allowlist(allowlist_path)
         raw = asyncio.run(fetch_pages(allow))
         refs = {e.doc_id: extract_link_targets(raw[e.doc_id]) for e in allow.entries}
         texts, normalization, fetches, metadata_docs = {}, {}, {}, []
@@ -228,7 +230,7 @@ def main(argv=None) -> int:
                 classification=classifications[entry.doc_id][i - 1], normalized_text=texts.get(entry.doc_id))
                 for entry in allow.entries for i, link in enumerate(refs[entry.doc_id], 1)]
         result = run_scenario(kb, SCENARIOS[0])
-        verify_labels(args.labels, digest)
+        verify_labels(labels_path, digest)
         recall = score([result], labels)
         query = recall['queries']['R1']
         missing = bool(query['documents']['missed'][5] or query['rows']['missed'][5])

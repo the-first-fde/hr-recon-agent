@@ -21,6 +21,9 @@ def offline(monkeypatch):
 
 @pytest.fixture
 def out(tmp_path, monkeypatch):
+    from eval import equivalence as eq
+    roots = eq._checkout_roots()
+    monkeypatch.setattr(eq, "_checkout_roots", lambda: (*roots, tmp_path))
     root = tmp_path / "out"
     root.mkdir()
     monkeypatch.setattr(notion_normalize, "OUT_ROOT", root)
@@ -452,3 +455,70 @@ def test_synthetic_records_link_loss_evidence(out):
     source = source.model_copy(update={'body': source.body + '<mention-page id="00000000-0000-0000-0000-000000000002"/>'})
     *_, losses = b._synthetic(kb(source), out)
     assert losses == {f'{doc().id}@{doc().version}': 1}
+
+
+@pytest.mark.parametrize('flag', ['--knowledge', '--labels', '--snapshots'])
+def test_cli_input_outside_checkout_rejected_before_read(out, tmp_path, monkeypatch, flag):
+    knowledge, labels = inputs(out, tmp_path)
+    outside = tmp_path.parent / (tmp_path.name + '-outside')
+    outside.mkdir()
+    (outside / 'doc.md').write_text((knowledge / 'doc.md').read_text(encoding='utf-8'), encoding='utf-8')
+    (outside / 'manifest.json').write_text('{}', encoding='utf-8')
+    foreign_labels = outside / 'labels.json'
+    foreign_labels.write_bytes(labels.read_bytes())
+    read_text, read_bytes = Path.read_text, Path.read_bytes
+    def guarded_text(path, *args, **kwargs):
+        if path.is_relative_to(outside):
+            pytest.fail('outside input opened before input_path rejection')
+        return read_text(path, *args, **kwargs)
+    def guarded_bytes(path, *args, **kwargs):
+        if path.is_relative_to(outside):
+            pytest.fail('outside input opened before input_path rejection')
+        return read_bytes(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'read_text', guarded_text)
+    monkeypatch.setattr(Path, 'read_bytes', guarded_bytes)
+    argv = ['--side', 'live' if flag == '--snapshots' else 'syn', '--knowledge', str(knowledge),
+            '--labels', str(labels), '--out', str(out / 'rejected')]
+    argv += [flag, str(foreign_labels if flag == '--labels' else outside)]
+    assert b.main(argv) == 2
+
+
+def test_lock_labels_rejects_outside_checkout_before_open(tmp_path, monkeypatch):
+    from eval import equivalence as eq
+    monkeypatch.setattr(eq, '_checkout_roots', lambda: (tmp_path / 'checkout',))
+    outside = tmp_path / 'labels.json'
+    outside.write_text('{}', encoding='utf-8')
+    with pytest.raises(ValueError, match='^invalid_path$'):
+        b.lock_labels(outside)
+
+
+@pytest.mark.parametrize('side', ['syn', 'live'])
+def test_cli_files_are_checked_by_input_path_before_each_read(out, tmp_path, monkeypatch, side):
+    from eval import equivalence as eq
+    from datetime import datetime
+    from recon.judge import KST
+    from recon.notion_normalize import write_snapshot
+    knowledge, labels = inputs(out, tmp_path)
+    targets = {labels, knowledge / 'doc.md'}
+    argv = ['--side', side, '--knowledge', str(knowledge), '--labels', str(labels), '--out', str(out / 'checked')]
+    if side == 'live':
+        snapshot = write_snapshot({doc().id: (knowledge / 'doc.md').read_text(encoding='utf-8')}, out / 'observation', datetime(2026, 11, 23, 9, tzinfo=KST))
+        targets.update(snapshot.iterdir())
+        argv += ['--snapshots', str(snapshot)]
+    validated = set()
+    def checked(path):
+        result = eq.input_path(path)
+        validated.add(result)
+        return result
+    monkeypatch.setattr(b, 'input_path', checked, raising=False)
+    read_text, read_bytes = Path.read_text, Path.read_bytes
+    def guarded(method):
+        def read(path, *args, **kwargs):
+            if path in targets:
+                assert path in validated, 'CLI file must pass input_path before opening'
+            return method(path, *args, **kwargs)
+        return read
+    monkeypatch.setattr(Path, 'read_text', guarded(read_text))
+    monkeypatch.setattr(Path, 'read_bytes', guarded(read_bytes))
+    assert b.main(argv) == 1
+    assert targets <= validated

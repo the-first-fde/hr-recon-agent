@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-from eval.equivalence import _atomic_text, _no_links, build_synthetic_snapshots, mcp_fixture, output_path
+from eval.equivalence import _atomic_text, build_synthetic_snapshots, input_path, mcp_fixture, output_path
 from eval.retrieval_eval import KS, RetrievedRun, audit_candidates, score_recall
 from recon.judge import KST
 from recon.knowledge import KnowledgeBase, KnowledgeDoc, KnowledgeError, load_knowledge
@@ -132,8 +132,7 @@ def _traceable(doc: KnowledgeDoc, allowed) -> bool:
     # The source is resolved through a validated datapack file, never exported.
     if not doc.path.is_file() or not doc.source.startswith('data/'):
         return False
-    source = DATA_ROOT.parent / doc.source
-    _no_links(source)
+    source = input_path(DATA_ROOT.parent / doc.source)
     return source.resolve().is_relative_to(DATA_ROOT.resolve()) and source.is_file()
 
 
@@ -308,7 +307,7 @@ def link_loss_count(raw: str, normalized_text: str) -> int:
 
 
 def lock_labels(path: Path) -> str:
-    _no_links(path)
+    path = input_path(path)
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
@@ -325,7 +324,7 @@ def _sha(root: Path) -> str:
 
 def report_header(*, knowledge: KnowledgeBase, labels_hash: str, observations) -> dict:
     return {'main_sha': MAIN_SHA, 'branch_sha': _sha(ROOT), 'live_sha': _sha(LIVE_ROOT),
-            'fixture': {d.path.name: hashlib.sha256(d.path.read_bytes()).hexdigest() for d in knowledge.docs if d.path.is_file()},
+            'fixture': {d.path.name: hashlib.sha256(input_path(d.path).read_bytes()).hexdigest() for d in knowledge.docs if d.path.is_file()},
             'observations': [o.observed_at.isoformat() for o in observations],
             'model': 'none', 'labels_sha256': labels_hash}
 
@@ -373,7 +372,7 @@ def _synthetic(kb: KnowledgeBase, work: Path):
 
 def _live(snapshot: Path, work: Path):
     """Stage exactly one read-only observation under the loader's permitted out root."""
-    _no_links(snapshot)
+    snapshot = input_path(snapshot)
     if not snapshot.is_dir() or not (snapshot / 'manifest.json').is_file():
         raise ValueError('single_observation_required')
     staged = work / 'live' / 'observation'
@@ -381,6 +380,7 @@ def _live(snapshot: Path, work: Path):
     for source in sorted(snapshot.iterdir()):
         if source.is_file() and (source.suffix == '.md' or source.name == 'manifest.json'):
             # All paths were checked recursively before any read.
+            source = input_path(source)
             (staged / source.name).write_text(source.read_text(encoding='utf-8'), encoding='utf-8', newline='\n')
     observations = load_observations(staged.parent)
     return fold(observations), observations
@@ -401,14 +401,17 @@ def main(argv=None) -> int:
         destination = output_path(args.out)
         previous_report = destination / 'report.json'
         if args.side == 'syn' and previous_report.is_file():
-            previous = json.loads(previous_report.read_text(encoding='utf-8'))
+            previous = json.loads(input_path(previous_report).read_text(encoding='utf-8'))
             if previous.get('side') != 'syn' or previous.get('via', 'mcp') != args.via:
                 raise ValueError('separate_variant_output_required')
-        _no_links(args.knowledge)
-        digest = lock_labels(args.labels)  # Fixed before any retrieval.
-        labels = json.loads(args.labels.read_text(encoding='utf-8'))['scenarios']
+        knowledge = input_path(args.knowledge)
+        labels_path = input_path(args.labels)
+        for file in knowledge.rglob('*.md'):
+            input_path(file)
+        digest = lock_labels(labels_path)  # Fixed before any retrieval.
+        labels = json.loads(labels_path.read_text(encoding='utf-8'))['scenarios']
         validate_labels(labels)
-        data = load_knowledge(args.knowledge)
+        data = load_knowledge(knowledge)
         if not data.docs:
             raise ValueError('missing_knowledge')
         destination.mkdir(parents=True, exist_ok=True)
@@ -419,7 +422,7 @@ def main(argv=None) -> int:
             if args.side == 'syn':
                 if args.via == 'snapshot':
                     snapshot_root = work / 'synthetic'
-                    build_synthetic_snapshots(args.knowledge, snapshot_root, SCHEDULE, via='snapshot')
+                    build_synthetic_snapshots(knowledge, snapshot_root, SCHEDULE, via='snapshot')
                     observations = load_observations(snapshot_root)
                     notion = fold(observations)
                 else:
@@ -437,7 +440,7 @@ def main(argv=None) -> int:
             search = {side: {r.scenario.id: search_view(r) for r in rows} for side, rows in runs.items()}
             differences = {s.id: classify_first_difference(search['D'][s.id], search['N'][s.id], kms,
                            scenario=s, link_losses=link_losses) for s in scenarios}
-            verify_labels(args.labels, digest)
+            verify_labels(labels_path, digest)
             failed = bool(invalid or any(r['status'] == 'invalid_knowledge' for r in raw)
                           or kms['status'] != 'equal' or any(differences.values()) or any(v['total'] for v in boundary.values()))
             payload = {'header': report_header(knowledge=data, labels_hash=digest, observations=observations),

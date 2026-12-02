@@ -91,7 +91,9 @@ def test_mixed_link_forms_preserve_order(tags):
 
 @pytest.mark.parametrize('broken', [None, 'complete', 'source', 'target', 'out_of_contract'])
 def test_mock_main_keeps_links_on_normalization_failure(tmp_path, monkeypatch, capsys, broken):
-    from eval import kms_rag_baseline as b
+    from eval import kms_rag_baseline as b, equivalence as eq
+    roots = eq._checkout_roots()
+    monkeypatch.setattr(eq, '_checkout_roots', lambda: (*roots, tmp_path))
     from recon import notion_normalize
     root = tmp_path / 'eval-out'
     monkeypatch.setattr(p, 'LINK_OUT_ROOT', root, raising=False)
@@ -153,23 +155,35 @@ def test_cross_worktree_cli_uses_eval_output_root(tmp_path):
 from pathlib import Path
 from eval import kms_link_probe as p
 from recon import notion_normalize
-from recon.notion import Allowlist, AllowEntry
+from recon.notion import load_allowlist as real_load_allowlist
+from eval.equivalence import input_path as real_input_path
+validated = set()
+def checked(path):
+    result = real_input_path(path)
+    validated.add(result)
+    return result
+p.input_path = checked
 socket.create_connection = lambda *a, **k: (_ for _ in ()).throw(AssertionError("network forbidden"))
 socket.socket.connect = lambda *a, **k: (_ for _ in ()).throw(AssertionError("network forbidden"))
 assert notion_normalize.OUT_ROOT != p.LINK_OUT_ROOT
-p.load_allowlist = lambda path: Allowlist(data_source_id="00000000-0000-0000-0000-000000000002", entries=(AllowEntry(doc_id="guide", kind="policy", page_id="00000000-0000-0000-0000-000000000001"),))
+def load(path):
+    assert path == Path(sys.argv[3]).resolve()
+    assert path in validated
+    return real_load_allowlist(path)
+p.load_allowlist = load
 async def fetch(allow):
-    return {"guide": json.dumps({"text": "<properties>" + json.dumps({"문서 ID":"guide", "판":"v1", "적용일":"2026-01-01", "제목":"Synthetic", "AI 열람":"읽어도 됨"}) + "</properties><content>Synthetic</content>"})}
+    return {e.doc_id: json.dumps({"text": "<properties>" + json.dumps({"문서 ID":e.doc_id, "판":"v1", "적용일":"2026-01-01", "제목":"Synthetic", "AI 열람":"읽어도 됨"}) + "</properties><content>" + (("## " + e.section + "\\nSynthetic") if e.section else "Synthetic") + "</content>"}) for e in allow.entries}
 p.fetch_pages = fetch
-result = p.main(["--allowlist", "mock.yaml", "--as-of", "2026-11-23", "--out", sys.argv[1], "--labels", sys.argv[2]])
+result = p.main(["--allowlist", sys.argv[3], "--as-of", "2026-11-23", "--out", sys.argv[1], "--labels", sys.argv[2]])
 assert result == 1
 assert (Path(sys.argv[1]) / "report.json").is_file()
 '''
-    labels = tmp_path / 'labels.json'
-    labels.write_text(json.dumps({'scenarios': {'R1': {'docs': ['guide@v1'], 'rows': []},
-                      'R2': {'docs': ['guide@v1'], 'rows': []}, 'R4': None}}), encoding='utf-8')
     with tempfile.TemporaryDirectory(prefix='link-mock-', dir=ROOT / 'out') as folder:
-        result = subprocess.run([sys.executable, '-c', code, folder, str(labels)], cwd=ROOT,
+        labels = Path(folder) / 'labels.json'
+        labels.write_text(json.dumps({'scenarios': {'R1': {'docs': ['guide@v1'], 'rows': []},
+                          'R2': {'docs': ['guide@v1'], 'rows': []}, 'R4': None}}), encoding='utf-8')
+        allowlist = LIVE_ROOT / 'out/notion/e819/ok.yaml'
+        result = subprocess.run([sys.executable, '-c', code, folder, str(labels), str(allowlist)], cwd=ROOT,
                                 env=os.environ | {'PYTHONPATH': os.pathsep.join((str(LIVE_ROOT / 'src'), str(ROOT)))},
                                 capture_output=True, encoding='utf-8')
     assert result.returncode == 0, result.stderr
@@ -192,3 +206,32 @@ def test_link_output_rejects_links_and_outside(tmp_path, monkeypatch, symlink_or
     for path in (root / 'linked/report', target / 'report'):
         with pytest.raises(ValueError, match='invalid_path'):
             p.link_output_path(path)
+
+
+@pytest.mark.parametrize('flag', ['--labels', '--allowlist'])
+def test_link_cli_rejects_unregistered_input_before_open(tmp_path, monkeypatch, flag):
+    from eval import equivalence as eq
+    from recon import notion_normalize
+    root = tmp_path / 'checkout'
+    root.mkdir()
+    monkeypatch.setattr(eq, '_checkout_roots', lambda: (root,))
+    monkeypatch.setattr(p, 'LINK_OUT_ROOT', root / 'out')
+    labels = root / 'labels.json'
+    labels.write_text(json.dumps({'scenarios': {'R1': {'docs': ['guide@v1'], 'rows': []},
+                      'R2': {'docs': ['guide@v1'], 'rows': []}, 'R4': None}}), encoding='utf-8')
+    foreign = tmp_path / 'outside.json'
+    foreign.write_bytes(labels.read_bytes())
+    def forbidden(*args, **kwargs):
+        pytest.fail('unregistered input must be rejected before loading/fetching')
+    monkeypatch.setattr(p, 'load_allowlist', forbidden)
+    read_text, read_bytes = Path.read_text, Path.read_bytes
+    def guard(method):
+        def read(path, *args, **kwargs):
+            if path == foreign:
+                pytest.fail('unregistered input opened')
+            return method(path, *args, **kwargs)
+        return read
+    monkeypatch.setattr(Path, 'read_text', guard(read_text))
+    monkeypatch.setattr(Path, 'read_bytes', guard(read_bytes))
+    argv = ['--allowlist', str(root / 'mock.yaml'), '--labels', str(labels), '--as-of', '2026-11-23', '--out', str(root / 'out/report')]
+    assert p.main(argv + [flag, str(foreign)]) == 2
