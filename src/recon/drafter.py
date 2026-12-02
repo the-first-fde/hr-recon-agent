@@ -242,6 +242,7 @@ class Drafter:
         if max_attempts < 1:
             raise ValueError("max_attempts must be positive")
         self.client, self.max_attempts = client, max_attempts
+        self.cache_misses = 0   # 저장된 초안이 없어 건너뛴 횟수. 리플레이가 run.json limits 에 남긴다 (E5-07)
 
     def draft(self, source: KnowledgeDoc, template: KnowledgeDoc, *,
               as_of: date | None = None) -> DraftOutcome:
@@ -259,6 +260,7 @@ class Drafter:
                 result = _parse_envelope(self.client.complete(system, user))
             except LookupError as error:
                 _LOG.warning("draft_cache_miss exception=%s", type(error).__name__)
+                self.cache_misses += 1
                 return DraftOutcome((), (), self.client.model, PROMPT_VERSION, attempt)
             except ValidationError as error:
                 _LOG.warning("draft_schema_failed exception=%s", type(error).__name__)

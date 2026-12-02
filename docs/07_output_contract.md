@@ -21,6 +21,7 @@ out/                                ← 커밋하지 않음 (public 레포)
 ├─ replay/
 │  ├─ pipeline/                     판정기별 폴더 (runner). 엔진 결과
 │  │  ├─ manifest.json              실행 정보: 날짜 · 케이스 목록 · runner · mapper
+│  │  ├─ run.json                   실행 조건: 기간 · 매퍼 · 초안 모드 · 호출 수 · 막힌 이벤트 · limits (채점기가 읽음)
 │  │  ├─ 2026-08-10/status.json     그날 18:00 기준 상태
 │  │  ├─ 2026-08-10/report.md       사람용 현황 표 · 다이제스트 · 타임라인 (E3-05). status.json 만 읽어 만든다. 계약 아님
 │  │  ├─ 2026-11-18/freshness.json  그날 최신화 결과 (9절). 신호 · 제안이 있는 날부터
@@ -123,13 +124,13 @@ out/                                ← 커밋하지 않음 (public 레포)
 
 ## 5. 공통 규칙
 
-1. 날짜는 `YYYY-MM-DD`, 날짜시각은 `+09:00` 붙인 ISO 8601.
+1. 날짜는 `YYYY-MM-DD`, 날짜시각은 `+09:00` 붙인 ISO 8601. 시각에서 「그날」을 뽑을 때는 `recon.clock.kst_date()` 만 쓴다 — `as_of.date()` 는 UTC 로 들어온 KST 00~09시를 전날로 만든다.
 2. **키를 빼지 않는다.** 값이 없으면 `null` 이나 `[]`. 프론트가 키 존재를 검사하지 않아도 되게.
 3. 키 추가는 자유. 이름 변경 · 삭제는 `schema_version` 을 올리고 서로 알린다.
 4. 백엔드는 Pydantic 모델로 만들고 `model_dump_json()` 으로 쓴다. 손으로 dict 를 만들지 않는다.
 5. 개인정보: `quote` 는 `redact()` 거친 60자 이하. 개인 메일 · 연락처는 어떤 키에도 넣지 않는다.
 
-## 6. manifest.json · bundle.json · score.json
+## 6. manifest.json · bundle.json · run.json · score.json
 
 ```json
 // manifest.json
@@ -142,6 +143,15 @@ out/                                ← 커밋하지 않음 (public 레포)
 
 // bundle.json
 {"manifest": { …위와 같음… }, "days": {"2026-08-10": { …status.json… }, "…": {}}}
+
+// run.json (E5-04, #79 리뷰) — 실행 조건. limits 가 비어 있지 않으면 기능 검증용 (05 4절)
+// limits: partial_range · fake_mapper · call_budget_exceeded · draft_disabled
+//         · draft_cache_miss(저장된 초안이 없어 건너뛴 지식 개정이 있음, E5-07) · freshness_failed · custom_component
+{"schema_version": "1.0", "generated_at": "2026-12-01T17:40:00+09:00",
+ "runner": "pipeline", "from": "2026-08-10", "to": "2026-11-23", "at": "18:00", "full_range": true,
+ "mapper_mode": "cached", "drafter_mode": "cached",
+ "api_calls": 0, "blocked_events": 0, "cache_hits": 40, "cache_writes": 0,
+ "freshness_failed": [], "limits": []}
 
 // score.json (E5-02, 숫자는 자리 표시)
 {"as_of": "2026-11-23T18:00:00+09:00",
