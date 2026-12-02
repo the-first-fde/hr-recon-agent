@@ -3,15 +3,15 @@
 import json
 import os
 import shutil
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pytest
 
 from recon.output import (REFLECTION_STATUSES, RETRO_STATUSES, ReflectionCheck, StatusFile, freshness_path,
                           status_path, write_json)
 from ui.freshness_data import (REFLECTION_COLORS, REFLECTION_ORDER, SAMPLE_DIR, available_sources, case_progress,
-                               check_text, day_headline, day_label, filter_proposals, load_source, proposal_rows,
-                               retro_rows, sort_proposals, timeline, where)
+                               check_text, day_headline, day_label, draft_copy_label, filter_proposals, load_source, proposal_rows,
+                               retro_rows, signal_label, sort_proposals, timeline, where)
 from ui.viewer_data import ROOT, source_signature
 
 D18, D19, D23 = date(2026, 11, 18), date(2026, 11, 19), date(2026, 11, 23)
@@ -226,6 +226,26 @@ def test_day_headline_uses_file_values_only(src):
         doc = src.days[d]
         line = day_headline(doc)
         assert line.startswith(day_label(d))
-        assert f"바뀐 규칙 {len(doc.signals)}건" in line
+        assert f"누적 변경 신호 {len(doc.signals)}건" in line
         assert f"고칠 곳 {len(doc.proposals)}곳" in line
         assert f"반영됨 {doc.summary.reflection['반영됨']}곳" in line
+
+
+def test_headline_and_signal_time_are_kst_even_for_utc_input(src):
+    # #98 리뷰: 파일 시각이 UTC 여도 화면은 KST 날짜 · 시각 (#62 기준). 11-18 18:00 UTC = 11-19 03:00 KST
+    doc = src.days[D18]
+    utc = datetime(2026, 11, 18, 18, 0, tzinfo=timezone.utc)
+    assert day_headline(doc.model_copy(update={"as_of": utc})).startswith("11-19 (목) 03:00 기준")
+    signal = doc.signals[0].model_copy(update={"ts": utc})
+    assert signal_label(signal).startswith("11-19 03:00")
+
+
+def test_draft_copy_label_by_reflection_status(src):
+    # #98 리뷰: 끝난 초안(반영됨 · 반영하지 않음)은 붙여 넣기 안내가 아니라 이력으로 보인다
+    p = next(p for p in src.days[D18].proposals if p.proposed)
+    for status, expect in (("남음", "초안 복사"), ("확인 필요", "초안 복사"),
+                           ("반영됨", "제안 당시 초안 (이력 — 반영됨"),
+                           ("반영하지 않음", "제안 당시 초안 (이력 — 반영하지 않음")):
+        q = p.model_copy(update={"reflection": p.reflection.model_copy(update={"status": status})})
+        assert draft_copy_label(q).startswith(expect)
+    assert draft_copy_label(p.model_copy(update={"proposed": None})) is None

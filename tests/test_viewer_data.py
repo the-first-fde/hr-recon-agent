@@ -117,3 +117,11 @@ def test_load_score_rejects_outside_dirs(tmp_path):
     outside.write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="밖의 파일"):
         load_score(outside)
+
+
+def test_evidence_time_is_kst_for_utc_input(case):
+    # #98 리뷰: 근거 시각도 KST 로 적는다 (UTC 23:30 → 다음 날 08:30)
+    from datetime import datetime, timezone
+    item = next(i for i in case.items if i.evidence)
+    e = item.evidence[0].model_copy(update={"ts": datetime(2026, 9, 1, 23, 30, tzinfo=timezone.utc)})
+    assert evidence_rows(item.model_copy(update={"evidence": [e]}))[0]["시각"] == "09-02 08:30"

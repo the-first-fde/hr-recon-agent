@@ -9,11 +9,11 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 
-from recon.clock import kst_date
+from recon.clock import KST, kst_date
 from recon.output import (OUT_MISMATCHES, OUT_STATUSES, Bundle, CaseStatus, ItemStatus, Phase, ScoreFile,
                           StatusFile)
 
@@ -132,6 +132,11 @@ def source_signature(path: str | Path) -> tuple[tuple[str, int, int], ...]:
     return tuple(out)
 
 
+def kst(ts: datetime) -> datetime:
+    """화면에 적는 시각은 KST 로 바꿔서 쓴다 (#62 날짜 기준 · #98 리뷰). 파일은 UTC 로 와도 된다."""
+    return ts.astimezone(KST)
+
+
 def fmt_date(d: date | None) -> str:
     return d.strftime("%m-%d") if d else ""
 
@@ -186,7 +191,7 @@ def digest_items(items: list[ItemStatus]) -> list[ItemStatus]:
 
 def evidence_rows(item: ItemStatus) -> list[dict]:
     return [{
-        "시각": e.ts.strftime("%m-%d %H:%M"),
+        "시각": kst(e.ts).strftime("%m-%d %H:%M"),
         "등급": GRADE_LABELS[e.grade],
         "역할": e.role,
         "채널": f"{e.channel} · {e.kind}",

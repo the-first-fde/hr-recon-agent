@@ -23,9 +23,10 @@ from pydantic import ValidationError  # noqa: E402
 
 from ui.freshness_data import (DAY_BUTTONS_MAX, FLOW_STEPS, OP_LABELS, REFLECTION_BADGES,  # noqa: E402
                                REFLECTION_COLORS, REFLECTION_ORDER, FreshnessSource, available_sources, case_progress,
-                               change_text, check_text, day_headline, day_label, filter_proposals, knowledge_label,
-                               load_source, proposal_rows, retro_rows, signal_label, sort_proposals, timeline, where)
-from ui.viewer_data import RUNNER_LABELS, fmt_date, source_signature  # noqa: E402
+                               change_text, check_text, day_headline, day_label, draft_copy_label, filter_proposals,
+                               knowledge_label, load_source, proposal_rows, retro_rows, signal_label, sort_proposals,
+                               timeline, where)
+from ui.viewer_data import RUNNER_LABELS, fmt_date, kst, source_signature  # noqa: E402
 
 
 @st.cache_data(show_spinner="파일 읽는 중…")
@@ -166,8 +167,8 @@ with tab_detail:
         with right:
             st.markdown("**바꿀 내용**")
             st.success(p.proposed or "(삭제)")
-        if p.proposed:
-            with st.expander("초안 복사 — 담당자가 원본에 붙여 넣는다 (에이전트는 쓰지 않음)"):
+        if copy_label := draft_copy_label(p):
+            with st.expander(copy_label):
                 st.code(p.proposed, language=None, wrap_lines=True)
 
         st.markdown("**근거**")
@@ -190,7 +191,7 @@ with tab_detail:
             st.caption("아직 원본과 대조하지 않았습니다.")
         if r.decision:
             d = r.decision
-            st.caption(f"반영하지 않음 결정: {d.by} · {d.at:%Y-%m-%d %H:%M}" + (f" · {d.note}" if d.note else "")
+            st.caption(f"반영하지 않음 결정: {d.by} · {kst(d.at):%Y-%m-%d %H:%M}" + (f" · {d.note}" if d.note else "")
                        + f" · `{d.ref}`")
 
         if p.retro:
