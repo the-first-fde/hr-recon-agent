@@ -258,27 +258,40 @@ def _publish(work: Path, run_dir: Path) -> None:
     work.rmdir()
 
 
+def _counters(mapper, drafter) -> dict[str, int]:
+    """매퍼 · 초안 인스턴스의 누적 카운터. 실행 시작과 끝의 차이만 이번 실행 몫으로 센다 (#95 리뷰 P3)."""
+    meter, cache = getattr(mapper, "meter", None), getattr(mapper, "cache", None)
+    return {"api_calls": meter.total_calls if meter is not None else 0,
+            "blocked": getattr(mapper, "blocked_events", 0),
+            "cache_hits": cache.hits if cache is not None else 0,
+            "cache_writes": cache.writes if cache is not None else 0,
+            "draft_cache_misses": getattr(drafter, "cache_misses", 0),
+            "draft_failures": getattr(drafter, "failures", 0)}
+
+
 def _run_summary(start: date, end: date, at: str, runner_name: str, mapper, drafter, drafter_mode: str | None,
-                 freshness_failed: list[date]) -> RunSummary:
-    """실행 조건을 그대로 적고, 측정으로 쓰기 전에 볼 것(limits)을 코드로 정한다."""
+                 freshness_failed: list[date], since: dict[str, int] | None = None) -> RunSummary:
+    """실행 조건을 그대로 적고, 측정으로 쓰기 전에 볼 것(limits)을 코드로 정한다.
+
+    since: 실행 시작 때의 `_counters`. 같은 인스턴스로 여러 번 돌려도 이번 실행 몫만 센다."""
     mapper_mode = "none" if mapper is None else getattr(mapper, "mode", "custom")
     drafter_mode = drafter_mode or ("none" if drafter is None else "custom")
-    meter, cache = getattr(mapper, "meter", None), getattr(mapper, "cache", None)
-    blocked = getattr(mapper, "blocked_events", 0)
+    now, base = _counters(mapper, drafter), since or {}
+    run = {k: v - base.get(k, 0) for k, v in now.items()}
     limits = [name for name, hit in (
         ("partial_range", not is_full_range(start, end)),
         ("fake_mapper", mapper_mode == "fake"),
-        ("call_budget_exceeded", blocked > 0),
+        ("call_budget_exceeded", run["blocked"] > 0),
         ("draft_disabled", drafter_mode == "none"),
-        ("draft_cache_miss", getattr(drafter, "cache_misses", 0) > 0),
-        ("draft_failed", getattr(drafter, "failures", 0) > 0),
+        ("draft_cache_miss", run["draft_cache_misses"] > 0),
+        ("draft_failed", run["draft_failures"] > 0),
         ("freshness_failed", bool(freshness_failed)),
         ("custom_component", "custom" in (mapper_mode, drafter_mode))) if hit]
     return RunSummary(
         schema_version=SCHEMA_VERSION, generated_at=datetime.now(KST), from_=start, to=end, at=at,
         runner=runner_name, full_range=is_full_range(start, end), mapper_mode=mapper_mode,
-        drafter_mode=drafter_mode, api_calls=meter.total_calls if meter is not None else 0, blocked_events=blocked,
-        cache_hits=cache.hits if cache is not None else 0, cache_writes=cache.writes if cache is not None else 0,
+        drafter_mode=drafter_mode, api_calls=run["api_calls"], blocked_events=run["blocked"],
+        cache_hits=run["cache_hits"], cache_writes=run["cache_writes"],
         freshness_failed=freshness_failed, limits=limits)
 
 
@@ -316,6 +329,7 @@ def _replay_into(run_dir: Path, collector: Collector, rules: dict, start: date, 
         mode = getattr(mapper, "mode", None)
         mapper_name = " · ".join(filter(None, (mapper.client.model, MAP_PROMPT_VERSION, mode)))
     prev_freshness = None
+    since = _counters(mapper, drafter)
     if drafter is not None:
         print(f"Drafter: {drafter.client.model} · {PROMPT_VERSION}")
     for day in days(start, end):
@@ -355,7 +369,7 @@ def _replay_into(run_dir: Path, collector: Collector, rules: dict, start: date, 
     bundle = Bundle(manifest=manifest, days=results)
     write_json(manifest, run_dir / "manifest.json")
     write_json(bundle, run_dir / "bundle.json")
-    write_json(_run_summary(start, end, at, runner_name, mapper, drafter, drafter_mode, freshness_failed),
+    write_json(_run_summary(start, end, at, runner_name, mapper, drafter, drafter_mode, freshness_failed, since),
                run_summary_path(run_dir))
     return bundle
 
