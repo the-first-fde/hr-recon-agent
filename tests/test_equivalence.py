@@ -207,6 +207,8 @@ def freshness():
 
 @pytest.fixture
 def inputs(tmp_path, monkeypatch):
+    checkout_roots = eq._checkout_roots()
+    monkeypatch.setattr(eq, "_checkout_roots", lambda: (*checkout_roots, tmp_path))
     out = tmp_path / "out"
     out.mkdir()
     monkeypatch.setattr(notion_normalize, "OUT_ROOT", out)
@@ -664,3 +666,78 @@ def test_non_device_output_names_remain_allowed(tmp_path, monkeypatch, name):
     monkeypatch.setattr(notion_normalize, "OUT_ROOT", out)
     path = out / name / "report.json"
     assert eq.output_path(path) == path.resolve()
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_input_path_allows_checkout_files(tmp_path, monkeypatch, relative):
+    monkeypatch.setattr(eq, "ROOT", tmp_path)
+    path = tmp_path / "data" / "sample.txt"
+    path.parent.mkdir()
+    path.write_text("synthetic", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert eq.input_path(path.relative_to(tmp_path) if relative else path) == path.resolve()
+
+
+@pytest.mark.parametrize("kind", ["outside", "prefix", "parent", "link", "nested_link"])
+def test_input_path_rejects_unsafe_paths(tmp_path, monkeypatch, kind):
+    root = tmp_path / "checkout"
+    root.mkdir()
+    monkeypatch.setattr(eq, "ROOT", root)
+    outside = tmp_path / "checkout-other"
+    outside.mkdir()
+    paths = {"outside": tmp_path / "secret", "prefix": outside,
+             "parent": root / "data" / ".." / "file"}
+    if kind in {"link", "nested_link"}:
+        link = root / "link"
+        link.symlink_to(outside, target_is_directory=True)
+        paths[kind] = link / "file" if kind == "link" else root
+    with pytest.raises(ValueError, match="^invalid_path$"):
+        eq.input_path(paths[kind])
+
+
+@pytest.mark.parametrize("current", ["main", "worktree"])
+def test_input_path_parses_git_checkout_roots(tmp_path, monkeypatch, current):
+    main, work, sibling = [tmp_path / name for name in ("main", "work", "sibling")]
+    common = main / ".git"
+    for name, checkout in (("work", work), ("sibling", sibling)):
+        checkout.mkdir()
+        admin = common / "worktrees" / name
+        admin.mkdir(parents=True)
+        (checkout / ".git").write_text(
+            f"gitdir: ../main/.git/worktrees/{name}\n", encoding="utf-8")
+        (admin / "commondir").write_text("../..\n", encoding="utf-8")
+        (admin / "gitdir").write_text(str(checkout / ".git") + "\n", encoding="utf-8")
+    monkeypatch.setattr(eq, "ROOT", main if current == "main" else work)
+    for checkout in (main, work, sibling):
+        assert eq.input_path(checkout / "data" / "sample") == checkout / "data" / "sample"
+    with pytest.raises(ValueError, match="^invalid_path$"):
+        eq.input_path(tmp_path / "unregistered" / "data")
+
+
+def test_file_hash_rejects_outside_before_reading(tmp_path, monkeypatch):
+    monkeypatch.setattr(eq, "ROOT", tmp_path / "checkout")
+    outside = tmp_path / "secret"
+    with pytest.raises(ValueError, match="^invalid_path$"):
+        eq._file_hash(outside)
+
+
+@pytest.mark.parametrize("argument", ["mock_dir", "knowledge_dir", "rules_path", "snapshots",
+                                      "baseline", "decisions"])
+def test_compare_case_rejects_each_input_before_reading(inputs, tmp_path, argument):
+    mock, knowledge, rules, out = inputs
+    kwargs = dict(mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                  out_root=out / "case")
+    kwargs[argument] = tmp_path.parent / "outside-checkout"
+    with pytest.raises(ValueError, match="^invalid_path$"):
+        eq.compare_case("S2", **kwargs)
+
+
+@pytest.mark.parametrize("flag", ["--mock", "--knowledge", "--snapshots"])
+def test_cli_rejects_outside_input_before_comparison(inputs, tmp_path, monkeypatch, capsys, flag):
+    mock, knowledge, _, out = inputs
+    monkeypatch.setattr(eq, "compare_case", lambda *a, **k: pytest.fail("must validate first"))
+    argv = ["--case", "S6" if flag == "--snapshots" else "S2", "--mock", str(mock),
+            "--knowledge", str(knowledge), "--out", str(out / "reports"),
+            flag, str(tmp_path.parent / "outside-checkout")]
+    assert eq.main(argv) == 2
+    assert capsys.readouterr().err.strip() == "invalid_path"

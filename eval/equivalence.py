@@ -58,6 +58,7 @@ def _digest(value) -> str:
 
 
 def _file_hash(path: Path) -> str:
+    path = input_path(path)
     return text_hash(path.read_text(encoding="utf-8"))[:12]
 
 
@@ -69,6 +70,49 @@ def _no_links(path: Path) -> None:
     if path.is_dir():
         for child in path.iterdir():
             _no_links(child)
+
+
+def _checkout_roots() -> tuple[Path, ...]:
+    roots = [ROOT]
+    git_dir = ROOT / ".git"
+    if git_dir.is_file():
+        _no_links(git_dir)
+        marker = git_dir.read_text(encoding="utf-8").strip()
+        if not marker.startswith("gitdir: "):
+            raise ValueError("invalid_path")
+        git_dir = Path(os.path.realpath(ROOT / marker.removeprefix("gitdir: ")))
+        common_file = git_dir / "commondir"
+        _no_links(common_file)
+        git_dir = Path(os.path.realpath(
+            git_dir / common_file.read_text(encoding="utf-8").strip()))
+    if git_dir.is_dir():
+        roots.append(git_dir.parent)
+        for marker in sorted((git_dir / "worktrees").glob("*/gitdir")):
+            _no_links(marker)
+            checkout_git = Path(marker.read_text(encoding="utf-8").strip())
+            if not checkout_git.is_absolute() or checkout_git.name != ".git":
+                raise ValueError("invalid_path")
+            roots.append(checkout_git.parent)
+    return tuple(roots)
+
+
+def input_path(path: Path) -> Path:
+    """Allow reads only within this repository's registered checkouts."""
+    try:
+        path = Path(path)
+        if ".." in path.parts:
+            raise ValueError("invalid_path")
+        real = os.path.realpath(path)
+        for checkout in _checkout_roots():
+            root = os.path.realpath(checkout)
+            if os.path.splitdrive(root)[0].lower() != os.path.splitdrive(real)[0].lower():
+                continue
+            if os.path.commonpath([root, real]) == root:
+                _no_links(path)
+                return Path(real)
+    except (ValueError, OSError):
+        pass
+    raise ValueError("invalid_path") from None
 
 
 def output_path(path: Path) -> Path:
@@ -90,14 +134,14 @@ def output_path(path: Path) -> Path:
 
 def input_fingerprints(mock_dir: Path, rules_path: Path, cache_dir: Path,
                        decisions: Path) -> dict:
-    for path in (mock_dir, rules_path, cache_dir, decisions):
-        _no_links(path)
+    mock_dir, rules_path, cache_dir, decisions = (
+        input_path(path) for path in (mock_dir, rules_path, cache_dir, decisions))
     files = sorted(cache_dir.glob("*.json"))
     return {
         **{name: _file_hash(mock_dir / name) for name in
            ("cases.json", "events.jsonl", "distractors.jsonl", "checklist.jsonl")},
         "rules": _file_hash(rules_path),
-        "cache": text_hash("".join(p.read_text(encoding="utf-8") for p in files))[:12],
+        "cache": text_hash("".join(input_path(p).read_text(encoding="utf-8") for p in files))[:12],
         "cache_count": len(files), "model": DRAFT_MODEL, "prompt_version": PROMPT_VERSION,
         "decisions": _file_hash(decisions) if decisions.exists() else text_hash("")[:12],
     }
@@ -190,7 +234,7 @@ def mcp_fixture(doc, allow_entry: AllowEntry) -> str:
 def build_synthetic_snapshots(knowledge_dir: Path, out_root: Path,
                               schedule: Sequence[datetime], *, via: str = "mcp") -> list[Path]:
     out_root = output_path(out_root)
-    _no_links(knowledge_dir)
+    knowledge_dir = input_path(knowledge_dir)
     kb = load_knowledge(knowledge_dir)
     folders = []
     for at in schedule:
@@ -325,7 +369,13 @@ def compare_case(case_id: str, *, mock_dir: Path, knowledge_dir: Path, out_root:
                  schedule: Sequence[datetime] | None = None, compare_from: int | None = None,
                  other_inputs: dict | None = None) -> CaseReport:
     out_root = output_path(out_root)
+    mock_dir = input_path(mock_dir)
+    knowledge_dir = input_path(knowledge_dir)
+    rules_path = input_path(rules_path)
+    snapshots = input_path(snapshots) if snapshots is not None else None
+    baseline = input_path(baseline) if baseline is not None else None
     decisions = decisions if decisions is not None else mock_dir / "decisions.jsonl"
+    decisions = input_path(decisions)
     if case_id == "S5":
         out_root.mkdir(parents=True, exist_ok=True)
         decisions = out_root / "decisions.jsonl"
@@ -341,7 +391,6 @@ def compare_case(case_id: str, *, mock_dir: Path, knowledge_dir: Path, out_root:
         report.status, report.first = "input_mismatch", {"boundary": "inputs", "date": None, "path": diff}
         report.unavailable(BOUNDARIES, "input_mismatch")
         return report
-    _no_links(knowledge_dir)
     kb = load_knowledge(knowledge_dir)
     if not kb.docs:
         raise ValueError("invalid_inputs")
@@ -703,6 +752,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--live requires --step client")
     args.out = args.out or ROOT / "out/e825/source"
     try:
+        mock_dir = input_path(args.mock)
+        knowledge_dir = input_path(args.knowledge)
         destination = output_path(args.out)
         destination.mkdir(parents=True, exist_ok=True)
         # Every invocation has its own work area; previous successful runs stay intact.
@@ -712,7 +763,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         for case in cases:
             sources = [None]
             if case == "S6":
-                source = output_path(args.snapshots)
+                source = input_path(args.snapshots)
                 if not source.is_dir():
                     raise ValueError("missing_snapshots")
                 # Accept either one observation root or a parent of independent roots.
@@ -721,7 +772,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if not sources:
                     raise ValueError("missing_snapshots")
             for index, snapshots in enumerate(sources):
-                reports.append(compare_case(case, mock_dir=args.mock, knowledge_dir=args.knowledge,
+                reports.append(compare_case(case, mock_dir=mock_dir, knowledge_dir=knowledge_dir,
                     out_root=work / f"{case}-{index}", snapshots=snapshots, via=args.via,
                     baseline=ROOT / "out/e825/replay" if case == "S1" else None).to_dict())
         payload = {"via": args.via, "excluded": EXCLUDED_FIELDS, "cases": reports,
