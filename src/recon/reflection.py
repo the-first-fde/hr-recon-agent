@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from recon.drafter import TITLE_FIELD, row_cells
+from recon.drafter import TITLE_FIELD, VERSION_SUMMARY_FIELD, row_cells
 from recon.freshness import Impact, ImpactCandidate, judge_impacts, retro_targets
 from recon.judge import KST
 from recon.knowledge import KnowledgeBase, KnowledgeError
@@ -20,6 +20,7 @@ DEFAULT_DECISIONS = Path('data/mock/decisions.jsonl')
 _LOG = logging.getLogger(__name__)
 _CONTRACT_REASON = '반영 확인 결과 계약 검증 실패'
 _RETRO_KNOWLEDGE_REASON = '소급 판정 근거 지식 판을 관측할 수 없음'
+_VERSION_SUMMARY_REASON = '판 요약 칸은 판마다 바뀌어 반영 기준으로 쓸 수 없음'
 
 
 class _Decisions(dict[str, Decision]):
@@ -128,6 +129,8 @@ def _field_changed(old_cells, cells, key) -> bool:
 
 def _field_check(proposal, kb, day, template):
     check = proposal.check
+    if VERSION_SUMMARY_FIELD in check.fields:
+        return _result(day, template, status='확인 필요', reason=_VERSION_SUMMARY_REASON)
     cells = row_cells(template, check.item_id)
     if cells is None or set(check.fields) - cells.keys():
         return _result(day, template, status='확인 필요', reason='대상 행 또는 열 없음')
