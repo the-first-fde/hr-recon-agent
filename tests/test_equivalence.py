@@ -16,6 +16,133 @@ from recon.judge import KST
 from recon.output import FreshnessFile, FreshnessSummary
 
 
+def test_client_fixed_responses(inputs, monkeypatch):
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "synthetic-key")
+    mock, knowledge, rules, out = inputs
+    before = {p.name: p.read_bytes() for p in (mock / "llm_cache").iterdir()}
+    report = eq.compare_clients(mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                                out_root=out / "client", schedule=[instant()])
+    assert report.status == "equal"
+    assert report.boundaries == {b: {"status": "equal"} for b in ("B4", "B5", "B7")}
+    assert report.steps[0]["calls"] == [1, 1]
+    assert report.steps[0]["outcomes"] == [1, 1]
+    assert before == {p.name: p.read_bytes() for p in (mock / "llm_cache").iterdir()}
+    assert "safer setup" not in json.dumps(report.to_dict())
+
+
+def test_client_first_boundary_kept(inputs, monkeypatch):
+    from recon.llm_langchain import LangChainDraftClient
+    mock, knowledge, rules, out = inputs
+    monkeypatch.setattr(LangChainDraftClient, "complete", lambda *args: '{"drafts": []}')
+    report = eq.compare_clients(mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                                out_root=out / "client", schedule=[instant()])
+    assert report.status == "different"
+    assert report.first["boundary"] == "B4"
+    assert report.boundaries["B5"]["status"] == "not_run"
+    assert report.boundaries["B7"]["status"] == "not_run"
+
+
+def test_client_cli(inputs):
+    mock, knowledge, rules, out = inputs
+    assert eq.main(["--step", "client", "--mock", str(mock), "--knowledge", str(knowledge),
+                    "--rules", str(rules), "--out", str(out / "client")]) == 0
+    payload = json.loads((out / "client/report.json").read_text(encoding="utf-8"))
+    assert payload["network_calls"] == 0
+    assert payload["mode"] == "fixed"
+
+
+def test_live_budget_and_semantics(inputs):
+    mock, knowledge, rules, out = inputs
+    calls = []
+    class Client:
+        model = DRAFT_MODEL
+        def complete(self, system, user):
+            calls.append((system, user))
+            return '{"drafts": []}'
+    pairs = [(document(id="sample-policy", kind="policy"), document())] * 2
+    with pytest.raises(ValueError, match="call_budget"):
+        eq.compare_live_clients(pairs, clients=[Client(), Client()], max_calls=3)
+    assert calls == []
+    report = eq.compare_live_clients(pairs, clients=[Client(), Client()], max_calls=4)
+    assert report["status"] == "equal"
+    assert report["calls"] == 4
+    assert calls[0] == calls[1] == calls[2] == calls[3]
+    assert "Synthetic section" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("response", ['{}', '{"drafts": [{"op": "invalid"}]}',
+                                     RuntimeError("PRIVATE ERROR BODY")])
+def test_live_errors_are_failures_and_do_not_leak(response):
+    class Client:
+        model = DRAFT_MODEL
+        def complete(self, *args):
+            if isinstance(response, Exception):
+                raise response
+            return response
+    pairs = [(document(id="sample-policy", kind="policy"), document())] * 2
+    report = eq.compare_live_clients(pairs, clients=[Client(), Client()])
+    assert report["status"] == "different"
+    assert report["first"]["boundary"] == "B4"
+    assert report["calls"] == 4
+    assert "PRIVATE ERROR BODY" not in json.dumps(report)
+
+
+def test_live_semantic_difference_and_same_context_per_pair(inputs):
+    mock, knowledge, _, _ = inputs
+    response = json.loads(next((mock / "llm_cache").glob("*.json")).read_text(encoding="utf-8"))["response"]
+    contexts = []
+    class Client:
+        model = DRAFT_MODEL
+        def __init__(self, response):
+            self.response = response
+        def complete(self, *context):
+            contexts.append(context)
+            return self.response
+    kb = eq.load_knowledge(knowledge)
+    pairs = [(kb.get("sample-policy")[0], template) for template in kb.get("onboarding-checklist")]
+    report = eq.compare_live_clients(pairs, clients=[Client(response), Client('{"drafts": []}')])
+    assert contexts[0] == contexts[1]
+    assert contexts[2] == contexts[3]
+    assert contexts[0] != contexts[2]
+    assert report["status"] == "different"
+    assert report["first"] == {"boundary": "B4", "pair": 0, "path": "$.checks[0]"}
+    assert "safer setup" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("boundary", ["B5", "B7"])
+def test_client_downstream_difference(inputs, monkeypatch, boundary):
+    mock, knowledge, rules, out = inputs
+    name = "business_view" if boundary == "B5" else "screen_view"
+    original = getattr(eq, name)
+    calls = []
+    def changed(value):
+        view = original(value)
+        calls.append(1)
+        if len(calls) % 2 == 0:
+            view = dict(view or {}, synthetic_difference=True)
+        return view
+    monkeypatch.setattr(eq, name, changed)
+    report = eq.compare_clients(mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                                out_root=out / "client", schedule=[instant()])
+    assert report.first["boundary"] == boundary
+    assert report.boundaries["B4"]["status"] == "equal"
+    assert report.boundaries["B7"]["status"] == ("equal" if boundary == "B5" else "different")
+
+
+def test_client_missing_cache_preserves_failure(inputs):
+    mock, knowledge, rules, out = inputs
+    for path in (mock / "llm_cache").glob("*.json"):
+        path.unlink()
+    report = eq.compare_clients(mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                                out_root=out / "client", schedule=[instant()])
+    assert report.status == "different"
+    assert report.first["boundary"] == "B5"
+    assert report.boundaries["B5"]["status"] == "not_run"
+    assert list((mock / "llm_cache").iterdir()) == []
+
+
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
     def blocked(*args, **kwargs):

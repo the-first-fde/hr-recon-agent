@@ -491,15 +491,214 @@ def _atomic_text(path: Path, content: str):
         temp.unlink(missing_ok=True)
 
 
+def _cached_chat_factory(reader):
+    """A real LangChain model interface backed solely by read-only cache access."""
+    from langchain_core.language_models.chat_models import BaseChatModel
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+
+    class CacheChat(BaseChatModel):
+        @property
+        def _llm_type(self):
+            return "e825-fixed-cache"
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            raw = reader.complete(messages[0].content, messages[1].content)
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(
+                content=raw, response_metadata={"stop_reason": "end_turn"}))])
+
+    return lambda **kwargs: CacheChat(cache=False)
+
+
+class _OutcomeDrafter(Drafter):
+    def __init__(self, client):
+        super().__init__(client)
+        self.outcomes = []
+
+    def draft(self, *args, **kwargs):
+        outcome = super().draft(*args, **kwargs)
+        self.outcomes.append(asdict(outcome))
+        return outcome
+
+
+class _ResponseClient(RecordingClient):
+    def complete(self, system, user):
+        call = {"system": text_hash(system), "user": text_hash(user)}
+        self.calls.append(call)
+        try:
+            raw = self.inner.complete(system, user)
+        except Exception as error:
+            # No exception messages or input/output values in comparison reports.
+            call["error"] = type(error).__name__
+            raise
+        call["response"] = text_hash(raw)
+        return raw
+
+
+def compare_clients(*, mock_dir: Path, knowledge_dir: Path, out_root: Path,
+                    rules_path: Path = ROOT / "rules/evidence_rules.yaml",
+                    schedule: Sequence[datetime] | None = None) -> CaseReport:
+    from recon.llm_langchain import LangChainDraftClient
+
+    out_root = output_path(out_root)
+    _no_links(knowledge_dir)
+    cache = mock_dir / "llm_cache"
+    decisions = mock_dir / "decisions.jsonl"
+    inputs = input_fingerprints(mock_dir, rules_path, cache, decisions)
+    inputs["knowledge"] = _digest(kms_view(load_knowledge(knowledge_dir)))[:12]
+    report = CaseReport("S1-client", inputs=inputs,
+                        boundaries={b: {"status": "not_run", "reason": "not_reached"}
+                                    for b in ("B4", "B5", "B7")})
+    kb = load_knowledge(knowledge_dir)
+    collector = MockCollector(mock_dir)
+    rules = yaml.safe_load(rules_path.read_text(encoding="utf-8"))
+    rules_version = f"evidence_rules v{rules['version']} · template {rules['template']}"
+    readers = [CachedClient(None, cache, model=DRAFT_MODEL) for _ in range(2)]
+    clients = [_ResponseClient(readers[0]), _ResponseClient(LangChainDraftClient(
+        model=DRAFT_MODEL, chat_factory=_cached_chat_factory(readers[1])))]
+    drafters = [_OutcomeDrafter(client) for client in clients]
+    previous = [None, None]
+    last_run = None
+    folders = [out_root / name for name in ("cached", "langchain")]
+    dates = list(schedule) if schedule is not None else _schedule("S1")
+    for at in dates:
+        step = {"date": at.isoformat(), "boundaries": {
+            b: {"status": "not_run", "reason": "not_reached"} for b in report.boundaries}}
+        report.steps.append(step)
+        docs, errors = [], []
+        offsets = [(len(c.calls), len(d.outcomes)) for c, d in zip(clients, drafters)]
+        for index, drafter in enumerate(drafters):
+            try:
+                doc = build_freshness(collector, rules, kb, at, prev=previous[index],
+                    drafter=drafter, runner="pipeline", rules_version=rules_version,
+                    decisions=load_decisions(decisions, at), last_run=last_run)
+                expected = _unlinked_attempts(collector, kb, at, previous[index], last_run)
+                if doc:
+                    expected.update((s.knowledge.doc_id, s.knowledge.version) for s in doc.signals
+                                    if s.judgement == "확정" and s.knowledge)
+                if (drafter.cache_misses or drafter.failures or expected - (
+                    {(p.source.doc_id, p.source.version) for p in doc.proposals} if doc else set())):
+                    raise LiveRunError("draft_incomplete")
+                docs.append(doc)
+                errors.append(None)
+            except Exception:
+                docs.append(None)
+                errors.append("draft_incomplete")
+        calls = [c.calls[start:] for c, (start, _) in zip(clients, offsets)]
+        outcomes = [d.outcomes[start:] for d, (_, start) in zip(drafters, offsets)]
+        step["calls"] = [len(c) for c in calls]
+        step["outcomes"] = [len(o) for o in outcomes]
+        report.compare("B4", at, {"calls": calls[0], "outcomes": outcomes[0]},
+                       {"calls": calls[1], "outcomes": outcomes[1]}, step=step)
+        if any(errors):
+            report.difference("B5", at, "$", code="draft_incomplete")
+            report.unavailable(("B5", "B7"), "execution_failed:draft_incomplete", step=step)
+            break
+        report.compare("B5", at, business_view(docs[0]), business_view(docs[1]), step=step)
+        for folder, doc in zip(folders, docs):
+            folder.mkdir(parents=True, exist_ok=True)
+            if doc is not None:
+                write_json(doc, freshness_path(at.date(), folder))
+        screens = [screen_view(folder) if any(folder.glob("*/freshness.json")) else None
+                   for folder in folders]
+        report.compare("B7", at, *screens, step=step)
+        previous = docs
+        last_run = at.date()
+    after = input_fingerprints(mock_dir, rules_path, cache, decisions)
+    if first_difference(inputs | {"knowledge": None}, after | {"knowledge": None}):
+        report.status = "input_mismatch"
+    return report
+
+
+def compare_live_clients(pairs, *, clients=None, max_calls=4) -> dict:
+    """Explicit live mode only. Exactly one completion per client and context."""
+    from recon.drafter import AnthropicDraftClient, DraftResult, build_draft_context, _parse_envelope
+    from recon.llm_langchain import LangChainDraftClient
+
+    if len(pairs) != 2 or max_calls < 4:
+        raise ValueError("call_budget")
+    clients = clients if clients is not None else [AnthropicDraftClient(), LangChainDraftClient()]
+    if len(clients) != 2 or clients[0].model != clients[1].model:
+        raise ValueError("input_mismatch")
+    # Validate both contexts before any model call.
+    contexts = [build_draft_context(source, template,
+                as_of=max(source.effective_from, template.effective_from)) for source, template in pairs]
+    result = {"status": "equal", "calls": 0, "first": None, "pairs": []}
+    for index, (system, user) in enumerate(contexts):
+        summaries = []
+        for client in clients:
+            result["calls"] += 1
+            try:
+                raw = client.complete(system, user)
+            except Exception:
+                summaries.append({"schema": False, "error": "client_failed"})
+                continue
+            try:
+                parsed = DraftResult.model_validate(_parse_envelope(raw).model_dump())
+            except ValueError:
+                summaries.append({"schema": False, "error": "schema_failed"})
+                continue
+            summaries.append({"schema": True, "count": len(parsed.drafts),
+                "operations": sorted({d.op for d in parsed.drafts}),
+                "items": sorted({d.item_id for d in parsed.drafts if d.item_id is not None}),
+                "checks": sorted({d.check.method for d in parsed.drafts})})
+        diff = first_difference(*summaries)
+        result["pairs"].append({"system": text_hash(system), "user": text_hash(user),
+                                "results": summaries, "path": diff})
+        if diff is not None or not all(s["schema"] for s in summaries):
+            result["status"] = "different"
+            if result["first"] is None:
+                result["first"] = {"boundary": "B4", "pair": index, "path": diff or "$.schema"}
+    return result
+
+
+def _client_main(args):
+    try:
+        destination = output_path(args.out or ROOT / "out/e825/client")
+        destination.mkdir(parents=True, exist_ok=True)
+        if args.live:
+            _no_links(args.knowledge)
+            kb = load_knowledge(args.knowledge)
+            pairs = []
+            for source_id, version in (("ga-procedure", "v3"), ("ai-security-guide", "v3.1")):
+                source = kb.get(source_id)[0]
+                template = next(d for d in kb.get("onboarding-checklist") if d.version == version)
+                pairs.append((source, template))
+            report = compare_live_clients(pairs, max_calls=args.max_calls)
+            payload = {"mode": "live", "cases": [report], "network_calls": report["calls"]}
+        else:
+            work = Path(tempfile.mkdtemp(prefix="execution-", dir=destination))
+            report = compare_clients(mock_dir=args.mock, knowledge_dir=args.knowledge,
+                                     rules_path=args.rules, out_root=work).to_dict()
+            payload = {"mode": "fixed", "cases": [report], "network_calls": 0}
+        _atomic_text(destination / "report.json", json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        _atomic_text(destination / "report.md", "# E8-25 모델 호출부 비교\n\n```json\n" +
+                     json.dumps(payload, ensure_ascii=False, indent=2) + "\n```\n")
+    except (ValueError, OSError, TypeError, KeyError, IndexError, StopIteration):
+        print("equivalence: comparison_failed")
+        return 2
+    print(f"equivalence: {report['status']}")
+    return {"equal": 0, "different": 1}.get(report["status"], 2)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--step", choices=["source", "client"], default="source")
+    parser.add_argument("--live", action="store_true")
+    parser.add_argument("--max-calls", type=int, default=4)
+    parser.add_argument("--rules", type=Path, default=ROOT / "rules/evidence_rules.yaml")
     parser.add_argument("--case", choices=["all", "S1", "S2", "S3", "S4", "S5", "S6"], default="all")
     parser.add_argument("--mock", type=Path, default=ROOT / "data/mock")
     parser.add_argument("--knowledge", type=Path, default=ROOT / "data/knowledge")
     parser.add_argument("--snapshots", type=Path, default=ROOT / "out/e825/source-snapshots")
-    parser.add_argument("--out", type=Path, default=ROOT / "out/e825/source")
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--via", choices=["mcp", "snapshot"], default="mcp")
     args = parser.parse_args(argv)
+    if args.step == "client":
+        return _client_main(args)
+    if args.live:
+        parser.error("--live requires --step client")
+    args.out = args.out or ROOT / "out/e825/source"
     try:
         destination = output_path(args.out)
         destination.mkdir(parents=True, exist_ok=True)
