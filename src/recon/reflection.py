@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from recon.drafter import template_headers, template_rows
+from recon.drafter import TITLE_FIELD, row_cells
 from recon.freshness import Impact, ImpactCandidate, judge_impacts, retro_targets
 from recon.judge import KST
 from recon.knowledge import KnowledgeBase, KnowledgeError
@@ -71,14 +71,6 @@ def known_decisions(decisions: Mapping[str, Decision], proposal_ids) -> dict[str
     return selected
 
 
-def row_cells(template, item_id) -> dict[str, str] | None:
-    row = template_rows(template).get(item_id)
-    if row is None:
-        return None
-    cells = [cell.strip() for cell in re.split(r'(?<!\\)\|', row.strip().strip('|'))]
-    return dict(zip(template_headers(template), cells))
-
-
 def _section_body(template, section) -> str | None:
     if section is None:
         return template.body
@@ -126,6 +118,14 @@ def _mismatch(proposal, kb, day, template, observed, previous):
                    reason='대상 내용이 바뀌었으나 반영 기준과 다름' if changed else None)
 
 
+def _field_changed(old_cells, cells, key) -> bool:
+    before = normalize_text(old_cells[key])
+    after = normalize_text(cells[key])
+    if before:
+        return before != after
+    return bool(after and normalize_text(old_cells.get(TITLE_FIELD, '')))
+
+
 def _field_check(proposal, kb, day, template):
     check = proposal.check
     cells = row_cells(template, check.item_id)
@@ -145,9 +145,7 @@ def _field_check(proposal, kb, day, template):
         old_cells = row_cells(old, check.item_id) if old is not None else None
         if (old is not None and template.effective_from > old.effective_from
                 and old_cells is not None and not (set(check.fields) - old_cells.keys())
-                and all(normalize_text(old_cells[key])
-                        and normalize_text(old_cells[key]) != normalize_text(cells[key])
-                        for key in check.fields)):
+                and all(_field_changed(old_cells, cells, key) for key in check.fields)):
             return _result(day, template, status='반영됨', observed=observed)
     if check.method == 'field_values':
         return _result(day, template, observed=observed)
@@ -172,10 +170,10 @@ def _new_check(proposal, kb, day, template):
     matches, unreadable = [], False
     for item in added:
         cells = row_cells(template, item)
-        if cells is None or '항목' not in cells:
+        if cells is None or TITLE_FIELD not in cells:
             unreadable = True
             continue
-        if all(normalize_text(word) in normalize_text(cells['항목']) for word in proposal.check.keywords):
+        if all(normalize_text(word) in normalize_text(cells[TITLE_FIELD]) for word in proposal.check.keywords):
             matches.append(item)
     if len(matches) == 1:
         return _result(day, template, status='반영됨', observed=observed, item_id=matches[0])

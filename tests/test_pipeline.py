@@ -547,3 +547,139 @@ def test_holidays_leave_nonapplicable_due_none(condition):
 
     assert (item.applies, item.status, item.due) == (False, "해당 없음", None)
     assert item.evidence == []
+
+
+@pytest.fixture
+def candidate_name_knowledge():
+    """E4-08: 실제 지식과 무관한 연습 과제 표."""
+    from recon.knowledge import CHECKLIST_DOC_ID, KnowledgeBase, KnowledgeDoc
+
+    bodies = (
+        "| 항목ID | 기준일 | 항목 | 담당 | 이 판 내용(변경기록 요약) |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| ON-01 | D+0 | 합성 종이별 접기 | 가상 담당 | 합성 옛 요약 |\n"
+        "| ON-02 | | | | 합성 리본 색 고르기 |\n"
+        "| ON-03 | | | | |\n"
+        "| ON-31 | | | | 합성 실습: PC 보안 프로그램 초대 메일 카드 분류 |\n",
+        "| 항목ID | 이 판 내용(변경기록 요약) | 담당 | 항목 |\n"
+        "| --- | --- | --- | --- |\n"
+        "| ON-01 | 합성 새 요약 | 가상 담당 | 합성 미래 종이배 접기 |\n"
+        "| ON-31 | | 가상 담당 | 합성 미래 색연필 정리 |\n",
+    )
+    return KnowledgeBase(tuple(KnowledgeDoc(
+        id=CHECKLIST_DOC_ID, kind="template", title="합성 연습 양식",
+        source="synthetic:craft", version=version, effective_from=start,
+        effective_to=end, item_ids=("ON-01", "ON-02", "ON-03", "ON-04", "ON-31"),
+        access_scope="llm_allowed", body=body, path=Path(f"synthetic-{version}.md"),
+    ) for version, start, end, body in (
+        ("v3", "2026-08-01", "2026-09-03", bodies[0]),
+        ("v3.1", "2026-09-03", None, bodies[1]),
+    )))
+
+
+def candidate_name_case(**fields):
+    return make_case(template_history=[
+        {"from": "2026-08-01", "version": "v3"},
+        {"from": "2026-09-03", "version": "v3.1"},
+    ], **fields)
+
+
+@pytest.mark.parametrize("item_id,expected", [
+    ("ON-01", "합성 종이별 접기"),
+    ("ON-02", "합성 리본 색 고르기"),
+    ("ON-03", "합성 규칙 제목"),
+    ("ON-04", "합성 규칙 제목"),
+])
+def test_item_name_uses_version_row_or_fallback(candidate_name_knowledge, item_id, expected):
+    assert pipeline.item_name(candidate_name_knowledge, candidate_name_case(), item_id,
+                              date(2026, 9, 2), fallback="합성 규칙 제목") == expected
+
+
+def test_item_name_tracks_case_version_and_column_headers(candidate_name_knowledge):
+    case = candidate_name_case()
+    assert pipeline.item_name(candidate_name_knowledge, case, "ON-01", date(2026, 9, 3),
+                              fallback="합성 규칙 제목") == "합성 미래 종이배 접기"
+    retained = make_case(template_history=[], template_version="v3")
+    assert pipeline.item_name(candidate_name_knowledge, retained, "ON-01", date(2026, 9, 4),
+                              fallback="합성 규칙 제목") == "합성 종이별 접기"
+
+
+def test_item_name_does_not_read_unavailable_future_version(candidate_name_knowledge):
+    from recon.knowledge import KnowledgeError
+
+    case = make_case(template_history=[], template_version="v3.1")
+    with pytest.raises(KnowledgeError):
+        pipeline.item_name(candidate_name_knowledge, case, "ON-01", date(2026, 9, 2),
+                           fallback="합성 규칙 제목")
+
+
+def test_candidate_names_preserve_selection_signals_and_context(candidate_name_knowledge):
+    from recon.context import build_context
+    from recon.models import MappingResult
+    from recon.retriever import RetrievalQuery
+
+    case = candidate_name_case()
+    event = mapping_event(ts=stamp(2, 12))
+    rules = make_rules(mapping_rule("ON-31"), mapping_rule("ON-01", "done"),
+                       mapping_rule("ON-56"), make_rule("ON-02"))
+    before = deepcopy((case, event, rules, candidate_name_knowledge))
+    # 실행일이 뒤여도 후보 이름은 이벤트 당일 판을 사용한다.
+    selection = pipeline.candidates_for(event, case, rules, [event], stamp(4),
+                                         kb=candidate_name_knowledge)
+    assert [(item.item_id, item.owner) for item in selection] == [
+        ("ON-01", "인사"), ("ON-31", "인사")]
+    assert dict(selection.signals) == {"ON-01": frozenset({"done"}),
+                                       "ON-31": frozenset({"blocker"})}
+    assert selection.items[0].name == "합성 종이별 접기"
+    assert selection.items[1].name == (
+        "합성 실습: PC 보안 프로그램 초대 메일 카드 분류")
+    bundle = build_context(instructions="합성 매핑 연습", event=event, cases=[case],
+                           candidates=selection.items, kb=candidate_name_knowledge,
+                           query=RetrievalQuery(item_ids=("ON-31",)), history=[],
+                           output_model=MappingResult, as_of=event.ts.date())
+    rendered = "\n".join(bundle.render())
+    assert "PC 보안 프로그램 초대 메일" in rendered
+    assert "합성 미래" not in rendered
+    assert (case, event, rules, candidate_name_knowledge) == before
+
+
+def test_candidate_name_change_preserves_judgment(candidate_name_knowledge):
+    from recon.knowledge import KnowledgeBase
+
+    case, event = candidate_name_case(), mapping_event(ts=stamp(2, 12))
+    rules = make_rules(mapping_rule())
+    collector = SyntheticCollector(cases=[case], events=[event])
+    fallback_kb = KnowledgeBase(tuple(doc.model_copy(update={"body": ""})
+                                     for doc in candidate_name_knowledge.docs))
+    named_mapper, fallback_mapper = (SyntheticMapper(kb) for kb in
+                                     (candidate_name_knowledge, fallback_kb))
+    named = pipeline.run(collector, rules, stamp(2), mapper=named_mapper,
+                         knowledge=candidate_name_knowledge)
+    fallback = pipeline.run(collector, rules, stamp(2), mapper=fallback_mapper,
+                            knowledge=fallback_kb)
+    assert named == fallback
+    assert named.cases[0].items[0].mismatch == ["막힘 신호"]
+    assert named_mapper.calls[0][1]["candidates"][0].name == "합성 종이별 접기"
+    assert fallback_mapper.calls[0][1]["candidates"][0].name == "합성 업무"
+
+
+def test_item_name_summary_excludes_latest_rule_title(candidate_name_knowledge):
+    latest_title = "합성 미래 규칙 제목"
+    name = pipeline.item_name(candidate_name_knowledge, candidate_name_case(), "ON-02",
+                              date(2026, 9, 2), fallback=latest_title)
+    assert name == "합성 리본 색 고르기"
+    assert latest_title not in name
+
+
+@pytest.mark.parametrize("title,summary,expected", [
+    (r"합성 종이별 \| 종이배", "합성 요약", r"합성 종이별 \| 종이배"),
+    ("", r"합성 리본 \| 색 고르기", r"합성 리본 \| 색 고르기"),
+])
+def test_item_name_preserves_escaped_pipe_cells(candidate_name_knowledge, title, summary, expected):
+    from recon.knowledge import KnowledgeBase
+
+    template = candidate_name_knowledge.docs[0].model_copy(update={
+        "body": "| 항목ID | 기준일 | 항목 | 담당 | 이 판 내용(변경기록 요약) |\n"
+                f"| ON-01 | 합성 기준 \\| 날짜 | {title} | 합성 담당 | {summary} |\n"})
+    assert pipeline.item_name(KnowledgeBase((template,)), candidate_name_case(), "ON-01",
+                              date(2026, 9, 2), fallback="합성 미래 제목") == expected

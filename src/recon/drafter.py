@@ -19,7 +19,9 @@ from recon.knowledge import KnowledgeDoc
 from recon.mapper import LlmClient, redact
 from recon.output import ReflectionCheck, normalize_text
 
-PROMPT_VERSION = "draft_change.v3"
+TITLE_FIELD = "항목"
+VERSION_SUMMARY_FIELD = "이 판 내용(변경기록 요약)"
+PROMPT_VERSION = "draft_change.v4"
 KEYWORD_MAX_CHARS = 12
 DRAFT_MODEL = "claude-sonnet-5-5"
 DRAFT_MAX_TOKENS = 4096
@@ -122,6 +124,14 @@ def template_headers(template: KnowledgeDoc) -> tuple[str, ...]:
     return ()
 
 
+def row_cells(template, item_id) -> dict[str, str] | None:
+    row = template_rows(template).get(item_id)
+    if row is None:
+        return None
+    cells = [cell.strip() for cell in re.split(r'(?<!\\)\|', row.strip().strip('|'))]
+    return dict(zip(template_headers(template), cells))
+
+
 def _guard_document(doc: KnowledgeDoc, as_of: date | None) -> None:
     if doc.access_scope != "llm_allowed":
         raise ContextError("knowledge_access_denied")
@@ -194,6 +204,8 @@ def _keywords_error(item: DraftItem) -> str | None:
 def _check_content_error(item: DraftItem, template: KnowledgeDoc) -> str | None:
     if error := _keywords_error(item):
         return error
+    if VERSION_SUMMARY_FIELD in item.check.fields:
+        return "version_summary_field"
     if set(item.check.fields) - set(template_headers(template)):
         return "unknown_field"
     values = list(item.check.fields.values()) + item.check.keywords
