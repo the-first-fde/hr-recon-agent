@@ -1,0 +1,505 @@
+"""E8-25: offline source equivalence, using synthetic documents only."""
+import json
+import hashlib
+import socket
+from datetime import date, datetime
+from pathlib import Path
+
+import pytest
+import yaml
+
+from eval import equivalence as eq
+from recon import notion_normalize
+from recon.knowledge import KnowledgeBase, KnowledgeDoc
+from recon.drafter import build_draft_context, DRAFT_MODEL, PROMPT_VERSION
+from recon.judge import KST
+from recon.output import FreshnessFile, FreshnessSummary
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    def blocked(*args, **kwargs):
+        pytest.fail("network forbidden")
+    monkeypatch.setattr(socket, "socket", blocked)
+
+
+def instant(day=18, hour=18):
+    return datetime(2026, 11, day, hour, tzinfo=KST)
+
+
+def document(**changes):
+    values = dict(id="onboarding-checklist", kind="template", title="Synthetic",
+                  source="synthetic", version="v1", effective_from=date(2026, 1, 1),
+                  item_ids=("ON-01",), access_scope="llm_allowed", path=Path("synthetic.md"),
+                  body="## Synthetic section\n| ID | 항목 | 담당 |\n| --- | --- | --- |\n| ON-01 | Setup | HR |\n")
+    return KnowledgeDoc(**(values | changes))
+
+
+def freshness():
+    return FreshnessFile(schema_version="1.0", as_of=instant(), runner="pipeline",
+                         rules_version="synthetic", knowledge_version="synthetic v1",
+                         signals=[], proposals=[], summary=FreshnessSummary(
+                             signals=0, judgement={"확정": 0, "확인 필요": 0},
+                             reflection={"반영됨": 0, "남음": 0, "확인 필요": 0, "반영하지 않음": 0},
+                             retro={"반영됨": 0, "남음": 0, "확인 필요": 0}))
+
+
+@pytest.fixture
+def inputs(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    out.mkdir()
+    monkeypatch.setattr(notion_normalize, "OUT_ROOT", out)
+    mock = tmp_path / "data" / "mock"
+    mock.mkdir(parents=True)
+    (mock / "llm_cache").mkdir()
+    for name, content in {"cases.json": "[]", "events.jsonl": "", "distractors.jsonl": "",
+                          "checklist.jsonl": ""}.items():
+        (mock / name).write_text(content, encoding="utf-8", newline="\n")
+    knowledge = tmp_path / "knowledge"
+    knowledge.mkdir()
+    docs = [document(effective_to=date(2026, 11, 19)),
+            document(version="v2", effective_from=date(2026, 11, 19)),
+            document(id="sample-policy", kind="policy", version="p1", item_ids=(),
+                     effective_from=date(2026, 11, 18), body="Synthetic policy.\n")]
+    for i, doc in enumerate(docs):
+        meta = doc.model_dump(mode="json", exclude={"body", "path"})
+        (knowledge / f"doc-{i}.md").write_text(
+            "---\n" + yaml.safe_dump(meta) + "---\n" + doc.body,
+            encoding="utf-8", newline="\n")
+    response = json.dumps({"drafts": [{"item_id": "ON-01", "section": None, "op": "modify",
+        "proposed": "safer setup", "quote": "Synthetic policy.",
+        "check": {"method": "field_contains", "item_id": "ON-01", "fields": {"항목": "safer setup"},
+                  "expect_present": None, "keywords": [], "version": None, "text": None}}]})
+    for template in docs[:2]:
+        system, user = build_draft_context(docs[2], template, as_of=template.effective_from if template.version == "v2" else date(2026, 11, 18))
+        key = hashlib.sha256(json.dumps([DRAFT_MODEL, PROMPT_VERSION, system, user], ensure_ascii=False).encode("utf-8")).hexdigest()
+        (mock / "llm_cache" / f"{key}.json").write_text(json.dumps({
+            "model": DRAFT_MODEL, "prompt_version": PROMPT_VERSION, "response": response}),
+            encoding="utf-8", newline="\n")
+    rules = tmp_path / "rules.yaml"
+    rules.write_text("version: 1\ntemplate: v2\n", encoding="utf-8", newline="\n")
+    return mock, knowledge, rules, out
+
+
+@pytest.mark.parametrize("a,b,expected", [
+    ({"z": 1, "a": [1, 2]}, {"a": [1, 3], "z": 2}, "$.a[1]"),
+    ({"a": None}, {}, "$.a"), ([1], [1, 2], "$[1]"),
+    ({"a": 1}, {"a": True}, "$.a"), ({"a": []}, {"a": []}, None),
+])
+def test_first_difference(a, b, expected):
+    assert eq.first_difference(a, b) == expected
+
+
+def test_kms_hashes_body_and_excludes_only_approved_metadata():
+    doc = document(body="PRIVATE SYNTHETIC BODY\r\n")
+    original = eq.kms_view(KnowledgeBase((doc,)))
+    other = doc.model_copy(update={"path": Path("other.md"), "source": "other", "title": "Other",
+                                   "body": "PRIVATE SYNTHETIC BODY\n"})
+    assert original == eq.kms_view(KnowledgeBase((other,)))
+    assert "PRIVATE SYNTHETIC BODY" not in json.dumps(original)
+    for field, value in [("body", "Changed"), ("version", "v2"),
+                         ("effective_to", date(2026, 12, 1)), ("item_ids", ())]:
+        assert eq.first_difference(original, eq.kms_view(KnowledgeBase((doc.model_copy(update={field: value}),))))
+
+
+def test_business_prefix_only():
+    doc = freshness()
+    assert eq.business_view(doc) == eq.business_view(doc.model_copy(
+        update={"knowledge_version": "notion · synthetic v1"}))
+    assert eq.first_difference(eq.business_view(doc), eq.business_view(doc.model_copy(
+        update={"knowledge_version": "notion · synthetic v2"}))) == "$.knowledge_version"
+    assert eq.first_difference(eq.business_view(doc), eq.business_view(doc.model_copy(
+        update={"as_of": instant(hour=19)}))) == "$.as_of"
+
+
+def test_recording_client_forwards_original_but_retains_only_hashes():
+    class Client:
+        model = "synthetic"
+        def complete(self, system, user):
+            assert (system, user) == ("SECRET\r\n", "PRIVATE")
+            return "response"
+    client = eq.RecordingClient(Client())
+    assert client.complete("SECRET\r\n", "PRIVATE") == "response"
+    assert client.model == "synthetic"
+    assert client.calls == [{"system": eq.text_hash("SECRET\n"), "user": eq.text_hash("PRIVATE")}]
+    assert "SECRET" not in repr(client.calls)
+
+
+def test_fingerprints_include_fixed_inputs_and_normalize_newlines(inputs):
+    mock, _, rules, _ = inputs
+    before = eq.input_fingerprints(mock, rules, mock / "llm_cache", mock / "decisions.jsonl")
+    (mock / "events.jsonl").write_text("{}\n", encoding="utf-8", newline="\n")
+    after = eq.input_fingerprints(mock, rules, mock / "llm_cache", mock / "decisions.jsonl")
+    assert eq.first_difference(before, after) == "$.events.jsonl"
+    (mock / "events.jsonl").write_bytes(b"{}\r\n")
+    assert eq.input_fingerprints(mock, rules, mock / "llm_cache", mock / "decisions.jsonl") == after
+
+
+def test_input_mismatch_stops_before_knowledge_loading(inputs, monkeypatch):
+    mock, knowledge, rules, out = inputs
+    def blocked(*args):
+        pytest.fail("comparison must not start")
+    monkeypatch.setattr(eq, "load_knowledge", blocked)
+    report = eq.compare_case("S2", mock_dir=mock, knowledge_dir=knowledge,
+                             rules_path=rules, out_root=out / "case", other_inputs={})
+    assert report.status == "input_mismatch"
+
+
+def test_mcp_roundtrip_and_no_symlinks(inputs):
+    _, knowledge, _, out = inputs
+    folders = eq.build_synthetic_snapshots(knowledge, out / "snapshots", [instant(), instant(19)])
+    assert len(folders) == 2
+    assert not any(p.is_symlink() for p in out.rglob("*"))
+    from recon.notion_live import load_observations, fold
+    kb = fold(load_observations(out / "snapshots"))
+    assert kb.get("onboarding-checklist")[0].effective_to == date(2026, 11, 19)
+    assert all(":" not in p.name for p in out.rglob("*"))
+
+
+def test_b2_only_difference_preserves_first_and_compares_business_and_screen(inputs):
+    mock, knowledge, rules, out = inputs
+    report = eq.compare_case("S2", mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                             out_root=out / "case", schedule=[instant()])
+    assert report.status == "different"
+    assert report.first["boundary"] == "B2"
+    assert report.first["path"].endswith("effective_to")
+    assert report.boundaries["B2"]["status"] == "different"
+    assert report.boundaries["B3"]["status"] == "equal"
+    assert report.boundaries["B5"]["status"] == "equal"
+    assert report.boundaries["B7"]["status"] == "equal"
+    assert "Synthetic policy" not in json.dumps(report.to_dict())
+
+
+def test_equal_inputs_with_fixed_response_are_equal(inputs):
+    mock, knowledge, rules, out = inputs
+    # Compare after observing both template versions; the cached draft is carried forward.
+    report = eq.compare_case("S4", mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                             out_root=out / "case", schedule=[instant(), instant(19)], compare_from=1)
+    assert report.status == "equal"
+    assert report.steps[-1]["boundaries"]["B7"]["status"] == "equal"
+
+
+def test_invalid_fetch_is_not_success_and_does_not_leak(inputs):
+    mock, knowledge, rules, out = inputs
+    path = knowledge / "doc-0.md"
+    path.write_text(path.read_text(encoding="utf-8") + "<!-- PRIVATE COMMENT -->\n",
+                    encoding="utf-8", newline="\n")
+    report = eq.compare_case("S2", mock_dir=mock, knowledge_dir=knowledge,
+                             rules_path=rules, out_root=out / "case", schedule=[instant()])
+    assert report.status == "different" and report.first["boundary"] == "B1"
+    for boundary in ("B2", "B3", "B5", "B7"):
+        assert report.boundaries[boundary] == {"status": "not_run", "reason": "B1:invalid_knowledge"}
+    assert "PRIVATE COMMENT" not in json.dumps(report.to_dict())
+
+
+def test_outside_and_symlink_output_rejected(inputs, tmp_path):
+    _, _, _, out = inputs
+    with pytest.raises(ValueError):
+        eq.output_path(tmp_path / "elsewhere")
+    link = out / "link"
+    try:
+        link.symlink_to(tmp_path, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlink creation unavailable")
+    with pytest.raises(ValueError):
+        eq.output_path(link / "report")
+
+
+def test_cli_invalid_path_preserves_previous_report(inputs, capsys):
+    mock, knowledge, _, out = inputs
+    report = out / "report.json"
+    report.write_text("previous", encoding="utf-8", newline="\n")
+    assert eq.main(["--mock", str(mock), "--knowledge", str(knowledge), "--out", str(out.parent)]) == 2
+    assert report.read_text(encoding="utf-8") == "previous"
+    assert capsys.readouterr().err.strip() == "invalid_path"
+
+
+def test_s3_reobservation_preserves_proposals_and_calls_zero(inputs):
+    mock, knowledge, rules, out = inputs
+    report = eq.compare_case("S3", mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                             out_root=out / "case", schedule=[instant(), instant(19), instant(23), instant(23, 19)])
+    assert report.status == "equal", report.first
+    assert report.steps[-1]["repeat"] == "PASS"
+    assert report.steps[-1]["complete_calls"] == [0, 0]
+
+
+def test_missing_draft_is_failure_and_existing_success_is_preserved(inputs):
+    mock, knowledge, rules, out = inputs
+    for path in (mock / "llm_cache").glob("*.json"):
+        path.unlink()
+    previous = out / "case" / "runs" / "previous.txt"
+    previous.parent.mkdir(parents=True)
+    previous.write_text("previous success", encoding="utf-8", newline="\n")
+    report = eq.compare_case("S4", mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                             out_root=out / "case", schedule=[instant(), instant(19)], compare_from=1)
+    assert report.status == "different"
+    assert report.first["code"] == "draft_incomplete"
+    for boundary in ("B5", "B7"):
+        assert report.boundaries[boundary]["status"] == "not_run"
+        assert "draft_incomplete" in report.boundaries[boundary]["reason"]
+    assert previous.read_text(encoding="utf-8") == "previous success"
+
+
+def test_screen_uses_existing_functions_including_order_empty_and_timeline(inputs):
+    _, _, _, out = inputs
+    doc = freshness()
+    path = out / "2026-11-18" / "freshness.json"
+    from recon.output import write_json
+    write_json(doc, path)
+    view = eq.screen_view(path)
+    assert view["days"]["2026-11-18"]["headline"] == eq.ui.day_headline(doc)
+    assert view["days"]["2026-11-18"]["retro_units"] == "0명 · 0건"
+    assert view["timeline"] == {}
+
+
+def test_baseline_mismatch_before_b1(inputs, monkeypatch):
+    mock, knowledge, rules, out = inputs
+    baseline = out / "baseline"
+    path = baseline / "2026-11-18" / "freshness.json"
+    from recon.output import write_json
+    write_json(freshness(), path)
+    def blocked(*args, **kwargs):
+        pytest.fail("baseline mismatch must stop before B1")
+    monkeypatch.setattr(eq, "build_synthetic_snapshots", blocked)
+    report = eq.compare_case("S1", mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                             out_root=out / "case", schedule=[instant()], baseline=baseline)
+    assert report.first["boundary"] == "B5"
+    assert report.first["code"] == "baseline_mismatch"
+
+
+def test_atomic_report_replaces_regular_file_with_lf(inputs):
+    _, _, _, out = inputs
+    path = out / "report.json"
+    eq._atomic_text(path, "처음\n")
+    eq._atomic_text(path, "다음\n")
+    assert path.read_bytes() == "다음\n".encode("utf-8")
+
+
+@pytest.mark.parametrize("case,exit_code", [("S4", 0), ("S2", 1)])
+def test_cli_reports_safe_results_and_does_not_write_cache(inputs, case, exit_code):
+    mock, knowledge, _, out = inputs
+    before = {p.name: p.read_bytes() for p in (mock / "llm_cache").glob("*.json")}
+    assert eq.main(["--case", case, "--mock", str(mock), "--knowledge", str(knowledge),
+                    "--out", str(out / "reports")]) == exit_code
+    report_text = (out / "reports" / "report.json").read_text(encoding="utf-8")
+    report = json.loads(report_text)
+    assert report["excluded"] == eq.EXCLUDED_FIELDS
+    assert report["network_calls"] == 0
+    assert "Synthetic policy." not in report_text and "safer setup" not in report_text
+    assert {p.name: p.read_bytes() for p in (mock / "llm_cache").glob("*.json")} == before
+
+
+def test_one_character_body_difference_keeps_b2_first_after_execution_failure(inputs, monkeypatch):
+    mock, knowledge, rules, out = inputs
+    (knowledge / "doc-0.md").unlink()
+    original = eq.mcp_fixture
+    def changed(doc, entry):
+        if doc.id == "sample-policy":
+            doc = doc.model_copy(update={"body": "Synthetic policz.\n"})
+        return original(doc, entry)
+    monkeypatch.setattr(eq, "mcp_fixture", changed)
+    report = eq.compare_case("S2", mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                             out_root=out / "case", schedule=[instant(19)])
+    assert report.first["boundary"] == "B2"
+    assert report.first["path"] == "$.sample-policy.p1.body"
+    assert report.boundaries["B5"]["status"] == "not_run"
+    assert report.boundaries["B7"]["status"] == "not_run"
+    assert "draft_incomplete" in report.boundaries["B7"]["reason"]
+
+
+def test_different_prompt_hash_is_reported_before_business_result(inputs, monkeypatch):
+    mock, knowledge, rules, out = inputs
+    (knowledge / "doc-0.md").unlink()
+    factory = eq._client
+    clients = []
+    class ChangedRecording(eq.RecordingClient):
+        def complete(self, system, user):
+            response = super().complete(system, user)
+            self.calls[-1]["user"] = eq.text_hash("different synthetic prompt")
+            return response
+    def client(path):
+        result = factory(path)
+        if clients:
+            result = ChangedRecording(result.inner)
+        clients.append(result)
+        return result
+    monkeypatch.setattr(eq, "_client", client)
+    report = eq.compare_case("S2", mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                             out_root=out / "case", schedule=[instant(19)])
+    assert report.first["boundary"] == "B3"
+    assert report.boundaries["B3"]["status"] == "different"
+    assert report.boundaries["B5"]["status"] == "equal"
+    assert report.boundaries["B7"]["status"] == "equal"
+
+
+def test_s5_rejection_survives_later_observation(inputs):
+    mock, knowledge, rules, out = inputs
+    from recon.knowledge import parse_knowledge_file
+    from recon.output import read_freshness
+    response = json.loads(next((mock / "llm_cache").glob("*.json")).read_text(encoding="utf-8"))["response"]
+    response = response.replace("ON-01", "ON-03")
+    for path in knowledge.glob("*.md"):
+        text = path.read_text(encoding="utf-8").replace("ON-01", "ON-03")
+        if path.name == "doc-2.md":
+            text = text.replace("sample-policy", "ai-security-guide").replace("version: p1", "version: '2026-11-18'")
+        path.write_text(text, encoding="utf-8", newline="\n")
+    policy = parse_knowledge_file(knowledge / "doc-2.md")
+    for filename, at in (("doc-0.md", instant()), ("doc-1.md", instant(19))):
+        system, user = build_draft_context(policy, parse_knowledge_file(knowledge / filename), as_of=at.date())
+        key = hashlib.sha256(json.dumps([DRAFT_MODEL, PROMPT_VERSION, system, user], ensure_ascii=False).encode("utf-8")).hexdigest()
+        (mock / "llm_cache" / f"{key}.json").write_text(json.dumps({"model": DRAFT_MODEL,
+            "prompt_version": PROMPT_VERSION, "response": response}), encoding="utf-8", newline="\n")
+    report = eq.compare_case("S5", mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                             out_root=out / "case", schedule=[instant(), instant(19), instant(23)], compare_from=1)
+    assert report.status == "equal", report.first
+    assert report.steps[-1]["decision_preservation"] == "PASS"
+    final = read_freshness(out / "case" / "data" / "2026-11-23" / "freshness.json")
+    assert final.proposals[0].reflection.status == "반영하지 않음"
+
+
+def test_synthetic_event_input_matches_through_screen_and_omits_event_body(inputs):
+    mock, knowledge, rules, out = inputs
+    from recon.models import Case, Event
+    from recon.output import read_freshness
+    case = Case(case_id="synthetic-case", name="Synthetic Person", confirmed_on=date(2026, 1, 1),
+                start_on=date(2026, 11, 1), first_office_day=date(2026, 11, 2),
+                leader="Synthetic Leader", career=False, laptop=False, template_version="v1")
+    (mock / "cases.json").write_text(json.dumps([case.model_dump(mode="json")]), encoding="utf-8", newline="\n")
+    event = Event(ts=instant(), channel="gmail", kind="received", ref="mail:synthetic-policy",
+                  text="PRIVATE SYNTHETIC EVENT BODY")
+    (mock / "events.jsonl").write_text(event.model_dump_json() + "\n", encoding="utf-8", newline="\n")
+    report = eq.compare_case("S4", mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                             out_root=out / "case", schedule=[instant(), instant(19)], compare_from=1)
+    assert report.status == "equal", report.first
+    final = read_freshness(out / "case" / "data" / "2026-11-19" / "freshness.json")
+    assert len(final.signals) == 1 and final.proposals
+    assert "PRIVATE SYNTHETIC EVENT BODY" not in json.dumps(report.to_dict())
+
+
+def test_cli_input_mismatch_has_input_error_exit_code(inputs, monkeypatch):
+    mock, knowledge, _, out = inputs
+    def mismatch(*args, **kwargs):
+        return eq.CaseReport("S2", status="input_mismatch", first={"boundary": "inputs", "path": "$.events.jsonl"})
+    monkeypatch.setattr(eq, "compare_case", mismatch)
+    assert eq.main(["--case", "S2", "--mock", str(mock), "--knowledge", str(knowledge),
+                    "--out", str(out / "reports")]) == 2
+
+
+def test_boundary_summary_preserves_first_paths_across_dates():
+    report = eq.CaseReport("S1")
+    report.compare("B2", instant(), {"field": 1}, {"field": 2})
+    first = dict(report.first)
+    report.compare("B3", instant(), [], [])
+    report.compare("B5", instant(), {"business": 1}, {"business": 2})
+    report.compare("B7", instant(), {"display": 1}, {"display": 2})
+    report.compare("B2", instant(19), {}, {})
+    report.compare("B5", instant(19), {"later": 1}, {"later": 2})
+    report.compare("B7", instant(19), {}, {})
+    assert report.first == first
+    assert report.boundaries["B2"]["path"] == "$.field"
+    assert report.boundaries["B5"]["path"] == "$.business"
+    assert report.boundaries["B7"]["path"] == "$.display"
+    assert report.status == "different"
+
+
+def test_business_difference_does_not_prevent_screen_comparison(inputs, monkeypatch):
+    mock, knowledge, rules, out = inputs
+    (knowledge / "doc-0.md").unlink()
+    # Isolate B5 with valid synthetic contract outputs and identical recorded calls.
+    doc = freshness().model_copy(update={"as_of": instant(19)})
+    monkeypatch.setattr(eq, "_data_run", lambda *args: doc)
+    def changed_run(snapshots_root, runs_root, *args, **kwargs):
+        from recon.output import write_json
+        path = runs_root / "2026-11-19" / "freshness.json"
+        write_json(doc.model_copy(update={"rules_version": "other synthetic rules"}), path)
+        return path
+    monkeypatch.setattr(eq, "run_live", changed_run)
+    report = eq.compare_case("S2", mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                             out_root=out / "case", schedule=[instant(19)])
+    assert report.first["boundary"] == "B5"
+    assert report.first["path"] == "$.rules_version"
+    assert report.boundaries["B2"]["status"] == "equal"
+    assert report.boundaries["B3"]["status"] == "equal"
+    assert report.boundaries["B5"]["path"] == "$.rules_version"
+    assert report.boundaries["B7"]["status"] == "different"
+    assert report.boundaries["B7"]["path"] == "$.days.2026-11-19.rules"
+
+
+def test_r1_continues_across_days_after_b2_difference(inputs):
+    mock, knowledge, rules, out = inputs
+    report = eq.compare_case("S2", mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                             out_root=out / "case", schedule=[instant(), instant(19), instant(23)])
+    assert report.first["boundary"] == "B2"
+    assert report.first["date"] == instant().isoformat()
+    assert report.steps[-1]["date"] == instant(23).isoformat()
+    assert report.steps[-1]["boundaries"]["B2"]["status"] == "equal"
+    assert report.boundaries["B2"]["status"] == "different"
+    assert report.boundaries["B5"]["status"] == "equal"
+    assert report.boundaries["B7"]["status"] == "equal"
+
+
+@pytest.mark.parametrize("preparation,expected_first", [(False, "B3"), (True, "B5")])
+def test_prompt_difference_and_draft_failure_obey_comparison_order(inputs, monkeypatch,
+                                                                  preparation, expected_first):
+    mock, knowledge, rules, out = inputs
+    (knowledge / "doc-0.md").unlink()
+    factory = eq._client
+    clients = []
+    class MissingResponse(eq.RecordingClient):
+        def complete(self, system, user):
+            super().complete(system, user)
+            self.calls[-1]["user"] = eq.text_hash("different synthetic prompt")
+            raise LookupError("draft_cache_miss")
+    def client(path):
+        result = factory(path)
+        if clients:
+            result = MissingResponse(result.inner)
+        clients.append(result)
+        return result
+    monkeypatch.setattr(eq, "_client", client)
+    report = eq.compare_case("S4" if preparation else "S2", mock_dir=mock,
+                             knowledge_dir=knowledge, rules_path=rules, out_root=out / "case",
+                             schedule=[instant(19), instant(23)], compare_from=1 if preparation else 0)
+    assert report.status == "different"
+    assert report.first["boundary"] == expected_first
+    assert report.boundaries["B2"]["status"] == ("not_run" if preparation else "equal")
+    assert report.boundaries["B3"]["status"] == "different"
+    if not preparation:
+        assert report.first["path"] == "$[0].user"
+    for boundary in ("B5", "B7"):
+        assert report.boundaries[boundary] == {
+            "status": "not_run", "reason": "execution_failed:notion:draft_incomplete"}
+
+
+@pytest.mark.parametrize("device", ["CON", "PRN", "AUX", "NUL"] +
+                         [f"{prefix}{n}" for prefix in ("COM", "LPT") for n in range(1, 10)])
+@pytest.mark.parametrize("extension", ["", ".json"])
+@pytest.mark.parametrize("lowercase", [False, True])
+def test_windows_device_names_rejected_in_any_output_component(tmp_path, monkeypatch,
+                                                               device, extension, lowercase):
+    out = tmp_path / "out"
+    monkeypatch.setattr(notion_normalize, "OUT_ROOT", out)
+    name = (device.lower() if lowercase else device) + extension
+    for path in (out / name, out / name / "report.json"):
+        with pytest.raises(ValueError, match="^invalid_path$"):
+            eq.output_path(path)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("name", ["folder.", "folder ", "folder..", "folder. ",
+                                  "report.json.", "report.json "])
+def test_output_trailing_dot_and_space_rejected_in_any_component(tmp_path, monkeypatch, name):
+    out = tmp_path / "out"
+    monkeypatch.setattr(notion_normalize, "OUT_ROOT", out)
+    for path in (out / name, out / name / "report.json"):
+        with pytest.raises(ValueError, match="^invalid_path$"):
+            eq.output_path(path)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("name", ["console", "COM10", "LPT0", "auxiliary.json", "con-name"])
+def test_non_device_output_names_remain_allowed(tmp_path, monkeypatch, name):
+    out = tmp_path / "out"
+    monkeypatch.setattr(notion_normalize, "OUT_ROOT", out)
+    path = out / name / "report.json"
+    assert eq.output_path(path) == path.resolve()
