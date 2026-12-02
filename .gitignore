@@ -1,6 +1,7 @@
 # 데이터: public 레포라 커밋하지 않는다 (docs/04_security.md S9)
 data/raw/*
 data/mock/*
+data/mock_normal/*
 data/ground_truth/*
 data/knowledge/*
 !data/README.md
