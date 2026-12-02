@@ -193,7 +193,8 @@ class Mapper:
                 model=self.client.model, attempts=attempts,
                 no_candidate_cause=no_candidate_cause,
             )
-            _LOG.info("event_ref=%s status=%s reason_code=%s attempts=%s model=%s prompt_version=%s no_candidate_cause=%s",
+            _LOG.info("event_ref=%s status=%s reason_code=%s attempts=%s "
+                      "model=%s prompt_version=%s no_candidate_cause=%s",
                       outcome.event_ref, outcome.status, outcome.reason_code,
                       outcome.attempts, outcome.model, outcome.prompt_version,
                       outcome.no_candidate_cause)

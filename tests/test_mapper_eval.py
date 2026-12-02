@@ -770,10 +770,10 @@ def test_fake_run_and_cli_persist_no_candidate_counts(inputs, cli_root, monkeypa
     monkeypatch.setattr(ev, "make_client", lambda *a, **k: BatchClient())
     assert ev.main(["--out", str(cli_root / "out")]) == 0
     folder = next((cli_root / "out/fake").iterdir())
-    assert json.loads((folder / "summary.json").read_text())["no_candidate_causes"] == counts
-    markdown = (folder / "summary.md").read_text()
+    assert json.loads((folder / "summary.json").read_text(encoding="utf-8"))["no_candidate_causes"] == counts
+    markdown = (folder / "summary.md").read_text(encoding="utf-8")
     assert "no_candidate 원인별 건수:" in markdown
     for cause, count in counts.items():
         assert f"{cause}={count}" in markdown
-    saved = [json.loads(line) for line in (folder / "rows.jsonl").read_text().splitlines()]
+    saved = [json.loads(line) for line in (folder / "rows.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [row["no_candidate_cause"] for row in saved] == causes + [None]
