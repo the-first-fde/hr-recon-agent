@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from recon import reflection as module
 from recon.drafter import VERSION_SUMMARY_FIELD
 from recon.judge import KST
-from recon.knowledge import KnowledgeBase, KnowledgeDoc
+from recon.knowledge import CHECKLIST_DOC_ID, KnowledgeBase, KnowledgeDoc
 from recon.models import Case
 from recon.output import ChangeProposal, Decision
 from scripts import build_knowledge
@@ -753,3 +753,62 @@ def test_e816_other_methods_keep_results_with_summary_column(kb, e816_kb, method
     # 문서 본문을 바꿨으므로 관측 문자열은 달라져도 판정과 메타데이터는 같다.
     assert result.model_dump(exclude={'observed'}) == original.model_dump(exclude={'observed'})
     assert result.status == '반영됨'
+
+
+@pytest.fixture
+def e816_checklist_text(e816_kb):
+    knowledge = KnowledgeBase(tuple(doc.model_copy(update={'id': CHECKLIST_DOC_ID})
+                                    if doc.id == 'synthetic-template' else doc
+                                    for doc in e816_kb.docs))
+    data = proposal('text').model_dump()
+    data['target']['doc_id'] = CHECKLIST_DOC_ID
+    data['proposal_id'] = data['proposal_id'].replace('synthetic-template', CHECKLIST_DOC_ID)
+    return ChangeProposal.model_validate(data), knowledge
+
+
+@pytest.mark.parametrize('day', [10, 11])
+@pytest.mark.parametrize('text', ['safer setup', 'different draft'])
+@pytest.mark.parametrize('section', ['Alpha', 'Beta', 'absent'])
+def test_e816_checklist_text_requires_review_without_comparison(
+        e816_checklist_text, monkeypatch, day, text, section):
+    p, knowledge = e816_checklist_text
+    data = p.model_dump()
+    data['check']['text'] = text
+    data['target']['section'] = section
+    p = ChangeProposal.model_validate(data)
+    today = knowledge.effective(CHECKLIST_DOC_ID, instant(day).date())
+    assert VERSION_SUMMARY_FIELD in today.body
+    if day == 11 and text == 'safer setup':
+        assert text in module.row_cells(today, 'ON-01')[VERSION_SUMMARY_FIELD]
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError('checklist text must not compare sections or versions')
+
+    monkeypatch.setattr(module, '_section_body', forbidden)
+    monkeypatch.setattr(module, '_baseline', forbidden)
+    result = module.check_reflection(p, knowledge, instant(day).date())
+    assert result.status == '확인 필요'
+    assert result.reason and all(word in result.reason for word in ('양식', '판 요약 칸', '문구 대조', '반영 기준'))
+    assert result.observed_version == ('v1' if day == 10 else 'v2')
+    assert result.checked_on == instant(day).date()
+
+
+def test_e816_checklist_text_decision_takes_priority(e816_checklist_text, monkeypatch):
+    p, knowledge = e816_checklist_text
+    declined = decision(p.proposal_id)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError('human decision must precede text checking')
+
+    monkeypatch.setattr(module, '_text_check', forbidden)
+    result = module.reflect(p, knowledge, [], {}, instant(11), {p.proposal_id: declined})
+    assert result.reflection.status == '반영하지 않음'
+    assert result.reflection.decision == declined
+
+
+def test_e816_checklist_text_without_original_preserves_reason(e816_checklist_text):
+    p, _ = e816_checklist_text
+    result = module.check_reflection(p, KnowledgeBase(()), instant(11).date())
+    assert result.status == '확인 필요'
+    assert result.reason == '원본과 수정 기록이 없어 대조할 수 없음 — HR 확인'
+    assert result.observed_version is None

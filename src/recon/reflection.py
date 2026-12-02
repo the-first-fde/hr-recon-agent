@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from recon.drafter import TITLE_FIELD, VERSION_SUMMARY_FIELD, row_cells
 from recon.freshness import Impact, ImpactCandidate, judge_impacts, retro_targets
 from recon.judge import KST
-from recon.knowledge import KnowledgeBase, KnowledgeError
+from recon.knowledge import CHECKLIST_DOC_ID, KnowledgeBase, KnowledgeError
 from recon.mapper import redact
 from recon.output import ChangeProposal, Decision, Reflection, RetroTarget, normalize_text
 
@@ -21,6 +21,7 @@ _LOG = logging.getLogger(__name__)
 _CONTRACT_REASON = '반영 확인 결과 계약 검증 실패'
 _RETRO_KNOWLEDGE_REASON = '소급 판정 근거 지식 판을 관측할 수 없음'
 _VERSION_SUMMARY_REASON = '판 요약 칸은 판마다 바뀌어 반영 기준으로 쓸 수 없음'
+_CHECKLIST_TEXT_REASON = '양식 표 본문에는 판 요약 칸이 섞여 문구 대조를 반영 기준으로 쓸 수 없음'
 
 
 class _Decisions(dict[str, Decision]):
@@ -188,6 +189,8 @@ def _new_check(proposal, kb, day, template):
 
 
 def _text_check(proposal, kb, day, template):
+    if proposal.target.doc_id == CHECKLIST_DOC_ID:
+        return _result(day, template, status='확인 필요', reason=_CHECKLIST_TEXT_REASON)
     observed = _section_body(template, proposal.target.section)
     if observed is None:
         return _result(day, template, status='확인 필요', reason='대상 구역 없음')
