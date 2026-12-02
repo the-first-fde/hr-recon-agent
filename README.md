@@ -76,6 +76,8 @@ python scripts/build_ground_truth.py         # 정답 CSV → data/ground_truth/
 python scripts/build_knowledge.py           # 지식 데이터 → data/knowledge (엔진 리플레이에 필수)
 python -m eval.replay                       # 엔진 리플레이 → out/replay/pipeline/ (기준선: --runner baseline)
 python -m eval.replay --mapper cached        # 매퍼 응답 캐시로 리플레이 (처음엔 --mapper anthropic, docs/05 4절)
+python -m eval.score --compare out/replay/baseline  # 온보딩 상태 채점 M1~M5 → out/score.md (docs/05 3절)
+python -m eval.freshness_score               # 자료 최신화 채점 → out/freshness_score.md (docs/05 6절)
 python scripts/export_schemas.py             # 출력 계약을 바꿨을 때만: schemas/ 다시 만들기
 pip install -e ".[ui]" && streamlit run ui/app.py   # 뷰어: 자료 최신화 · 온보딩 상태 (ui/README.md)
 ```
