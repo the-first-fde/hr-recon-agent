@@ -1,6 +1,7 @@
-"""E8-11-02: 합성 MCP 문자열과 가짜 클라이언트만 사용하는 읽기 어댑터 테스트."""
+"""E8-20: 합성 MCP 문자열과 가짜 클라이언트만 사용하는 읽기 어댑터 테스트."""
 import asyncio
 import json
+import logging
 from datetime import datetime, timezone
 
 import pytest
@@ -27,12 +28,19 @@ def notion_output_root(monkeypatch, tmp_path):
     monkeypatch.setattr(normalize, "OUT_ROOT", tmp_path, raising=False)
 
 
+def _symlink_or_skip(link, target, **kw):
+    try:
+        link.symlink_to(target, **kw)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink creation is unavailable")
+
+
 def raw(body=BODY, props=None, **changes):
     return json.dumps({"text": "<properties>" + json.dumps(PROPS if props is None else props) + "</properties>\n<content>" + body + "</content>", **changes})
 
 
 def rows(access="읽어도 됨", **changes):
-    return json.dumps({"results": [{"문서 ID": ENTRY.doc_id, "판": "v1", "date:적용일:start": "2026-01-01", "AI 열람": access, "url": "https://www.notion.so/" + PAGE.replace("-", ""), "담당자": "PRIVATE", **changes}], "has_more": False})
+    return json.dumps({"results": [{"문서 ID": ENTRY.doc_id, "판": "v1", "date:적용일:start": "2026-01-01", "AI 열람": access, "url": "https://www.notion.so/" + PAGE.replace("-", ""), "담당자": "[]", **changes}], "has_more": False})
 
 
 def pre(session, tool, args):
@@ -52,6 +60,99 @@ def authorize(session):
     capture(session, QUERY, query_args(), rows())
 
 
+@pytest.mark.parametrize("person", [None, "", [], "[]"])
+def test_empty_person_property_allows_fetch(person):
+    session = ReadSession(ALLOW)
+    capture(session, QUERY, query_args(), rows(**{"담당자": person}))
+    assert session.error is None
+    assert pre(session, FETCH, {"id": PAGE})["hookSpecificOutput"]["permissionDecision"] == "allow"
+    capture(session, FETCH, {"id": PAGE}, raw())
+    assert session.finish() == {ENTRY.doc_id: raw()}
+
+
+@pytest.mark.parametrize("person", ["PRIVATE", ["PRIVATE"], {"name": "PRIVATE"}, 123])
+def test_person_property_blocks_fetch_and_snapshot(monkeypatch, tmp_path, capsys, caplog, person):
+    from scripts import fetch_notion
+    caplog.set_level(logging.DEBUG)
+    session = ReadSession(ALLOW)
+    fetch_calls = []
+
+    async def synthetic_fetch(allow):
+        await session.capture({"tool_name": QUERY, "tool_input": query_args(), "tool_response": rows(**{"담당자": person})})
+        assert session.rows == {}
+        assert session.error.doc_id == ENTRY.doc_id
+        assert session.error.code == "person_property_present"
+        decision = await session.guard_tool({"tool_name": FETCH, "tool_input": {"id": PAGE}})
+        if decision["hookSpecificOutput"]["permissionDecision"] == "allow":
+            fetch_calls.append(PAGE)
+            await session.capture({"tool_name": FETCH, "tool_input": {"id": PAGE}, "tool_response": raw()})
+        return session.finish()
+
+    monkeypatch.setattr(fetch_notion, "load_allowlist", lambda _: ALLOW)
+    monkeypatch.setattr(fetch_notion, "fetch_pages", synthetic_fetch)
+    out = tmp_path / "snapshot"
+    assert fetch_notion.main(["--allowlist", "synthetic.yaml", "--out", str(out)]) == 1
+    assert fetch_calls == [] and session.raw == {}
+    assert not out.exists() and list(tmp_path.iterdir()) == []
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err == "synthetic-checklist: person_property_present\n"
+    assert "PRIVATE" not in caplog.text
+    with pytest.raises(NotionReadError, match="^synthetic-checklist: person_property_present$"):
+        session.finish()
+
+
+def test_missing_query_person_property_denies_fetch(caplog):
+    caplog.set_level(logging.DEBUG)
+    payload = json.loads(rows())
+    del payload["results"][0]["담당자"]
+    session = ReadSession(ALLOW)
+    capture(session, QUERY, query_args(), json.dumps(payload))
+    assert session.rows == {} and session.raw == {}
+    assert pre(session, FETCH, {"id": PAGE})["hookSpecificOutput"]["permissionDecision"] == "deny"
+    with pytest.raises(NotionReadError, match="^synthetic-checklist: person_property_present$"):
+        session.finish()
+    assert "PRIVATE" not in caplog.text
+
+
+@pytest.mark.parametrize("person", ["PRIVATE", ["PRIVATE"], {"name": "PRIVATE"}, 123])
+def test_fetch_person_property_rejected_without_snapshot(monkeypatch, tmp_path, capsys, caplog, person):
+    from scripts import fetch_notion
+    caplog.set_level(logging.DEBUG)
+    response = raw(props=PROPS | {"담당자": person})
+    with pytest.raises(NotionReadError, match="^synthetic-checklist: person_property_present$"):
+        NotionFetch.from_response(response, ENTRY.doc_id)
+    session = ReadSession(ALLOW)
+
+    async def synthetic_fetch(allow):
+        await session.capture({"tool_name": QUERY, "tool_input": query_args(), "tool_response": rows()})
+        await session.capture({"tool_name": FETCH, "tool_input": {"id": PAGE}, "tool_response": response})
+        return session.finish()
+
+    monkeypatch.setattr(fetch_notion, "load_allowlist", lambda _: ALLOW)
+    monkeypatch.setattr(fetch_notion, "fetch_pages", synthetic_fetch)
+    out = tmp_path / "snapshot"
+    assert fetch_notion.main(["--allowlist", "synthetic.yaml", "--out", str(out)]) == 1
+    assert session.raw == {} and not out.exists() and list(tmp_path.iterdir()) == []
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err == "synthetic-checklist: person_property_present\n"
+    assert "PRIVATE" not in caplog.text
+
+
+@pytest.mark.parametrize("person", [None, "", [], "[]"])
+def test_empty_fetch_person_property_and_populated_relations_allowed(person):
+    relations = {"상위 항목": ["synthetic-parent"], "인사팀 Project": ["synthetic-project"]}
+    session = ReadSession(ALLOW)
+    capture(session, QUERY, query_args(), rows(**relations))
+    assert pre(session, FETCH, {"id": PAGE})["hookSpecificOutput"]["permissionDecision"] == "allow"
+    response = raw(props=PROPS | relations | {"담당자": person})
+    capture(session, FETCH, {"id": PAGE}, response)
+    assert session.finish() == {ENTRY.doc_id: response}
+    text = to_knowledge_text(NotionFetch.from_response(response, ENTRY.doc_id), ENTRY)
+    assert "synthetic-parent" not in text and "synthetic-project" not in text
+
+
 def test_normalization_snapshot_contract(tmp_path):
     text = to_knowledge_text(NotionFetch.from_response(raw(), ENTRY.doc_id), ENTRY)
     out = write_snapshot({ENTRY.doc_id: text}, tmp_path / "snapshot", datetime(2026, 12, 2, tzinfo=timezone.utc))
@@ -65,7 +166,7 @@ def test_normalization_snapshot_contract(tmp_path):
     assert "원문 그대로" in doc.body
     for excluded in ("PRIVATE", "설명만", "변경 기록", PAGE, "notion.so", "<callout>"):
         assert excluded not in text
-    manifest = json.loads((out / "manifest.json").read_text())
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["documents"][ENTRY.doc_id]["observed_at"] == "2026-12-02T09:00:00+09:00"
 
 
@@ -98,6 +199,7 @@ def test_policy_links_and_tags():
 
 
 def test_options_and_fail_closed_guard():
+    pytest.importorskip("claude_agent_sdk")
     session = ReadSession(ALLOW)
     options = build_options(ALLOW, session)
     assert options.strict_mcp_config and options.tools == []
@@ -114,6 +216,7 @@ def test_options_and_fail_closed_guard():
 
 
 def test_read_session_model_and_instructions():
+    pytest.importorskip("claude_agent_sdk")
     from recon import notion
     options = build_options(ALLOW)
     assert options.model == "claude-haiku-5-5"
@@ -211,11 +314,11 @@ def test_snapshot_atomic_validation(tmp_path):
 def test_existing_snapshot_is_preserved(tmp_path):
     out = tmp_path / "snapshot"
     out.mkdir()
-    (out / "existing").write_text("synthetic")
+    (out / "existing").write_text("synthetic", encoding="utf-8")
     text = to_knowledge_text(NotionFetch.from_response(raw(), ENTRY.doc_id), ENTRY)
     with pytest.raises(NotionReadError):
         write_snapshot({ENTRY.doc_id: text}, out, datetime.now(timezone.utc))
-    assert (out / "existing").read_text() == "synthetic"
+    assert (out / "existing").read_text(encoding="utf-8") == "synthetic"
 
 
 def test_one_missing_row_denies_all_fetches():
@@ -236,16 +339,16 @@ def test_tool_failure_is_fatal():
 
 def test_allowlist(tmp_path):
     path = tmp_path / "allow.yaml"
-    path.write_text(f"data_source_id: {SOURCE}\nentries:\n  - doc_id: synthetic-checklist\n    page_id: {PAGE}\n    kind: template\n    section: 4. 체크리스트\n")
+    path.write_text(f"data_source_id: {SOURCE}\nentries:\n  - doc_id: synthetic-checklist\n    page_id: {PAGE}\n    kind: template\n    section: 4. 체크리스트\n", encoding="utf-8")
     assert load_allowlist(path) == ALLOW
-    path.write_text(path.read_text() + f"  - doc_id: synthetic-checklist\n    page_id: {PAGE}\n    kind: template\n")
+    path.write_text(path.read_text(encoding="utf-8") + f"  - doc_id: synthetic-checklist\n    page_id: {PAGE}\n    kind: template\n", encoding="utf-8")
     with pytest.raises(NotionReadError):
         load_allowlist(path)
 
 
 def test_duplicate_yaml_keys_rejected(tmp_path):
     path = tmp_path / "allow.yaml"
-    path.write_text(f"data_source_id: {SOURCE}\ndata_source_id: {SOURCE}\nentries:\n  - doc_id: synthetic-checklist\n    page_id: {PAGE}\n    kind: template\n")
+    path.write_text(f"data_source_id: {SOURCE}\ndata_source_id: {SOURCE}\nentries:\n  - doc_id: synthetic-checklist\n    page_id: {PAGE}\n    kind: template\n", encoding="utf-8")
     with pytest.raises(NotionReadError):
         load_allowlist(path)
 
@@ -278,7 +381,7 @@ def test_mcp_wait_constants():
 @pytest.mark.parametrize("initial_pending", [False, True])
 @pytest.mark.parametrize("status", ["needs-auth", "failed", "pending", "disabled"])
 def test_disconnected_mcp_never_queries(monkeypatch, status, initial_pending, mcp_clock):
-    import claude_agent_sdk
+    claude_agent_sdk = pytest.importorskip("claude_agent_sdk")
     status_calls = []
     class FakeClient:
         def __init__(self, options):
@@ -307,7 +410,7 @@ def test_disconnected_mcp_never_queries(monkeypatch, status, initial_pending, mc
 
 @pytest.mark.parametrize("outcome", ["error", "exception", "incomplete", "missing"])
 def test_failed_sessions_are_sanitized(monkeypatch, outcome, capsys, caplog):
-    import claude_agent_sdk
+    claude_agent_sdk = pytest.importorskip("claude_agent_sdk")
     import logging
     caplog.set_level(logging.DEBUG)
     class FakeClient:
@@ -362,7 +465,7 @@ def test_cli_success_uses_captured_raw(monkeypatch, tmp_path, capsys):
 @pytest.mark.parametrize("extra_page", [False, True])
 @pytest.mark.parametrize("pending_count", [0, 2])
 def test_fake_session_only(monkeypatch, extra_page, pending_count, mcp_clock):
-    import claude_agent_sdk
+    claude_agent_sdk = pytest.importorskip("claude_agent_sdk")
     entries = (ENTRY,)
     if extra_page:
         entries += (AllowEntry(doc_id="synthetic-policy", page_id="33333333-3333-4333-8333-333333333333", kind="policy"),)
@@ -554,6 +657,7 @@ def test_missing_sdk_is_sanitized(monkeypatch):
 
 @pytest.mark.parametrize("count", [1, 3])
 def test_session_budget_turns_and_hook_bindings(count):
+    pytest.importorskip("claude_agent_sdk")
     import recon.notion as notion
     entries = tuple(AllowEntry(doc_id=f"synthetic-{i}", page_id=f"{i:08d}-1111-4111-8111-111111111111", kind="policy") for i in range(count))
     allow = Allowlist(data_source_id=SOURCE, entries=entries)
@@ -567,7 +671,7 @@ def test_session_budget_turns_and_hook_bindings(count):
 
 @pytest.mark.parametrize("result_error", [False, True])
 def test_hook_error_precedes_result_message(monkeypatch, result_error):
-    import claude_agent_sdk
+    claude_agent_sdk = pytest.importorskip("claude_agent_sdk")
     class FakeClient:
         def __init__(self, options):
             self.options = options
@@ -662,7 +766,7 @@ def test_notion_paths_reject_symlink_parents(monkeypatch, tmp_path, boundary, ta
     target = (root if target_inside else tmp_path) / "target"
     target.mkdir()
     link = root / "link"
-    link.symlink_to(target, target_is_directory=True)
+    _symlink_or_skip(link, target, target_is_directory=True)
     with pytest.raises(NotionReadError, match="^notion: invalid_path$"):
         if boundary == "allowlist":
             load_allowlist(link / "allow.yaml")
@@ -678,10 +782,10 @@ def test_allowlist_rejects_symlink_file(monkeypatch, tmp_path):
     target = tmp_path / "target.yaml"
     target.write_text("PRIVATE", encoding="utf-8")
     link = tmp_path / "allow.yaml"
-    link.symlink_to(target)
+    _symlink_or_skip(link, target)
     with pytest.raises(NotionReadError, match="^notion: invalid_path$"):
         load_allowlist(link)
-    assert target.read_text() == "PRIVATE"
+    assert target.read_text(encoding="utf-8") == "PRIVATE"
 
 
 @pytest.mark.parametrize("boundary", ["allowlist", "snapshot"])
@@ -690,7 +794,7 @@ def test_notion_paths_reject_symlink_root(monkeypatch, tmp_path, boundary):
     target = tmp_path / "actual"
     target.mkdir()
     root = tmp_path / "out"
-    root.symlink_to(target, target_is_directory=True)
+    _symlink_or_skip(root, target, target_is_directory=True)
     monkeypatch.setattr(normalize, "OUT_ROOT", root)
     with pytest.raises(NotionReadError, match="^notion: invalid_path$"):
         if boundary == "allowlist":
@@ -709,7 +813,7 @@ def test_allowed_relative_path_is_resolved(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     from pathlib import Path
     path = Path("out/allow.yaml")
-    path.write_text(f"data_source_id: {SOURCE}\nentries:\n  - doc_id: synthetic-checklist\n    page_id: {PAGE}\n    kind: template\n    section: 4. 체크리스트\n")
+    path.write_text(f"data_source_id: {SOURCE}\nentries:\n  - doc_id: synthetic-checklist\n    page_id: {PAGE}\n    kind: template\n    section: 4. 체크리스트\n", encoding="utf-8")
     assert load_allowlist(path) == ALLOW
     text = to_knowledge_text(NotionFetch.from_response(raw(), ENTRY.doc_id), ENTRY)
     snapshot = write_snapshot({ENTRY.doc_id: text}, Path("out/snapshot"), datetime.now(timezone.utc))

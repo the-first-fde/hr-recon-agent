@@ -1,4 +1,4 @@
-"""E8-11-02: 명시적으로 실행하는 Notion 읽기 전용 스냅샷 명령."""
+"""E8-20: 명시적으로 실행하는 Notion 읽기 전용 스냅샷 명령."""
 from __future__ import annotations
 
 import argparse

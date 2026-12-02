@@ -1,4 +1,4 @@
-"""E8-11-02: MCP 원문 검증 및 결정론적 로컬 지식 스냅샷."""
+"""E8-20: MCP 원문 검증 및 결정론적 로컬 지식 스냅샷."""
 from __future__ import annotations
 
 import json
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 DOC_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 OUT_ROOT = Path(__file__).resolve().parents[2] / "out"
+PERSON_PROPERTIES = ("담당자",)
 
 
 class NotionReadError(ValueError):
@@ -90,6 +91,8 @@ class NotionFetch(BaseModel):
             if not isinstance(text, str) or any(text.count(tag) != 1 for tag in ("<content>", "</content>", "<properties>", "</properties>")):
                 raise ValueError
             metadata = json.loads(_tag_content(text, "properties"))
+            if any(prop in metadata and metadata[prop] not in (None, "", [], "[]") for prop in PERSON_PROPERTIES):
+                raise NotionReadError(doc_id, "person_property_present")
             if "적용일" not in metadata and "date:적용일:start" in metadata:
                 metadata["적용일"] = metadata["date:적용일:start"]
             result = cls(properties=NotionProperties.model_validate(metadata), content=_tag_content(text, "content").removeprefix("\n"),
@@ -98,6 +101,8 @@ class NotionFetch(BaseModel):
             if result.truncated or result.unknown_block_count != 0 or payload.get("unknown_block_ids"):
                 raise ValueError
             return result
+        except NotionReadError:
+            raise
         except (ValueError, TypeError, KeyError):
             raise NotionReadError(doc_id, "invalid_fetch") from None
 
