@@ -259,7 +259,7 @@ def test_cli_label_change_is_input_failure(out, tmp_path, monkeypatch):
     assert b.main(["--side", "syn", "--knowledge", str(knowledge), "--labels", str(labels), "--out", str(out / "changed")]) == 2
 
 
-def test_source_must_resolve_not_just_look_like_a_data_path(tmp_path):
+def test_source_must_resolve_not_just_look_like_a_data_path(out, tmp_path):
     file = tmp_path / 'doc.md'
     file.write_text('synthetic', encoding='utf-8')
     assert pair(doc(path=file, source='data/missing-e826.md'))['status'] == 'different'
@@ -506,8 +506,8 @@ def test_cli_files_are_checked_by_input_path_before_each_read(out, tmp_path, mon
         targets.update(snapshot.iterdir())
         argv += ['--snapshots', str(snapshot)]
     validated = set()
-    def checked(path):
-        result = eq.input_path(path)
+    def checked(path, *, missing_ok=False):
+        result = eq.input_path(path, missing_ok=missing_ok)
         validated.add(result)
         return result
     monkeypatch.setattr(b, 'input_path', checked, raising=False)
@@ -522,3 +522,51 @@ def test_cli_files_are_checked_by_input_path_before_each_read(out, tmp_path, mon
     monkeypatch.setattr(Path, 'read_bytes', guarded(read_bytes))
     assert b.main(argv) == 1
     assert targets <= validated
+
+
+def test_traceable_uses_selected_paths_before_stat(out, tmp_path, monkeypatch):
+    data = tmp_path / 'data'
+    data.mkdir()
+    source = data / 'selected.md'
+    source.write_text('synthetic source', encoding='utf-8')
+    selected = tmp_path / 'selected-doc.md'
+    selected.write_text('synthetic doc', encoding='utf-8')
+    original = tmp_path / 'unselected-doc.md'
+    source_argument = data / 'source.md'
+    real_is_file = Path.is_file
+    def guarded(path):
+        assert path not in (original, source_argument), 'original path reached stat'
+        return real_is_file(path)
+    def checked(path, *, missing_ok=False):
+        assert missing_ok
+        return {original: selected, source_argument: source, data: data}[path]
+    monkeypatch.setattr(b, 'DATA_ROOT', data)
+    monkeypatch.setattr(b, 'input_path', checked)
+    monkeypatch.setattr(Path, 'is_file', guarded)
+    assert b._traceable(doc(path=original, source='data/source.md'), {doc().id})
+
+
+def test_header_uses_only_selected_fixture_path(out, tmp_path, monkeypatch):
+    import hashlib
+    selected = tmp_path / 'selected.md'
+    selected.write_text('synthetic selected fixture', encoding='utf-8')
+    original = tmp_path / 'unselected.md'
+    real_is_file = Path.is_file
+    def guarded(path):
+        assert path != original, 'original fixture path reached stat'
+        return real_is_file(path)
+    def checked(path, *, missing_ok=False):
+        assert path == original and missing_ok
+        return selected
+    monkeypatch.setattr(b, 'input_path', checked)
+    monkeypatch.setattr(Path, 'is_file', guarded)
+    header = b.report_header(knowledge=kb(doc(path=original)), labels_hash='a' * 64, observations=[])
+    assert header['fixture'] == {selected.name: hashlib.sha256(selected.read_bytes()).hexdigest()}
+
+
+def test_optional_source_and_fixture_absence_remain_non_success(out, tmp_path):
+    missing = tmp_path / 'missing.md'
+    result = pair(doc(path=missing, source='data/missing-e826.md'))
+    assert result['status'] == 'different'
+    assert result['documents'][0]['source_traceable'] == [False, False]
+    assert b.report_header(knowledge=kb(doc(path=missing)), labels_hash='a' * 64, observations=[])['fixture'] == {}

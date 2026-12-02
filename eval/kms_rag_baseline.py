@@ -130,10 +130,13 @@ def _traceable(doc: KnowledgeDoc, allowed) -> bool:
     if doc.source.startswith('notion:'):
         return doc.source == f'notion:{doc.id}' and doc.id in allowed
     # The source is resolved through a validated datapack file, never exported.
-    if not doc.path.is_file() or not doc.source.startswith('data/'):
+    if not doc.source.startswith('data/'):
         return False
-    source = input_path(DATA_ROOT.parent / doc.source)
-    return source.resolve().is_relative_to(DATA_ROOT.resolve()) and source.is_file()
+    path = input_path(doc.path, missing_ok=True)
+    if path is None or not path.is_file():
+        return False
+    source = input_path(DATA_ROOT.parent / doc.source, missing_ok=True)
+    return source is not None and source.is_relative_to(DATA_ROOT) and source.is_file()
 
 
 def compare_kms(d_kb: KnowledgeBase, n_kb: KnowledgeBase, *, doc_ids) -> dict:
@@ -323,8 +326,13 @@ def _sha(root: Path) -> str:
 
 
 def report_header(*, knowledge: KnowledgeBase, labels_hash: str, observations) -> dict:
+    fixture = {}
+    for doc in knowledge.docs:
+        path = input_path(doc.path, missing_ok=True)
+        if path is not None and path.is_file():
+            fixture[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
     return {'main_sha': MAIN_SHA, 'branch_sha': _sha(ROOT), 'live_sha': _sha(LIVE_ROOT),
-            'fixture': {d.path.name: hashlib.sha256(input_path(d.path).read_bytes()).hexdigest() for d in knowledge.docs if d.path.is_file()},
+            'fixture': fixture,
             'observations': [o.observed_at.isoformat() for o in observations],
             'model': 'none', 'labels_sha256': labels_hash}
 
@@ -373,14 +381,17 @@ def _synthetic(kb: KnowledgeBase, work: Path):
 def _live(snapshot: Path, work: Path):
     """Stage exactly one read-only observation under the loader's permitted out root."""
     snapshot = input_path(snapshot)
-    if not snapshot.is_dir() or not (snapshot / 'manifest.json').is_file():
+    if not snapshot.is_dir():
+        raise ValueError('single_observation_required')
+    manifest = input_path(snapshot / 'manifest.json', missing_ok=True)
+    if manifest is None or not manifest.is_file():
         raise ValueError('single_observation_required')
     staged = work / 'live' / 'observation'
     staged.mkdir(parents=True)
     for source in sorted(snapshot.iterdir()):
+        source = input_path(source)
         if source.is_file() and (source.suffix == '.md' or source.name == 'manifest.json'):
-            # All paths were checked recursively before any read.
-            source = input_path(source)
+            # Only the path selected from trusted directory listings is read.
             (staged / source.name).write_text(source.read_text(encoding='utf-8'), encoding='utf-8', newline='\n')
     observations = load_observations(staged.parent)
     return fold(observations), observations
@@ -399,20 +410,21 @@ def main(argv=None) -> int:
         parser.error('--via snapshot requires --side syn')
     try:
         destination = output_path(args.out)
-        previous_report = destination / 'report.json'
-        if args.side == 'syn' and previous_report.is_file():
-            previous = json.loads(input_path(previous_report).read_text(encoding='utf-8'))
+        previous_report = (input_path(destination / 'report.json', missing_ok=True)
+                           if args.side == 'syn' and destination.is_dir() else None)
+        if previous_report is not None:
+            previous = json.loads(previous_report.read_text(encoding='utf-8'))
             if previous.get('side') != 'syn' or previous.get('via', 'mcp') != args.via:
                 raise ValueError('separate_variant_output_required')
         knowledge = input_path(args.knowledge)
         labels_path = input_path(args.labels)
-        for file in knowledge.rglob('*.md'):
-            input_path(file)
+        knowledge_files = [selected for file in knowledge.rglob('*.md')
+                           if (selected := input_path(file)).is_file()]
         digest = lock_labels(labels_path)  # Fixed before any retrieval.
         labels = json.loads(labels_path.read_text(encoding='utf-8'))['scenarios']
         validate_labels(labels)
         data = load_knowledge(knowledge)
-        if not data.docs:
+        if not knowledge_files or not data.docs:
             raise ValueError('missing_knowledge')
         destination.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='execution-', dir=destination) as temporary:

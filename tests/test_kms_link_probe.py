@@ -115,6 +115,7 @@ def test_mock_main_keeps_links_on_normalization_failure(tmp_path, monkeypatch, c
            if entry.kind == 'template' else knowledge().docs[0], entry) for entry in entries.entries}
     if broken == 'target':
         raw['guide'] = b.mcp_fixture(knowledge(body='<!-- unsupported -->').docs[0], entries.entries[1])
+    (tmp_path / 'mock.yaml').write_text(entries.model_dump_json(), encoding='utf-8')
     monkeypatch.setattr(p, 'load_allowlist', lambda path: entries)
     async def fetch(allowlist):
         assert allowlist == entries
@@ -235,3 +236,42 @@ def test_link_cli_rejects_unregistered_input_before_open(tmp_path, monkeypatch, 
     monkeypatch.setattr(Path, 'read_bytes', guard(read_bytes))
     argv = ['--allowlist', str(root / 'mock.yaml'), '--labels', str(labels), '--as-of', '2026-11-23', '--out', str(root / 'out/report')]
     assert p.main(argv + [flag, str(foreign)]) == 2
+
+
+def test_link_cli_uses_only_selected_input_paths(tmp_path, monkeypatch, capsys):
+    from eval import equivalence as eq
+    checkout = tmp_path / 'checkout'
+    checkout.mkdir()
+    monkeypatch.setattr(eq, '_checkout_roots', lambda: (checkout,))
+    monkeypatch.setattr(p, 'LINK_OUT_ROOT', checkout / 'out')
+    labels = checkout / 'selected-labels.json'
+    labels.write_text(json.dumps({'scenarios': {'R1': {'docs': ['guide@v1'], 'rows': []},
+                      'R2': {'docs': ['guide@v1'], 'rows': []}, 'R4': None}}), encoding='utf-8')
+    allowlist = checkout / 'selected-allowlist.yaml'
+    allowlist.write_text(allow().model_dump_json(), encoding='utf-8')
+    originals = (tmp_path / 'unselected-labels.json', tmp_path / 'unselected-allowlist.yaml')
+    def checked(path):
+        return {originals[0]: labels, originals[1]: allowlist}[path]
+    monkeypatch.setattr(p, 'input_path', checked)
+    def load(path):
+        assert path == allowlist
+        # Its out-only policy is covered by the real cross-worktree test.
+        return Allowlist.model_validate_json(path.read_text(encoding='utf-8'))
+    monkeypatch.setattr(p, 'load_allowlist', load)
+    async def fetch(entries):
+        assert entries == allow()
+        return {'guide': json.dumps({'text': '<properties>' + json.dumps({'문서 ID': 'guide', '판': 'v1', '적용일': '2026-01-01', '제목': 'Synthetic', 'AI 열람': '읽어도 됨'}) + '</properties><content>Synthetic</content>'})}
+    monkeypatch.setattr(p, 'fetch_pages', fetch)
+    original_read, original_stat = Path.read_text, Path.is_file
+    def guarded_read(path, *args, **kwargs):
+        assert path not in originals, 'original CLI input reached read'
+        return original_read(path, *args, **kwargs)
+    def guarded_stat(path):
+        assert path not in originals, 'original CLI input reached stat'
+        return original_stat(path)
+    monkeypatch.setattr(Path, 'read_text', guarded_read)
+    monkeypatch.setattr(Path, 'is_file', guarded_stat)
+    assert p.main(['--labels', str(originals[0]), '--allowlist', str(originals[1]), '--as-of', '2026-11-23', '--out', str(checkout / 'out/report')]) == 1
+    report = json.loads((checkout / 'out/report/report.json').read_text(encoding='utf-8'))
+    assert report['normalization']['guide']['status'] == 'valid'
+    assert capsys.readouterr().err == ''
