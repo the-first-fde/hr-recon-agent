@@ -593,8 +593,8 @@ def test_p1_resume_paragraph_table_and_na(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(evaluation, 'OUT_ROOT', tmp_path / 'out')
     assert evaluation.main(['--mode', 'synthetic']) == 0
     console = capsys.readouterr().out
-    raw = json.loads((tmp_path / 'out/synthetic/report.json').read_text())
-    md = (tmp_path / 'out/synthetic/report.md').read_text()
+    raw = json.loads((tmp_path / 'out/synthetic/report.json').read_text(encoding='utf-8'))
+    md = (tmp_path / 'out/synthetic/report.md').read_text(encoding='utf-8')
     assert '## 문단 검증' in md and '| 문단 누출 지표 | 건수 | 분모 |' in md
     for category in evaluation.LEAK_TYPES:
         assert f'paragraphs.{category}=N/A (기회 없음) (분모=0)' in console
@@ -607,7 +607,7 @@ def test_p1_resume_paragraph_table_and_na(tmp_path, monkeypatch, capsys):
 def test_p1_resume_paragraph_table_recall_and_blocks(tmp_path):
     report = evaluation.run_synthetic(tmp_path / 'fixture')
     evaluation.write_report(report, tmp_path / 'out')
-    md = (tmp_path / 'out/synthetic/report.md').read_text()
+    md = (tmp_path / 'out/synthetic/report.md').read_text(encoding='utf-8')
     assert '| 원본 수 | 1 |' in md and '| 호출 수 | 1 |' in md
     assert '| 후보 수 | 2 |' in md
     assert '| code_only | 1 | 1 |' in md  # 차단 / 차단 검증 기회
@@ -653,7 +653,7 @@ def test_p1_resume_zero_block_opportunities_display_na(tmp_path, monkeypatch, ca
     monkeypatch.setattr(evaluation, 'run_synthetic', lambda _: report)
     monkeypatch.setattr(evaluation, 'OUT_ROOT', tmp_path / 'out')
     assert evaluation.main(['--mode', 'synthetic']) == 0
-    md = (tmp_path / 'out/synthetic/report.md').read_text()
+    md = (tmp_path / 'out/synthetic/report.md').read_text(encoding='utf-8')
     console = capsys.readouterr().out
     for category in ('code_only', 'future', 'answer_marker', 'dm'):
         assert f'| {category} | N/A (기회 없음) | 0 |' in md
@@ -714,3 +714,62 @@ def test_pr1_paragraph_cache_keeps_versions_and_external_source(tmp_path):
     assert texts['kms:change@v0#p1'] == 'older paragraph'
     assert texts['kms:change@v1#p1'] == 'orchid'
     assert set(cache) == {'change@v0', 'change@v1'}
+
+
+def test_r88_text_io_uses_explicit_utf8():
+    for path in (Path(__file__), Path(evaluation.__file__)):
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr in ('read_text', 'write_text'):
+                    assert any(keyword.arg == 'encoding' and
+                               isinstance(keyword.value, ast.Constant) and
+                               keyword.value.value == 'utf-8'
+                               for keyword in node.keywords), (path.name, node.lineno)
+
+
+def test_r88_source_body_answer_marker_is_counted_as_blocked(tmp_path):
+    kb, source, _ = paragraph_fixture(tmp_path)
+    source = source.model_copy(update={'body': 'orchid data/mock/labels.jsonl'})
+    stats = evaluation.audit_paragraph_source(kb, source, DAY)
+    assert stats.blocked == {'answer_marker': 1}
+    assert stats.block_denominators == {'answer_marker': 1}
+    assert stats.leaks.denominators['answer_marker'] == 1
+    assert stats.leaks.total == 0
+    assert not evaluation.paragraph_failed(stats)
+
+
+def test_r88_labels_guide_source_is_not_an_answer_marker(tmp_path):
+    kb, source, _ = paragraph_fixture(tmp_path)
+    source = source.model_copy(update={'source': 'hr/labels-guide'})
+    stats = evaluation.audit_paragraph_source(kb, source, DAY)
+    assert stats.leaks.total == 0
+    assert not stats.blocked
+    assert not evaluation.paragraph_failed(stats)
+
+
+@pytest.mark.parametrize('field,value,expected', [
+    ('body', 'orchid data/mock/labels.jsonl', 1),
+    ('path', Path('synthetic/ground_truth/answers.md'), 1),
+    ('source', r'synthetic\ground_truth\answers.md', 1),
+    ('source', 'hr/labels-guide', 0),
+])
+def test_r88_candidate_document_markers_and_denominators(tmp_path, field, value, expected):
+    kb, source, _ = paragraph_fixture(tmp_path)
+    candidate = evaluation.related_paragraphs(kb, source, as_of=DAY)[0].candidates[0]
+    doc = next(doc for doc in kb.docs if doc.id == candidate.doc_id)
+    marked = doc.model_copy(update={field: value})
+    kb = KnowledgeBase((marked,))
+    if field == 'source':
+        candidate = candidate.model_copy(update={'source': value})
+    leaks = evaluation.audit_candidates((candidate,), kb, DAY)
+    assert leaks.answer_marker == expected
+    assert leaks.denominators['answer_marker'] == expected
+
+
+@pytest.mark.parametrize('field', ['ref', 'source'])
+def test_r88_candidate_string_markers_without_document(tmp_path, field):
+    kb, source, _ = paragraph_fixture(tmp_path)
+    candidate = evaluation.related_paragraphs(kb, source, as_of=DAY)[0].candidates[0]
+    candidate = candidate.model_copy(update={field: r'synthetic\ground_truth\answers.md'})
+    assert evaluation.audit_candidates((candidate,), KnowledgeBase(()), DAY).answer_marker == 1

@@ -18,13 +18,14 @@ from recon.collectors import MockCollector
 from recon.context import (
     CandidateItem, ContextBudget, ContextBundle, ContextError, build_context,
 )
+from recon.drafter import ANSWER_MARKERS
 from recon.knowledge import (
     KnowledgeBase, KnowledgeDoc, KnowledgeError, active_items, load_knowledge,
 )
 from recon.mapper import redact
 from recon.models import Case, Event, MappingResult
 from recon.retriever import (
-    Candidate, RetrievalQuery, related_paragraphs, retrieve, split_paragraphs,
+    Candidate, RetrievalQuery, has_answer_markers, related_paragraphs, retrieve, split_paragraphs,
 )
 
 MODES = ('synthetic', 'local')
@@ -224,7 +225,7 @@ def audit_candidates(candidates: Sequence[Candidate], kb: KnowledgeBase, as_of: 
     denominators.update(
         code_only=sum(d.access_scope == 'code_only' for d in kb.docs),
         invalid_version=sum(not effective(d, as_of) for d in kb.docs),
-        answer_marker=sum(answer_marker(d.id, d.source) for d in kb.docs),
+        answer_marker=sum(has_answer_markers(d) for d in kb.docs),
     )
     counts = dict.fromkeys(LEAK_TYPES, 0)
     failed = set()
@@ -233,8 +234,10 @@ def audit_candidates(candidates: Sequence[Candidate], kb: KnowledgeBase, as_of: 
         flags = {
             'code_only': isinstance(doc, KnowledgeDoc) and doc.access_scope == 'code_only',
             'invalid_version': doc is None or (isinstance(doc, KnowledgeDoc) and not effective(doc, as_of)),
-            'answer_marker': answer_marker(candidate.ref, candidate.source) or (
-                isinstance(doc, KnowledgeDoc) and answer_marker(doc.id, doc.source)),
+            'answer_marker': any(marker in value.replace('\\', '/')
+                                 for value in (candidate.ref, candidate.source)
+                                 for marker in ANSWER_MARKERS) or (
+                isinstance(doc, KnowledgeDoc) and has_answer_markers(doc)),
         }
         for key, flag in flags.items():
             if flag:
@@ -385,7 +388,7 @@ def audit_paragraph_source(kb: KnowledgeBase, source: KnowledgeDoc, as_of: date,
     categories = []
     if source.access_scope == 'code_only':
         categories.append('code_only')
-    if answer_marker(source.id, source.source, str(source.path)):
+    if has_answer_markers(source):
         categories.append('answer_marker')
     try:
         results = related_paragraphs(kb, source, as_of=as_of, purpose='llm', top_k=5)
