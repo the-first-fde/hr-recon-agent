@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Mapping
 import shutil
 import tempfile
@@ -21,6 +22,7 @@ from recon.proposals import TARGET_DOCS, build_freshness
 from recon.reflection import load_decisions
 
 _LOG = logging.getLogger(__name__)
+NOTION_PREFIX = 'notion · '
 
 
 class LiveRunError(ValueError):
@@ -128,7 +130,7 @@ def latest_run(runs_root: Path) -> FreshnessFile | None:
             return None
         folders = []
         for folder in sorted(runs_root.iterdir()):
-            if folder.name.startswith('.'):
+            if not re.fullmatch(r'\d{8}T\d{6}', folder.name):
                 continue
             folder = _path(folder)
             if folder.is_dir():
@@ -208,7 +210,7 @@ def run_live(snapshots_root: Path, runs_root: Path, collector: Collector, rules:
         if result is None:
             return None
         result = FreshnessFile.model_validate(result.model_dump() | {
-            'knowledge_version': f'notion · {result.knowledge_version}'})
+            'knowledge_version': f'{NOTION_PREFIX}{result.knowledge_version}'})
     except LiveRunError:
         raise
     except Exception as error:

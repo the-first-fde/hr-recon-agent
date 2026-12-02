@@ -196,7 +196,7 @@ ADR-006(원본에 쓰지 않음) · ADR-007(RAG 는 후보, 판정은 코드)의
 | 키 | 형식 | 설명 |
 |---|---|---|
 | `schema_version` · `as_of` · `runner` · `rules_version` | | status.json 과 같다 |
-| `knowledge_version` | 문자열 | 그날 읽은 지식 판 표시. `onboarding-checklist v3.1 · ai-security-guide 2026-11-18` |
+| `knowledge_version` | 문자열 | 그날 읽은 지식 판 표시. `onboarding-checklist v3.1 · ai-security-guide 2026-11-18`. 노션 실조회 결과(E8-21)는 앞에 `notion · ` 를 붙인다 (`notion · onboarding-checklist v3.1 · …`) |
 | `signals` | 배열 | 변경 신호. 시각 순 |
 | `proposals` | 배열 | 수정 초안. `proposal_id` 순 |
 | `summary` | 객체 | `signals` 수 · `judgement` 2키 · `reflection` 4키 · `retro` 3키. 키는 0이어도 모두 둔다. `FreshnessFile.summarize()` 로 만든다 |

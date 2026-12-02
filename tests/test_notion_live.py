@@ -252,6 +252,39 @@ def test_latest_run_does_not_fall_back_from_corrupt_latest(roots):
     assert previous.exists()
 
 
+def test_r7_knowledge_version_uses_notion_prefix_constant(roots, monkeypatch):
+    assert live.NOTION_PREFIX == 'notion · '
+    monkeypatch.setattr(live, 'NOTION_PREFIX', 'synthetic · ')
+    snapshot(roots[0], 'first')
+    result = read(run(roots, FakeClient()))
+    assert result.knowledge_version.startswith(live.NOTION_PREFIX)
+
+
+@pytest.mark.parametrize('entry,is_dir', [
+    ('zz-notes', True),
+    ('20260211T180000-extra', True),
+    ('20260211T18000', True),
+    ('zz-notes.txt', False),
+    ('99999999T999999', False),
+])
+def test_r8_latest_run_ignores_non_run_entries(roots, entry, is_dir):
+    snapshot(roots[0], 'first')
+    previous = read(run(roots, FakeClient()))
+    ignored = roots[1] / entry
+    if is_dir:
+        ignored.mkdir()
+    else:
+        ignored.write_text('synthetic notes', encoding='utf-8')
+    assert live.latest_run(roots[1]) == previous
+
+
+def test_r8_latest_run_without_run_folders_returns_none(roots):
+    notes = roots[1] / 'zz-notes'
+    notes.mkdir(parents=True)
+    (roots[1] / '99999999T999999').write_text('synthetic notes', encoding='utf-8')
+    assert live.latest_run(roots[1]) is None
+
+
 def command():
     spec = importlib.util.spec_from_file_location('run_notion_freshness', Path(__file__).resolve().parents[1] / 'scripts/run_notion_freshness.py')
     module = importlib.util.module_from_spec(spec)
