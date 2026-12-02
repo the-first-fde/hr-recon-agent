@@ -23,10 +23,11 @@ from pydantic import ValidationError  # noqa: E402
 
 from ui.freshness_data import (DAY_BUTTONS_MAX, FLOW_STEPS, OP_LABELS, REFLECTION_BADGES,  # noqa: E402
                                REFLECTION_COLORS, REFLECTION_ORDER, FreshnessSource, available_sources, case_progress,
-                               change_text, check_text, day_headline, day_label, draft_copy_label, filter_proposals,
-                               knowledge_label, load_source, proposal_rows, retro_rows, retro_units, signal_label, sort_proposals,
+                               change_text, check_text, day_headline, draft_copy_label, filter_proposals,
+                               freshness_signature, knowledge_label, load_source, proposal_rows, retro_rows, retro_units,
+                               selection_key, selection_label, signal_label, sort_proposals,
                                timeline, where)
-from ui.viewer_data import RUNNER_LABELS, cell_css, fmt_date, kst, source_signature  # noqa: E402
+from ui.viewer_data import RUNNER_LABELS, cell_css, fmt_date, kst  # noqa: E402
 
 
 @st.cache_data(show_spinner="파일 읽는 중…")
@@ -56,27 +57,31 @@ with st.sidebar:
     st.header("자료 최신화 대사")
     sources = available_sources()      # 코드가 정한 폴더에서만 찾는다. 경로를 입력받지 않는다
     if not sources:
-        st.info("최신화 결과가 아직 없습니다 (out/replay/<runner>/<날짜>/freshness.json · docs/samples/freshness).")
+        st.info("최신화 결과가 아직 없습니다 (out/replay/<runner> · out/notion/runs · docs/samples/freshness).")
         st.stop()
     pick = st.selectbox("결과", range(len(sources)), format_func=lambda k: _rel(sources[k]))
     chosen = sources[pick]
     try:
-        src = _load_freshness(str(chosen), source_signature(chosen))
+        src = _load_freshness(str(chosen), freshness_signature(chosen))
     except (OSError, json.JSONDecodeError, ValidationError, ValueError) as e:
         st.error(f"열 수 없습니다: {_rel(chosen)}")
         st.caption(f"{type(e).__name__}: {str(e).splitlines()[0][:200]}")
         st.stop()
-    if src.runner != "pipeline":
+    st.caption(f"출처: {src.source_label}")
+    if src.kind != "live" and src.runner != "pipeline":
         st.warning(f"{RUNNER_LABELS[src.runner]} — 엔진 결과가 아닙니다.")
 
     dates = src.dates
+    selector_title = "실행 시각 (KST)" if src.kind == "live" else "날짜 (매일 18:00 기준)"
+    slider_label = selection_label if src.kind == "live" else fmt_date
     day_buttons = 1 < len(dates) <= DAY_BUTTONS_MAX       # 날짜가 적으면(샘플 · 시연) 본문 위 버튼으로 고른다
     if len(dates) > DAY_BUTTONS_MAX:
-        day = st.select_slider("날짜 (매일 18:00 기준)", options=dates, value=dates[-1], format_func=fmt_date)
+        day = st.select_slider(selector_title, options=dates, value=dates[-1], format_func=slider_label,
+                               key=selection_key(src))
     else:
         day = dates[-1]
         if len(dates) == 1:
-            st.caption(f"날짜: {day:%Y-%m-%d}")
+            st.caption(f"실행: {selection_label(day)} (KST)" if src.kind == "live" else f"날짜: {day:%Y-%m-%d}")
 
     st.divider()
     st.subheader("걸러 보기")
@@ -87,12 +92,15 @@ with st.sidebar:
 # ── 본문 ─────────────────────────────────────────────────────────────
 
 st.title("자료 최신화")
+st.caption(f"출처: {src.source_label}")
+if src.kind == "live":
+    st.caption("제출 성과는 리플레이 실측 기준, 이 화면은 시연용 실조회")
 st.markdown("  →  ".join(f":blue-badge[{i}. {step}]" for i, step in enumerate(FLOW_STEPS, 1)))
 st.caption("이 화면과 에이전트는 원본(노션)에 쓰지 않습니다. 초안과 근거만 내고, 고치는 것은 담당자입니다.")
 
 if day_buttons:
-    day = st.segmented_control("날짜 (매일 18:00 기준)", dates, default=dates[-1], format_func=day_label,
-                               key="freshness_day") or dates[-1]      # 버튼을 다시 눌러 풀어도 마지막 날로 둔다
+    day = st.segmented_control(selector_title, dates, default=dates[-1], format_func=selection_label,
+                               key=selection_key(src)) or dates[-1]      # 버튼을 다시 눌러 풀어도 마지막 날로 둔다
 doc = src.days[day]
 with versions:
     st.divider()
@@ -202,7 +210,8 @@ with tab_detail:
 
         steps = timeline(src, pid)
         if len(src.dates) > 1 and steps:
-            st.markdown("**날짜별 반영 확인** (값이 바뀐 날만)")
+            st.markdown("**실행별 반영 확인** (값이 바뀐 실행만)" if src.kind == "live"
+                        else "**날짜별 반영 확인** (값이 바뀐 날만)")
             st.dataframe(_style(pd.DataFrame(steps), "반영 확인"), hide_index=True, width="stretch")
 
 with tab_retro:
