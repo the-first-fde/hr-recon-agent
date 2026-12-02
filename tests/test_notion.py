@@ -1,0 +1,624 @@
+"""E8-11-02: 합성 MCP 문자열과 가짜 클라이언트만 사용하는 읽기 어댑터 테스트."""
+import asyncio
+import json
+from datetime import datetime, timezone
+
+import pytest
+
+from recon.knowledge import load_knowledge
+from recon.drafter import template_headers, template_sections
+from recon.notion import AllowEntry, Allowlist, ReadSession, build_options, fetch_pages, load_allowlist
+from recon.notion_normalize import NotionFetch, NotionReadError, to_knowledge_text, write_snapshot
+
+
+PAGE = "11111111-1111-4111-8111-111111111111"
+SOURCE = "22222222-2222-4222-8222-222222222222"
+ENTRY = AllowEntry(doc_id="synthetic-checklist", page_id=PAGE, kind="template", section="4. 체크리스트")
+ALLOW = Allowlist(data_source_id=SOURCE, entries=(ENTRY,))
+QUERY = "mcp__notion__notion-query-data-sources"
+FETCH = "mcp__notion__notion-fetch"
+PROPS = {"문서 ID": ENTRY.doc_id, "판": "v1", "적용일": "2026-01-01", "제목": "합성 양식", "AI 열람": "읽어도 됨"}
+BODY = "판 v1 · 2026-01-01\n## 1. 설명\n설명만\n## 4. 체크리스트\n### 준비\n| ID | 항목 | 기준일 | 담당 (함께) | 완료 기준 | 비고 |\n| --- | --- | --- | --- | --- | --- |\n| ON-01 | 합성 항목 | D-1 | 가상팀 | 확인 | <callout><p>원문 그대로</p></callout><mention-user>PRIVATE</mention-user> |\n## 5. 기타\n<toggle>변경 기록</toggle>"
+
+
+def raw(body=BODY, props=None, **changes):
+    return json.dumps({"text": "<properties>" + json.dumps(PROPS if props is None else props) + "</properties>\n<content>" + body + "</content>", **changes})
+
+
+def rows(access="읽어도 됨", **changes):
+    return json.dumps({"results": [{"문서 ID": ENTRY.doc_id, "판": "v1", "date:적용일:start": "2026-01-01", "AI 열람": access, "url": "https://www.notion.so/" + PAGE.replace("-", ""), "담당자": "PRIVATE", **changes}], "has_more": False})
+
+
+def pre(session, tool, args):
+    return asyncio.run(session.guard_tool({"tool_name": tool, "tool_input": args}, "tool-1", {}))
+
+
+def capture(session, tool, args, response):
+    return asyncio.run(session.capture({"tool_name": tool, "tool_input": args, "tool_response": response}, "tool-1", {}))
+
+
+def query_args():
+    return instructed_query_args()
+
+
+def authorize(session):
+    assert pre(session, QUERY, query_args())["hookSpecificOutput"]["permissionDecision"] == "allow"
+    capture(session, QUERY, query_args(), rows())
+
+
+def test_normalization_snapshot_contract(tmp_path):
+    text = to_knowledge_text(NotionFetch.from_response(raw(), ENTRY.doc_id), ENTRY)
+    out = write_snapshot({ENTRY.doc_id: text}, tmp_path / "snapshot", datetime(2026, 12, 2, tzinfo=timezone.utc))
+    doc, = load_knowledge(out).docs
+    assert doc.body.lstrip().startswith("## 준비")
+    assert doc.item_ids == ("ON-01",)
+    assert template_headers(doc) == ("ID", "항목", "기준일", "담당 (함께)", "완료 기준", "비고")
+    assert template_sections(doc) == (("준비", ("ON-01",)),)
+    assert doc.source == "notion:synthetic-checklist"
+    assert doc.access_scope == "llm_allowed"
+    assert "원문 그대로" in doc.body
+    for excluded in ("PRIVATE", "설명만", "변경 기록", PAGE, "notion.so", "<callout>"):
+        assert excluded not in text
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert manifest["documents"][ENTRY.doc_id]["observed_at"] == "2026-12-02T09:00:00+09:00"
+
+
+@pytest.mark.parametrize("changes", [{"truncated": True}, {"unknown_block_count": 1}, {"is_error": True}, {"text": "PRIVATE"}, {"truncated": "false"}])
+def test_bad_fetch(changes):
+    with pytest.raises(NotionReadError) as caught:
+        NotionFetch.from_response(raw(**changes), ENTRY.doc_id)
+    assert "PRIVATE" not in str(caught.value)
+
+
+@pytest.mark.parametrize("props", [PROPS | {"판": "v2"}, PROPS | {"문서 ID": "other"}, PROPS | {"AI 열람": "항목 상태만"}, {k: v for k, v in PROPS.items() if k != "적용일"}])
+def test_bad_properties(props):
+    with pytest.raises(NotionReadError):
+        to_knowledge_text(NotionFetch.from_response(raw(props=props), ENTRY.doc_id), ENTRY)
+
+
+@pytest.mark.parametrize("body", [BODY.replace("## 4. 체크리스트", "## 없음"), BODY.replace("원문 그대로", "<unknown>PRIVATE</unknown>"), BODY.replace("</callout>", "")])
+def test_bad_body(body):
+    with pytest.raises(NotionReadError):
+        to_knowledge_text(NotionFetch.from_response(raw(body), ENTRY.doc_id), ENTRY)
+
+
+def test_policy_links_and_tags():
+    entry = AllowEntry(doc_id=ENTRY.doc_id, page_id=PAGE, kind="policy")
+    body = '판 v1\n# 정책\n- 유지\n<callout>문단</callout><p>계속</p><page url="private">PRIVATE</page><database>PRIVATE</database><file>PRIVATE</file><mention>PRIVATE</mention>'
+    text = to_knowledge_text(NotionFetch.from_response(raw(body), entry.doc_id), entry)
+    assert "PRIVATE" not in text
+    assert "- 유지" in text and "문단" in text
+    assert "item_ids: []" in text
+
+
+def test_options_and_fail_closed_guard():
+    session = ReadSession(ALLOW)
+    options = build_options(ALLOW, session)
+    assert options.strict_mcp_config and options.tools == []
+    assert options.permission_mode == "dontAsk"
+    assert options.setting_sources == [] and set(options.allowed_tools) == {QUERY, FETCH}
+    assert set(options.mcp_servers) == {"notion"}
+    for tool, args in [("Bash", {}), ("mcp__notion__notion-update-page", {"id": PAGE}), (FETCH, {"id": PAGE}), (QUERY, {"data": {"mode": "sql", "query": "SELECT *"}}), (QUERY, {"data": {"mode": "rows", "data_source_url": "collection://other"}})]:
+        isolated = ReadSession(ALLOW)
+        assert pre(isolated, tool, args)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    authorize(session)
+    assert pre(session, FETCH, {"id": PAGE})["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert pre(ReadSession(ALLOW), FETCH, {"id": PAGE, "include_discussions": True})["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert pre(session, FETCH, {"id": "other"})["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_read_session_model_and_instructions():
+    from recon import notion
+    options = build_options(ALLOW)
+    assert options.model == "claude-haiku-5-5"
+    assert options.effort == "low"
+    expected = (
+        "You are a tool runner. You must make every tool call listed in the user message, "
+        "one call at a time, in the listed order, with exactly the given arguments. "
+        "Do not answer before all listed calls have returned. "
+        "After the last call returns, reply with the single word DONE. "
+        "Never call any other tool. Never summarize or repeat tool results."
+    )
+    assert options.system_prompt == expected
+    assert notion.SYSTEM_PROMPT == expected
+    assert BODY not in options.system_prompt
+
+
+def instructed_query_args():
+    return {"data": {"mode": "rows", "data_source_url": "collection://" + SOURCE,
+                     "limit": 100, "filter": {"type": "group", "operator": "and", "filters": [
+                         {"type": "property", "property": "문서 ID", "propertyType": "text", "operator": "is_not_empty"}
+                     ]}}}
+
+
+def test_instructed_query_filter_is_allowed():
+    session = ReadSession(ALLOW)
+    assert pre(session, QUERY, instructed_query_args())["hookSpecificOutput"]["permissionDecision"] == "allow"
+    capture(session, QUERY, instructed_query_args(), rows())
+    assert pre(session, FETCH, {"id": PAGE})["hookSpecificOutput"]["permissionDecision"] == "allow"
+
+
+@pytest.mark.parametrize("tag", ["b", "i", "u", "s", "strong", "em", "code", "span"])
+def test_inline_formatting_preserves_inner_text(tag, tmp_path):
+    body = BODY.replace("합성 항목", f'<{tag} data-private="PRIVATE">합성 항목</{tag}>')
+    text = to_knowledge_text(NotionFetch.from_response(raw(body), ENTRY.doc_id), ENTRY)
+    baseline = to_knowledge_text(NotionFetch.from_response(raw(), ENTRY.doc_id), ENTRY)
+    assert text == baseline
+    out = write_snapshot({ENTRY.doc_id: text}, tmp_path / "snapshot", datetime.now(timezone.utc))
+    assert template_headers(load_knowledge(out).docs[0]) == ("ID", "항목", "기준일", "담당 (함께)", "완료 기준", "비고")
+
+
+@pytest.mark.parametrize("br", ["<br>", "<br/>", "<br />"])
+def test_nested_formatting_and_breaks(br):
+    body = BODY.replace("원문 그대로", f"<b>원문 <em>그대로</em>{br}다음 줄</b>")
+    text = to_knowledge_text(NotionFetch.from_response(raw(body), ENTRY.doc_id), ENTRY)
+    assert "원문 그대로 다음 줄" in text
+    assert "<b>" not in text and "<br" not in text
+
+
+def test_break_in_discarded_mention_stays_discarded():
+    body = BODY.replace("PRIVATE", "PRIVATE<br/><b>PRIVATE</b>")
+    text = to_knowledge_text(NotionFetch.from_response(raw(body), ENTRY.doc_id), ENTRY)
+    assert text == to_knowledge_text(NotionFetch.from_response(raw(), ENTRY.doc_id), ENTRY)
+
+
+@pytest.mark.parametrize("access", ["항목 상태만", "읽지 않음", "", None])
+def test_restricted_rows_never_authorize_fetch(access):
+    session = ReadSession(ALLOW)
+    capture(session, QUERY, query_args(), rows(access))
+    assert pre(session, FETCH, {"id": PAGE})["hookSpecificOutput"]["permissionDecision"] == "deny"
+    with pytest.raises(NotionReadError) as caught:
+        session.finish()
+    assert caught.value.code == "access_denied"
+    assert str(caught.value) == f"{ENTRY.doc_id}: access_denied"
+
+
+def test_raw_capture_and_missing_document():
+    session = ReadSession(ALLOW)
+    authorize(session)
+    with pytest.raises(NotionReadError):
+        session.finish()
+    original = raw()
+    capture(session, FETCH, {"id": PAGE}, original)
+    assert session.finish() == {ENTRY.doc_id: original}
+
+
+@pytest.mark.parametrize("response", ["PRIVATE", rows(url="https://www.notion.so/other"), rows(판="v2"), json.dumps({"results": [], "has_more": True})])
+def test_query_or_fetch_validation_failure(response):
+    session = ReadSession(ALLOW)
+    capture(session, QUERY, query_args(), response)
+    capture(session, FETCH, {"id": PAGE}, raw())
+    with pytest.raises(NotionReadError) as caught:
+        session.finish()
+    assert "PRIVATE" not in str(caught.value)
+    assert caught.value.code == "invalid_tool_result"
+
+
+def test_snapshot_atomic_validation(tmp_path):
+    out = tmp_path / "snapshot"
+    with pytest.raises(NotionReadError):
+        write_snapshot({ENTRY.doc_id: "PRIVATE"}, out, datetime.now(timezone.utc))
+    assert not out.exists()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_existing_snapshot_is_preserved(tmp_path):
+    out = tmp_path / "snapshot"
+    out.mkdir()
+    (out / "existing").write_text("synthetic")
+    text = to_knowledge_text(NotionFetch.from_response(raw(), ENTRY.doc_id), ENTRY)
+    with pytest.raises(NotionReadError):
+        write_snapshot({ENTRY.doc_id: text}, out, datetime.now(timezone.utc))
+    assert (out / "existing").read_text() == "synthetic"
+
+
+def test_one_missing_row_denies_all_fetches():
+    other = AllowEntry(doc_id="synthetic-policy", page_id="33333333-3333-4333-8333-333333333333", kind="policy")
+    session = ReadSession(Allowlist(data_source_id=SOURCE, entries=(ENTRY, other)))
+    capture(session, QUERY, query_args(), rows())
+    assert pre(session, FETCH, {"id": PAGE})["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert not session.raw
+
+
+def test_tool_failure_is_fatal():
+    session = ReadSession(ALLOW)
+    authorize(session)
+    asyncio.run(session.tool_failure({"error": "PRIVATE"}))
+    with pytest.raises(NotionReadError, match="tool_failed"):
+        session.finish()
+
+
+def test_allowlist(tmp_path):
+    path = tmp_path / "allow.yaml"
+    path.write_text(f"data_source_id: {SOURCE}\nentries:\n  - doc_id: synthetic-checklist\n    page_id: {PAGE}\n    kind: template\n    section: 4. 체크리스트\n")
+    assert load_allowlist(path) == ALLOW
+    path.write_text(path.read_text() + f"  - doc_id: synthetic-checklist\n    page_id: {PAGE}\n    kind: template\n")
+    with pytest.raises(NotionReadError):
+        load_allowlist(path)
+
+
+def test_duplicate_yaml_keys_rejected(tmp_path):
+    path = tmp_path / "allow.yaml"
+    path.write_text(f"data_source_id: {SOURCE}\ndata_source_id: {SOURCE}\nentries:\n  - doc_id: synthetic-checklist\n    page_id: {PAGE}\n    kind: template\n")
+    with pytest.raises(NotionReadError):
+        load_allowlist(path)
+
+
+@pytest.mark.parametrize("value", [0, "20260101", "2026-1-1", "2026-02-30"])
+def test_non_iso_effective_date_rejected(value):
+    with pytest.raises(NotionReadError):
+        NotionFetch.from_response(raw(props=PROPS | {"적용일": value}), ENTRY.doc_id)
+
+
+@pytest.fixture
+def mcp_clock(monkeypatch):
+    import recon.notion as notion
+    clock = {"now": 100.0, "sleeps": []}
+    async def fake_sleep(seconds):
+        assert 0 < seconds <= 1
+        clock["sleeps"].append(seconds)
+        clock["now"] += seconds
+    monkeypatch.setattr(notion, "monotonic", lambda: clock["now"], raising=False)
+    monkeypatch.setattr(notion, "sleep", fake_sleep, raising=False)
+    return clock
+
+
+def test_mcp_wait_constants():
+    import recon.notion as notion
+    assert notion.MCP_CONNECT_TIMEOUT_SECONDS == 30
+    assert 0 < notion.MCP_STATUS_POLL_INTERVAL_SECONDS <= 1
+
+
+@pytest.mark.parametrize("initial_pending", [False, True])
+@pytest.mark.parametrize("status", ["needs-auth", "failed", "pending", "disabled"])
+def test_disconnected_mcp_never_queries(monkeypatch, status, initial_pending, mcp_clock):
+    import claude_agent_sdk
+    status_calls = []
+    class FakeClient:
+        def __init__(self, options):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        async def get_mcp_status(self):
+            current = "pending" if initial_pending and not status_calls else status
+            status_calls.append(current)
+            return {"mcpServers": [{"name": "notion", "status": current}]}
+        async def query(self, prompt):
+            pytest.fail("disconnected MCP must not receive a prompt")
+    monkeypatch.setattr(claude_agent_sdk, "ClaudeSDKClient", FakeClient)
+    with pytest.raises(NotionReadError, match="mcp_unavailable"):
+        asyncio.run(fetch_pages(ALLOW))
+    if status == "pending":
+        assert len(status_calls) > 1
+        assert sum(mcp_clock["sleeps"]) == 30
+        assert mcp_clock["now"] == 130
+    else:
+        assert len(status_calls) == 1 + int(initial_pending)
+        assert len(mcp_clock["sleeps"]) == int(initial_pending)
+
+
+@pytest.mark.parametrize("outcome", ["error", "exception", "incomplete", "missing"])
+def test_failed_sessions_are_sanitized(monkeypatch, outcome, capsys, caplog):
+    import claude_agent_sdk
+    import logging
+    caplog.set_level(logging.DEBUG)
+    class FakeClient:
+        def __init__(self, options):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        async def get_mcp_status(self):
+            return {"mcpServers": [{"name": "notion", "status": "connected"}]}
+        async def query(self, prompt):
+            logging.getLogger("claude_agent_sdk._internal.query").error("PRIVATE credential body")
+            if outcome == "exception":
+                raise RuntimeError("PRIVATE credential body")
+        async def receive_response(self):
+            if outcome == "incomplete":
+                return
+            yield claude_agent_sdk.ResultMessage(subtype="success", duration_ms=0, duration_api_ms=0, is_error=outcome == "error", num_turns=1, session_id="synthetic", result="PRIVATE")
+    monkeypatch.setattr(claude_agent_sdk, "ClaudeSDKClient", FakeClient)
+    with pytest.raises(NotionReadError) as caught:
+        asyncio.run(fetch_pages(ALLOW))
+    assert "PRIVATE" not in str(caught.value)
+    assert "PRIVATE" not in str(capsys.readouterr())
+    assert "PRIVATE" not in caplog.text
+
+
+def test_cli_failure_has_no_snapshot(monkeypatch, tmp_path, capsys):
+    from scripts import fetch_notion
+    async def failed_fetch(allow):
+        raise NotionReadError(ENTRY.doc_id, "tool_failed")
+    monkeypatch.setattr(fetch_notion, "load_allowlist", lambda _: ALLOW)
+    monkeypatch.setattr(fetch_notion, "fetch_pages", failed_fetch)
+    out = tmp_path / "snapshot"
+    assert fetch_notion.main(["--allowlist", "synthetic.yaml", "--out", str(out)]) == 1
+    assert not out.exists()
+    assert capsys.readouterr().err == "synthetic-checklist: tool_failed\n"
+
+
+def test_cli_success_uses_captured_raw(monkeypatch, tmp_path, capsys):
+    from scripts import fetch_notion
+    async def synthetic_fetch(allow):
+        return {ENTRY.doc_id: raw()}
+    monkeypatch.setattr(fetch_notion, "load_allowlist", lambda _: ALLOW)
+    monkeypatch.setattr(fetch_notion, "fetch_pages", synthetic_fetch)
+    out = tmp_path / "snapshot"
+    assert fetch_notion.main(["--allowlist", "synthetic.yaml", "--out", str(out)]) == 0
+    assert len(load_knowledge(out).docs) == 1
+    assert capsys.readouterr().out == "documents: 1\n"
+
+
+@pytest.mark.parametrize("extra_page", [False, True])
+@pytest.mark.parametrize("pending_count", [0, 2])
+def test_fake_session_only(monkeypatch, extra_page, pending_count, mcp_clock):
+    import claude_agent_sdk
+    entries = (ENTRY,)
+    if extra_page:
+        entries += (AllowEntry(doc_id="synthetic-policy", page_id="33333333-3333-4333-8333-333333333333", kind="policy"),)
+    allow = Allowlist(data_source_id=SOURCE, entries=entries)
+    expected_raw = {entry.doc_id: raw(props=PROPS | {"문서 ID": entry.doc_id}) for entry in entries}
+    class FakeClient:
+        def __init__(self, options):
+            self.options = options
+            self.status_calls = 0
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        async def get_mcp_status(self):
+            self.status_calls += 1
+            status = "pending" if self.status_calls <= pending_count else "connected"
+            return {"mcpServers": [{"name": "notion", "status": status}]}
+        async def query(self, prompt):
+            assert self.status_calls == pending_count + 1
+            assert BODY not in prompt
+            lines = prompt.splitlines()
+            assert len(lines) == 1 + len(entries)
+            assert lines[0].startswith(f"1. {QUERY} ")
+            assert json.loads(lines[0].split(" ", 2)[2]) == instructed_query_args()
+            for index, entry in enumerate(entries, 1):
+                assert lines[index].startswith(f"{index + 1}. {FETCH} ")
+                assert json.loads(lines[index].split(" ", 2)[2]) == {"id": entry.page_id}
+            for value in PROPS.values():
+                assert value not in prompt
+        async def receive_response(self):
+            post = self.options.hooks["PostToolUse"][0].hooks[0]
+            result_rows = []
+            for entry in entries:
+                result_rows.extend(json.loads(rows(**{"문서 ID": entry.doc_id, "url": "https://www.notion.so/" + entry.page_id.replace("-", "")}))["results"])
+            await post({"tool_name": QUERY, "tool_input": instructed_query_args(), "tool_response": json.dumps({"results": result_rows, "has_more": False})}, "q", {})
+            for entry in entries:
+                await post({"tool_name": FETCH, "tool_input": {"id": entry.page_id}, "tool_response": expected_raw[entry.doc_id]}, entry.doc_id, {})
+            yield claude_agent_sdk.ResultMessage(subtype="success", duration_ms=0, duration_api_ms=0, is_error=False, num_turns=1, session_id="synthetic")
+    monkeypatch.setattr(claude_agent_sdk, "ClaudeSDKClient", FakeClient)
+    assert asyncio.run(fetch_pages(allow)) == expected_raw
+    assert len(mcp_clock["sleeps"]) == pending_count
+
+
+@pytest.mark.parametrize("br", ["<br>", "<br/>", "<br />"])
+def test_break_keeps_table_cells_and_paragraph_lines(br, tmp_path):
+    from recon.drafter import row_cells
+    body = f"판 v1\n## 4. 체크리스트\n### 준비\n| ID | 항목 |\n| --- | --- |\n| ON-01 | 첫째{br}둘째 |\n문단 첫째{br}둘째\n## 5. 끝\n"
+    text = to_knowledge_text(NotionFetch.from_response(raw(body), ENTRY.doc_id), ENTRY)
+    out = write_snapshot({ENTRY.doc_id: text}, tmp_path / "snapshot", datetime.now(timezone.utc))
+    doc, = load_knowledge(out).docs
+    assert row_cells(doc, "ON-01") == {"ID": "ON-01", "항목": "첫째 둘째"}
+    assert "문단 첫째\n둘째" in doc.body
+
+
+@pytest.mark.parametrize("fence", ["```\n## 가짜 끝\nPRIVATE\n```", "```python\n# 가짜 제목\nPRIVATE\n```"])
+def test_code_fence_in_selected_body_fails(fence):
+    body = BODY.replace("### 준비", fence + "\n### 준비")
+    with pytest.raises(NotionReadError) as caught:
+        to_knowledge_text(NotionFetch.from_response(raw(body), ENTRY.doc_id), ENTRY)
+    assert caught.value.code == "unsupported_block"
+    assert "PRIVATE" not in str(caught.value)
+
+
+def test_code_fence_outside_selected_body_is_ignored():
+    body = BODY + "\n```\n# 범위 밖\n```"
+    assert to_knowledge_text(NotionFetch.from_response(raw(body), ENTRY.doc_id), ENTRY) == to_knowledge_text(NotionFetch.from_response(raw(), ENTRY.doc_id), ENTRY)
+
+
+@pytest.mark.parametrize("delimiter", ["<content>", "</content>", "<properties>", "</properties>"])
+def test_duplicate_raw_delimiters_fail(delimiter):
+    with pytest.raises(NotionReadError, match="invalid_fetch"):
+        NotionFetch.from_response(raw(BODY + delimiter + "PRIVATE"), ENTRY.doc_id)
+
+
+@pytest.mark.parametrize("text", [None, 1, {}, []])
+def test_nontext_fetch_payload_is_sanitized(text):
+    with pytest.raises(NotionReadError, match="invalid_fetch"):
+        NotionFetch.from_response(json.dumps({"text": text}), ENTRY.doc_id)
+
+
+@pytest.mark.parametrize("identifier", [
+    "{" + PAGE + "}", "urn:uuid:" + PAGE, PAGE + "\n",
+    "https://www.notion.so/prefix" + PAGE.replace("-", ""),
+    "https://www.notion.so/" + PAGE, "https://www.notion.so/" + PAGE.replace("-", "") + "/",
+    "https://user" + chr(64) + "www.notion.so/" + PAGE.replace("-", ""),
+    "https://www.notion.so:443/" + PAGE.replace("-", ""),
+    "https://www.notion.so/" + PAGE.replace("-", "") + "?x=1",
+])
+def test_fetch_id_rejects_noncanonical_forms(identifier):
+    session = ReadSession(ALLOW)
+    authorize(session)
+    assert pre(session, FETCH, {"id": identifier})["hookSpecificOutput"]["permissionDecision"] == "deny"
+    with pytest.raises(NotionReadError, match="tool_denied"):
+        session.finish()
+
+
+@pytest.mark.parametrize("identifier", [PAGE, PAGE.replace("-", ""),
+    "https://notion.so/" + PAGE.replace("-", ""),
+    "https://www.notion.so/slug-" + PAGE.replace("-", ""),
+    "https://app.notion.com/p/slug-" + PAGE.replace("-", ""),
+])
+def test_fetch_id_accepts_only_specified_forms(identifier):
+    session = ReadSession(ALLOW)
+    authorize(session)
+    assert pre(session, FETCH, {"id": identifier})["hookSpecificOutput"]["permissionDecision"] == "allow"
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_uppercase_hex_id_is_denied(compact):
+    page = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    entry = AllowEntry(doc_id="synthetic-policy", page_id=page, kind="policy")
+    session = ReadSession(Allowlist(data_source_id=SOURCE, entries=(entry,)))
+    query_row = json.loads(rows())
+    query_row["results"][0].update({"문서 ID": entry.doc_id, "url": "https://notion.so/" + page.replace("-", "")})
+    capture(session, QUERY, query_args(), json.dumps(query_row))
+    identifier = page.replace("-", "") if compact else page
+    assert pre(session, FETCH, {"id": identifier})["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert pre(session, FETCH, {"id": identifier.upper()})["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("method", ["guard_tool", "capture"])
+def test_hooks_fail_closed_on_unexpected_exception(monkeypatch, method):
+    session = ReadSession(ALLOW)
+    def explode(args):
+        raise RuntimeError("PRIVATE")
+    monkeypatch.setattr(session, "_query", explode)
+    if method == "guard_tool":
+        assert pre(session, QUERY, query_args())["hookSpecificOutput"]["permissionDecision"] == "deny"
+        code = "tool_denied"
+    else:
+        capture(session, QUERY, query_args(), rows())
+        code = "invalid_tool_result"
+    with pytest.raises(NotionReadError) as caught:
+        session.finish()
+    assert caught.value.code == code and "PRIVATE" not in str(caught.value)
+
+
+def test_sdk_descendant_logs_are_suppressed_and_level_restored(caplog):
+    import logging
+    from recon.notion import _private_sdk_logs
+    logger = logging.getLogger("claude_agent_sdk")
+    child = logging.getLogger("claude_agent_sdk.new_module.descendant")
+    old_level, child_level = logger.level, child.level
+    try:
+        logger.setLevel(logging.DEBUG)
+        child.setLevel(logging.NOTSET)
+        caplog.set_level(logging.DEBUG)
+        with pytest.raises(RuntimeError):
+            with _private_sdk_logs():
+                assert logger.level > logging.CRITICAL
+                child.critical("PRIVATE")
+                raise RuntimeError("synthetic")
+        assert logger.level == logging.DEBUG
+        assert "PRIVATE" not in caplog.text
+    finally:
+        logger.setLevel(old_level)
+        child.setLevel(child_level)
+
+
+@pytest.mark.parametrize("change", [
+    {"limit": 99}, {"limit": 100.0}, {"limit": None}, {"filter": None},
+    {"filter": {"type": "group", "operator": "or", "filters": []}},
+])
+def test_query_rejects_uninstructed_filter_or_limit(change):
+    session = ReadSession(ALLOW)
+    args = query_args()
+    args["data"].update(change)
+    assert pre(session, QUERY, args)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("missing", ["filter", "limit"])
+def test_query_requires_filter_and_limit(missing):
+    args = query_args()
+    args["data"].pop(missing)
+    assert pre(ReadSession(ALLOW), QUERY, args)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_missing_sdk_is_sanitized(monkeypatch):
+    import builtins
+    original_import = builtins.__import__
+    def missing_sdk(name, *args, **kwargs):
+        if name == "claude_agent_sdk":
+            raise ImportError("PRIVATE")
+        return original_import(name, *args, **kwargs)
+    monkeypatch.setattr(builtins, "__import__", missing_sdk)
+    with pytest.raises(NotionReadError, match="^notion: sdk_missing$"):
+        asyncio.run(fetch_pages(ALLOW))
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_session_budget_turns_and_hook_bindings(count):
+    import recon.notion as notion
+    entries = tuple(AllowEntry(doc_id=f"synthetic-{i}", page_id=f"{i:08d}-1111-4111-8111-111111111111", kind="policy") for i in range(count))
+    allow = Allowlist(data_source_id=SOURCE, entries=entries)
+    session = ReadSession(allow)
+    options = build_options(allow, session)
+    assert options.max_turns == 2 + 2 * count
+    assert options.max_budget_usd == notion.MAX_BUDGET_USD == 0.5
+    assert options.hooks["PreToolUse"][0].hooks == [session.guard_tool]
+    assert options.hooks["PostToolUse"][0].hooks == [session.capture]
+
+
+@pytest.mark.parametrize("result_error", [False, True])
+def test_hook_error_precedes_result_message(monkeypatch, result_error):
+    import claude_agent_sdk
+    class FakeClient:
+        def __init__(self, options):
+            self.options = options
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        async def get_mcp_status(self):
+            return {"mcpServers": [{"name": "notion", "status": "connected"}]}
+        async def query(self, prompt):
+            pass
+        async def receive_response(self):
+            post = self.options.hooks["PostToolUse"][0].hooks[0]
+            await post({"tool_name": QUERY, "tool_input": query_args(), "tool_response": rows("읽지 않음")}, "q", {})
+            yield claude_agent_sdk.ResultMessage(subtype="error" if result_error else "success", duration_ms=0, duration_api_ms=0, is_error=result_error, num_turns=1, session_id="synthetic")
+    monkeypatch.setattr(claude_agent_sdk, "ClaudeSDKClient", FakeClient)
+    with pytest.raises(NotionReadError, match="^synthetic-checklist: access_denied$"):
+        asyncio.run(fetch_pages(ALLOW))
+
+
+def test_cli_unexpected_error_is_sanitized(monkeypatch, tmp_path, capsys):
+    from scripts import fetch_notion
+    def explode(_):
+        raise RuntimeError("PRIVATE")
+    monkeypatch.setattr(fetch_notion, "load_allowlist", explode)
+    out = tmp_path / "snapshot"
+    assert fetch_notion.main(["--allowlist", "synthetic", "--out", str(out)]) == 1
+    assert not out.exists()
+    assert capsys.readouterr().err == "notion: unexpected_error\n"
+
+
+@pytest.mark.parametrize(("section_level", "child_level", "expected"), [(1, 2, 2), (1, 3, 3), (2, 4, 3), (3, 4, 2), (4, 6, 3)])
+def test_headings_promoted_relative_to_section(section_level, child_level, expected):
+    body = f"판 v1\n{'#' * section_level} 4. 체크리스트\n{'#' * child_level} 준비\n합성 본문\n"
+    text = to_knowledge_text(NotionFetch.from_response(raw(body), ENTRY.doc_id), ENTRY)
+    assert text.split("---\n", 2)[2] == "#" * expected + " 준비\n합성 본문\n"
+
+
+def test_paragraph_closing_adds_line_break():
+    body = BODY.replace("### 준비", "<p>첫 문단</p><p>둘째 문단</p>\n### 준비")
+    text = to_knowledge_text(NotionFetch.from_response(raw(body), ENTRY.doc_id), ENTRY)
+    assert "첫 문단\n둘째 문단\n" in text
+
+
+def test_snapshot_revalidation_failure_removes_committed_folder(monkeypatch, tmp_path):
+    import recon.notion_normalize as normalize
+    real_load = normalize.load_knowledge
+    out = tmp_path / "snapshot"
+    calls = []
+    def fail_after_rename(path):
+        calls.append(path)
+        if path == out:
+            raise ValueError("PRIVATE")
+        return real_load(path)
+    monkeypatch.setattr(normalize, "load_knowledge", fail_after_rename)
+    text = to_knowledge_text(NotionFetch.from_response(raw(), ENTRY.doc_id), ENTRY)
+    with pytest.raises(NotionReadError, match="snapshot_failed"):
+        write_snapshot({ENTRY.doc_id: text}, out, datetime.now(timezone.utc))
+    assert len(calls) == 2
+    assert not out.exists() and list(tmp_path.iterdir()) == []

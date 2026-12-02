@@ -13,6 +13,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+notion = ["claude-agent-sdk==0.2.189"]
 dev = ["pytest>=8"]
 llm = ["anthropic"]
 ui = ["streamlit>=1.50", "pandas>=2.1"]

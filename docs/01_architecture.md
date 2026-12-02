@@ -41,6 +41,7 @@ flowchart TD
 |---|---|---|
 | `MockCollector` | `data/mock/events.jsonl` (데이터팩 05로 만든 이벤트) | **이번 범위.** 리플레이 · 데모 |
 | `McpCollector` | 구글 워크스페이스 · 노션 MCP | 다음 단계. 실제 운영 |
+| (최신화 지식) Notion 읽기 어댑터 | 노션 MCP (Claude Agent SDK, 읽기 도구 둘) | 시연 연동 (E8-11-02). 허용 문서만 읽어 `data/knowledge` 와 같은 형식의 스냅샷을 `out/` 에 만든다 |
 
 ```python
 class Collector(Protocol):
