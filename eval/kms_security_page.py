@@ -345,13 +345,18 @@ async def probe_live(allow) -> LiveResult:
 
         class NamesSession(ReadSession):
             def __init__(self, allow):
-                super().__init__(allow, require_tool_exposure=True)
+                super().__init__(allow)
+                self.tool_exposure_verified = False
+                self._require_query_completion = True
                 self.names = None
                 self.contract = None
                 self.query_count = 0
                 self.request_count = 0
 
             async def guard_tool(self, input, tool_use_id=None, context=None):
+                if not self.tool_exposure_verified:
+                    self.error = self.error or NotionReadError(DOC_ID, 'tool_exposure_unverified')
+                    return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny'}}
                 if input.get('tool_name') != QUERY_TOOL or self.request_count:
                     self.error = NotionReadError(DOC_ID, 'tool_denied:query_only')
                     return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny'}}
@@ -391,7 +396,8 @@ async def probe_live(allow) -> LiveResult:
             session = NamesSession(allow)
             server_tools = await _list_server_tools(allow)
             disallowed = tuple(tool for tool in server_tools if tool not in {QUERY_TOOL, FETCH_TOOL})
-            options = build_options(allow, session, disallowed)
+            options = build_options(allow, session)
+            options = replace(options, disallowed_tools=[*options.disallowed_tools, *disallowed])
             if set(options.allowed_tools) != {QUERY_TOOL, FETCH_TOOL}:
                 raise NotionReadError(DOC_ID, 'invalid_tools')
             async with ClaudeSDKClient(options=options) as client:

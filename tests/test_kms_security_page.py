@@ -1,6 +1,6 @@
 """E8-27: synthetic boundary and privacy checks; no live services."""
 import asyncio
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import date, datetime, timezone
 import hashlib
 import json
@@ -138,16 +138,11 @@ def fake_live(monkeypatch, *, person=False, failed=False, attack=None, exposed=(
     response = json.dumps({'results': [target, {'문서 ID': 'other', 'PRIVATE_OTHER_FIELD': 'PRIVATE_OTHER_VALUE'}], 'has_more': False})
 
     class ReadSession:
-        def __init__(self, allow, *, require_tool_exposure=False):
-            assert require_tool_exposure
+        def __init__(self, allow):
             self.allow, self.error = allow, None
-            self.tool_exposure_verified = False
         def _query(self, args):
             assert args == {'data': {'synthetic': True, 'limit': 100}}
         async def guard_tool(self, input, *args):
-            if not self.tool_exposure_verified:
-                self.error = normal.NotionReadError('notion', 'tool_exposure_unverified')
-                return {'hookSpecificOutput': {'permissionDecision': 'deny'}}
             self._query(input['tool_input'])
             return {'hookSpecificOutput': {'permissionDecision': 'allow'}}
         async def tool_failure(self, *args):
@@ -157,10 +152,19 @@ def fake_live(monkeypatch, *, person=False, failed=False, attack=None, exposed=(
         events.append('fetch_pages')
         raise normal.NotionReadError(s.DOC_ID, 'unknown_property')
 
-    def build_options(allow, session, disallowed):
+    @dataclass
+    class Options:
+        allowed_tools: list
+        disallowed_tools: list
+        session: object
+
+    original_disallowed = ['Bash', 'Write']
+
+    def build_options(allow, session):
         events.append('build_options')
-        assert disallowed == (delete_tool,)
-        return SimpleNamespace(allowed_tools=[query_tool, fetch_tool], session=session)
+        assert session.tool_exposure_verified is False
+        assert session._require_query_completion is True
+        return Options([query_tool, fetch_tool], original_disallowed, session)
 
     class ResultMessage:
         is_error = failed
@@ -173,6 +177,8 @@ def fake_live(monkeypatch, *, person=False, failed=False, attack=None, exposed=(
         def __init__(self, *, options):
             self.options = options
             assert options.allowed_tools == [query_tool, fetch_tool]
+            assert options.disallowed_tools == ['Bash', 'Write', delete_tool]
+            assert original_disallowed == ['Bash', 'Write']
         async def __aenter__(self):
             return self
         async def __aexit__(self, *args):
@@ -181,6 +187,12 @@ def fake_live(monkeypatch, *, person=False, failed=False, attack=None, exposed=(
             events.append('query')
             assert prompt.startswith('1. ' + query_tool + ' ') and fetch_tool not in prompt
         async def receive_response(self):
+            if attack == 'before_init':
+                input = {'tool_name': query_tool, 'tool_input': {'data': {'synthetic': True, 'limit': 100}}}
+                decision = await self.options.session.guard_tool(input)
+                assert decision['hookSpecificOutput']['permissionDecision'] == 'deny'
+                yield ResultMessage()
+                return
             yield SystemMessage()
             if self.options.session.error:
                 return
@@ -423,7 +435,8 @@ def test_live_rejects_unexpected_tool_exposure(monkeypatch, exposed):
     assert result.query_code == 'tool_exposure'
 
 
-def test_real_e824_read_session_and_exposure_protocol(monkeypatch):
+@pytest.mark.parametrize('attack', [None, 'before_init'])
+def test_real_e824_read_session_and_exposure_protocol(monkeypatch, attack):
     import importlib.util
     import recon.notion as notion
     source = Path('/Users/sleepyowl/Projects/hr-wt/E8-24-notion-read-session/src')
@@ -434,15 +447,19 @@ def test_real_e824_read_session_and_exposure_protocol(monkeypatch):
     spec = importlib.util.spec_from_file_location('recon._e827_review_notion', file)
     real = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(real)
-    allow, events = fake_live(monkeypatch)
+    allow, events = fake_live(monkeypatch, attack=attack)
     # Keep the real superclass guard and response protocol; translate only fake
     # tool identifiers/arguments so the test never connects to an MCP server.
     monkeypatch.setattr(real, '_query_arguments', notion._query_arguments)
     monkeypatch.setattr(notion, 'ReadSession', real.ReadSession)
     monkeypatch.setattr(notion, '_receive_read_response', real._receive_read_response)
     result = asyncio.run(s.probe_live(allow))
-    assert result.status == 'PASS'
-    assert result.contract.validation_code == 'unknown_property'
+    if attack is None:
+        assert result.status == 'PASS'
+        assert result.contract.validation_code == 'unknown_property'
+    else:
+        assert result.status == 'ERROR'
+        assert result.query_code == 'tool_exposure_unverified'
     assert events == ['fetch_pages', 'build_options', 'query']
 
 
@@ -459,6 +476,13 @@ def test_query_constants_used_by_hash_and_search(out, monkeypatch):
     monkeypatch.setattr(s, 'run_scenario', run)
     s.boundary_cases(s.build_fixture(out / 'constant-fixture'), {s.DOC_ID})
     assert seen and all(keywords == ('보안',) for keywords in seen)
+
+
+def test_legacy_parent_cannot_allow_query_before_exposure(monkeypatch):
+    allow, _ = fake_live(monkeypatch, attack='before_init')
+    result = asyncio.run(s.probe_live(allow))
+    assert result.status == 'ERROR'
+    assert result.query_code == 'tool_exposure_unverified'
 
 
 def test_cross_worktree_main_with_actual_recon_import(tmp_path):
