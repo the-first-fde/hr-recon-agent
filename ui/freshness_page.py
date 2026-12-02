@@ -26,7 +26,7 @@ from ui.freshness_data import (DAY_BUTTONS_MAX, FLOW_STEPS, OP_LABELS, REFLECTIO
                                change_text, check_text, day_headline, day_label, draft_copy_label, filter_proposals,
                                knowledge_label, load_source, proposal_rows, retro_rows, signal_label, sort_proposals,
                                timeline, where)
-from ui.viewer_data import RUNNER_LABELS, fmt_date, kst, source_signature  # noqa: E402
+from ui.viewer_data import RUNNER_LABELS, cell_css, fmt_date, kst, source_signature  # noqa: E402
 
 
 @st.cache_data(show_spinner="파일 읽는 중…")
@@ -47,7 +47,7 @@ def _badge(status: str) -> str:
 
 
 def _style(df: pd.DataFrame, column: str):
-    return df.style.map(lambda v: f"background-color: {REFLECTION_COLORS.get(v, '')}", subset=[column])
+    return df.style.map(lambda v: cell_css(v, REFLECTION_COLORS), subset=[column])
 
 
 # ── 사이드바 ─────────────────────────────────────────────────────────

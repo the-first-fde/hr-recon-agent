@@ -21,8 +21,9 @@ import streamlit as st  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
 from ui.viewer_data import (ACTION_LABELS, MISMATCH_COLORS, OUT_MISMATCHES, OUT_STATUSES,  # noqa: E402
-                            RUNNER_LABELS, STATUS_COLORS, Source, available_files, checkbox_label, digest_items, evidence_rows,
-                            filter_items, fmt_date, history_rows, item_rows, kst, load, options, source_signature)
+                            RUNNER_LABELS, STATUS_COLORS, Source, available_files, cell_css, checkbox_label,
+                            digest_items, evidence_rows, filter_items, fmt_date, history_rows, item_rows, kst, load,
+                            options, source_signature)
 
 
 @st.cache_data(show_spinner="파일 읽는 중…")
@@ -39,7 +40,7 @@ def _badges(mismatch: list[str]) -> str:
 
 
 def _style_status(df: pd.DataFrame):
-    return df.style.map(lambda v: f"background-color: {STATUS_COLORS.get(v, '')}", subset=["상태"])
+    return df.style.map(lambda v: cell_css(v, STATUS_COLORS), subset=["상태"])
 
 
 # ── 화면 ──────────────────────────────────────────────────────────

@@ -137,6 +137,12 @@ def kst(ts: datetime) -> datetime:
     return ts.astimezone(KST)
 
 
+def cell_css(value: object, colors: dict[str, str]) -> str:
+    """표 칸 색 (표시 전용). 배경이 밝은 색이라 글자색도 함께 정한다 — 어두운 테마에서 흰 글자가 묻히지 않게."""
+    color = colors.get(value) if isinstance(value, str) else None
+    return f"background-color: {color}; color: #1f2328" if color else ""
+
+
 def fmt_date(d: date | None) -> str:
     return d.strftime("%m-%d") if d else ""
 
