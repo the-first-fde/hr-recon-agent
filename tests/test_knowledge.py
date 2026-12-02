@@ -191,6 +191,24 @@ def test_reject_answer_sources(tmp_path, source):
     assert_error(write_doc(tmp_path, source=source), "source")
 
 
+@pytest.mark.parametrize("source", [
+    "synthetic/GROUND_TRUTH/a.md", "synthetic/Labels.JSONL",
+    "foo/ground_truth", r"FOO\GROUND_TRUTH",
+    r"synthetic\GROUND_TRUTH\a.md", r"synthetic\Labels.JSONL",
+    "prefixground_truth/a.md", "synthetic/prefixlabels.jsonl.backup",
+])
+def test_reject_document_answer_source_boundaries(tmp_path, source):
+    assert_error(write_doc(tmp_path, source=source), "source")
+
+
+@pytest.mark.parametrize("source", [
+    "hr/labels-guide", "synthetic/ground_truths.md",
+])
+def test_allow_non_answer_source_boundaries(tmp_path, source):
+    doc = parse_knowledge_file(write_doc(tmp_path, source=source))
+    assert doc.source == source
+
+
 def test_reject_answer_paths_before_reading(tmp_path, monkeypatch):
     blocked = tmp_path / "data" / "ground_truth"
     file = blocked / "sample.md"
@@ -266,7 +284,7 @@ def test_module_has_only_local_parsing_dependencies():
             imports.add(node.module)
     assert imports <= {
         "__future__", "re", "dataclasses", "datetime", "pathlib", "typing", "yaml", "pydantic",
-        "recon.collectors", "recon.models",
+        "recon.collectors", "recon.models", "recon.answer_markers",
     }
 
 

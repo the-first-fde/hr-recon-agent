@@ -49,7 +49,7 @@ def test_constants_and_dependency_isolation():
 
 @pytest.mark.parametrize("module", [
     "recon.drafter", "recon.freshness", "recon.retriever", "recon.context",
-    "recon.pipeline", "eval.retrieval_eval", "eval.mapper_eval",
+    "recon.pipeline", "eval.retrieval_eval", "eval.mapper_eval", "recon.knowledge",
 ])
 def test_fresh_interpreter_import(module):
     root = Path(__file__).resolve().parents[1]

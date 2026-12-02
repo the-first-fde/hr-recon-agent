@@ -10,6 +10,7 @@ from typing import Literal, get_args
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, ValidationInfo, field_validator
 
+from recon.answer_markers import has_doc_answer_marker
 from recon.collectors import template_version_on
 from recon.models import Case
 
@@ -37,8 +38,7 @@ class KnowledgeError(ValueError):
 
 
 def _is_answer_source(source: str) -> bool:
-    parts = source.replace("\\", "/").split("/")
-    return "ground_truth" in parts or "labels.jsonl" in parts
+    return has_doc_answer_marker(f"{source}/")
 
 
 def _check_path(path: Path) -> None:
