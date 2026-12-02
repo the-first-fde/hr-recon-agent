@@ -70,6 +70,7 @@ MAX_ATTEMPTS: int = 2
 ANTHROPIC_MAX_TOKENS: int = 2048
 ANTHROPIC_EFFORT: str = "low"
 OutcomeStatus = Literal["accepted", "needs_review", "rejected", "filtered"]
+NoCandidateCause = Literal["case_and_item_null", "item_null", "case_null", "unrelated"]
 _LOG = logging.getLogger(__name__)
 
 
@@ -113,6 +114,7 @@ class MappingOutcome(BaseModel):
     status: OutcomeStatus
     result: MappingResult | None = None
     reason_code: str | None = None
+    no_candidate_cause: NoCandidateCause | None = None
     event_ref: str
     prompt_version: str = PROMPT_VERSION
     model: str
@@ -154,6 +156,17 @@ def _validate(result: MappingResult, *, case_names: Collection[str],
     return None
 
 
+def _no_candidate_cause(result: MappingResult) -> NoCandidateCause:
+    """no_candidate 검증 결과에 한해 null 우선순위로 원인을 기록한다."""
+    if result.case is None and result.item_id is None:
+        return "case_and_item_null"
+    if result.item_id is None:
+        return "item_null"
+    if result.case is None:
+        return "case_null"
+    return "unrelated"
+
+
 def _default_budget() -> ContextBudget:
     from recon.context import ContextBudget
     return ContextBudget()
@@ -173,14 +186,18 @@ class Mapper:
         from recon.context import ContextError, build_context
 
         def finish(status: OutcomeStatus, reason: str | None, attempts: int,
-                   result: MappingResult | None = None) -> MappingOutcome:
+                   result: MappingResult | None = None, *,
+                   no_candidate_cause: NoCandidateCause | None = None) -> MappingOutcome:
             outcome = MappingOutcome(
                 status=status, reason_code=reason, result=result, event_ref=event.ref,
                 model=self.client.model, attempts=attempts,
+                no_candidate_cause=no_candidate_cause,
             )
-            _LOG.info("event_ref=%s status=%s reason_code=%s attempts=%s model=%s prompt_version=%s",
+            _LOG.info("event_ref=%s status=%s reason_code=%s attempts=%s "
+                      "model=%s prompt_version=%s no_candidate_cause=%s",
                       outcome.event_ref, outcome.status, outcome.reason_code,
-                      outcome.attempts, outcome.model, outcome.prompt_version)
+                      outcome.attempts, outcome.model, outcome.prompt_version,
+                      outcome.no_candidate_cause)
             return outcome
 
         allowed = [case for case in cases if should_map(event, case, self.general_affairs)]
@@ -218,7 +235,8 @@ class Mapper:
                                        redacted_title=redacted_title,
                                        redacted_text=redacted_text)
                     if reason:
-                        return finish("rejected", reason, attempt)
+                        cause = _no_candidate_cause(result) if reason == "no_candidate" else None
+                        return finish("rejected", reason, attempt, no_candidate_cause=cause)
                     # 모델의 자유 reason에는 본문 복사나 개인정보가 있을 수 있다.
                     # 인용만 보존하고 설명은 검증 결과의 고정 문구로 바꾼다.
                     safe_result = result.model_copy(update={"reason": "검증된 문장 매핑 후보."})
