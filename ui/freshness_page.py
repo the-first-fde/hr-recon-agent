@@ -21,11 +21,12 @@ import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
-from ui.freshness_data import (OP_LABELS, REFLECTION_BADGES, REFLECTION_COLORS, REFLECTION_ORDER,  # noqa: E402
-                               FreshnessSource, available_sources, case_progress, change_text, check_text,
-                               filter_proposals, knowledge_label, load_source, proposal_rows, retro_rows, signal_label,
-                               sort_proposals, timeline, where)
-from ui.viewer_data import RUNNER_LABELS, fmt_date, source_signature  # noqa: E402
+from ui.freshness_data import (DAY_BUTTONS_MAX, FLOW_STEPS, OP_LABELS, REFLECTION_BADGES,  # noqa: E402
+                               REFLECTION_COLORS, REFLECTION_ORDER, FreshnessSource, available_sources, case_progress,
+                               change_text, check_text, day_headline, day_label, draft_copy_label, filter_proposals,
+                               knowledge_label, load_source, proposal_rows, retro_rows, signal_label, sort_proposals,
+                               timeline, where)
+from ui.viewer_data import RUNNER_LABELS, fmt_date, kst, source_signature  # noqa: E402
 
 
 @st.cache_data(show_spinner="파일 읽는 중…")
@@ -69,28 +70,38 @@ with st.sidebar:
         st.warning(f"{RUNNER_LABELS[src.runner]} — 엔진 결과가 아닙니다.")
 
     dates = src.dates
-    if len(dates) > 1:
+    day_buttons = 1 < len(dates) <= DAY_BUTTONS_MAX       # 날짜가 적으면(샘플 · 시연) 본문 위 버튼으로 고른다
+    if len(dates) > DAY_BUTTONS_MAX:
         day = st.select_slider("날짜 (매일 18:00 기준)", options=dates, value=dates[-1], format_func=fmt_date)
     else:
-        day = dates[0]
-        st.caption(f"날짜: {day:%Y-%m-%d}")
-    doc = src.days[day]
+        day = dates[-1]
+        if len(dates) == 1:
+            st.caption(f"날짜: {day:%Y-%m-%d}")
 
     st.divider()
     st.subheader("걸러 보기")
     reflection = st.multiselect("반영 확인", list(REFLECTION_ORDER))
     judgement = st.multiselect("판정", ["확정", "확인 필요"])
-    st.divider()
-    st.caption(f"지식: {doc.knowledge_version}")
-    st.caption(f"규칙 · 양식: {doc.rules_version}")
+    versions = st.container()          # 지식 · 양식 판은 날짜를 고른 뒤에 적는다
 
 # ── 본문 ─────────────────────────────────────────────────────────────
 
 st.title("자료 최신화")
-st.caption(f"{doc.as_of:%Y-%m-%d %H:%M} 기준 · 바뀐 규칙 → 고칠 곳 초안 → 담당자가 원본 수정 → 다음 실행에서 반영 확인"
-           " · 이 화면과 에이전트는 원본에 쓰지 않습니다")
+st.markdown("  →  ".join(f":blue-badge[{i}. {step}]" for i, step in enumerate(FLOW_STEPS, 1)))
+st.caption("이 화면과 에이전트는 원본(노션)에 쓰지 않습니다. 초안과 근거만 내고, 고치는 것은 담당자입니다.")
 
-st.subheader("변경 신호")
+if day_buttons:
+    day = st.segmented_control("날짜 (매일 18:00 기준)", dates, default=dates[-1], format_func=day_label,
+                               key="freshness_day") or dates[-1]      # 버튼을 다시 눌러 풀어도 마지막 날로 둔다
+doc = src.days[day]
+with versions:
+    st.divider()
+    st.caption(f"지식: {doc.knowledge_version}")
+    st.caption(f"규칙 · 양식: {doc.rules_version}")
+
+st.subheader(day_headline(doc))
+
+st.markdown("##### 변경 신호")
 if not doc.signals:
     st.caption("이날까지 들어온 신호가 없습니다.")
 for s in doc.signals:
@@ -102,16 +113,19 @@ for s in doc.signals:
 
 summary = doc.summary
 retro_open = summary.retro["남음"] + summary.retro["확인 필요"]
-st.markdown(f"**고칠 곳 {len(doc.proposals)}** · 남은 일")
-c1, c2, c3 = st.columns(3)
-c1.metric("남음", summary.reflection["남음"], help="원본에 아직 반영되지 않은 초안")
-c2.metric("확인 필요", summary.reflection["확인 필요"], help="원본이 초안과 다르게 바뀌어 담당자가 봐야 함")
-c3.metric("소급 확인", retro_open, help="진행 중 입사자 체크리스트에 아직 없거나 기한이 정해지지 않음")
-st.markdown("끝난 일")
-c1, c2, c3 = st.columns(3)
-c1.metric("반영됨", summary.reflection["반영됨"])
-c2.metric("반영 안 함", summary.reflection["반영하지 않음"], help="담당자가 반영하지 않기로 정한 초안 (다시 묻지 않음)")
-c3.metric("소급 반영됨", summary.retro["반영됨"])
+left_box, right_box = st.columns(2)          # 한 줄에 「남은 일 | 끝난 일」 — 첫 화면에 목록까지 보이게
+with left_box.container(border=True):
+    st.markdown(f"**남은 일** · 고칠 곳 {len(doc.proposals)}곳 중")
+    c1, c2, c3 = st.columns(3)
+    c1.metric("남음", summary.reflection["남음"], help="원본에 아직 반영되지 않은 초안")
+    c2.metric("확인 필요", summary.reflection["확인 필요"], help="원본이 초안과 다르게 바뀌어 담당자가 봐야 함")
+    c3.metric("소급 확인", retro_open, help="진행 중 입사자 체크리스트에 아직 없거나 기한이 정해지지 않음")
+with right_box.container(border=True):
+    st.markdown("**끝난 일**")
+    c1, c2, c3 = st.columns(3)
+    c1.metric("반영됨", summary.reflection["반영됨"])
+    c2.metric("반영 안 함", summary.reflection["반영하지 않음"], help="담당자가 반영하지 않기로 정한 초안 (다시 묻지 않음)")
+    c3.metric("소급 반영됨", summary.retro["반영됨"])
 
 shown = sort_proposals(filter_proposals(doc.proposals, reflection=reflection, judgement=judgement))
 try:
@@ -153,6 +167,9 @@ with tab_detail:
         with right:
             st.markdown("**바꿀 내용**")
             st.success(p.proposed or "(삭제)")
+        if copy_label := draft_copy_label(p):
+            with st.expander(copy_label):
+                st.code(p.proposed, language=None, wrap_lines=True)
 
         st.markdown("**근거**")
         st.caption(f"바뀐 지식: {knowledge_label(p.source)}")
@@ -174,7 +191,7 @@ with tab_detail:
             st.caption("아직 원본과 대조하지 않았습니다.")
         if r.decision:
             d = r.decision
-            st.caption(f"반영하지 않음 결정: {d.by} · {d.at:%Y-%m-%d %H:%M}" + (f" · {d.note}" if d.note else "")
+            st.caption(f"반영하지 않음 결정: {d.by} · {kst(d.at):%Y-%m-%d %H:%M}" + (f" · {d.note}" if d.note else "")
                        + f" · `{d.ref}`")
 
         if p.retro:

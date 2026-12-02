@@ -13,7 +13,7 @@ from pathlib import Path
 from recon.clock import kst_date
 from recon.output import (ChangeProposal, ChangeSignal, FreshnessFile, KnowledgeRef, ReflectionCheck,
                           StatusFile, freshness_path, status_path)
-from ui.viewer_data import ALLOWED_DIRS, REPLAY_ROOT, ROOT, RUNNER_ORDER, fmt_date, safe_input_path
+from ui.viewer_data import ALLOWED_DIRS, REPLAY_ROOT, ROOT, RUNNER_ORDER, fmt_date, kst, safe_input_path
 
 SAMPLE_DIR = ROOT / "docs" / "samples" / "freshness"     # 리플레이 폴더와 같은 모양 (07 9절 샘플)
 
@@ -26,6 +26,9 @@ REFLECTION_COLORS: dict[str, str] = {
 REFLECTION_BADGES: dict[str, str] = {"반영됨": "green", "남음": "orange", "반영하지 않음": "gray", "확인 필요": "red"}
 # 사람이 먼저 봐야 할 것부터: 확인 필요 → 남음 → 반영하지 않음 → 반영됨 (정렬만, 값은 그대로)
 REFLECTION_ORDER: tuple[str, ...] = ("확인 필요", "남음", "반영하지 않음", "반영됨")
+WEEKDAYS = "월화수목금토일"
+DAY_BUTTONS_MAX = 7     # 날짜가 이보다 적으면 본문 위 버튼으로, 많으면 사이드바 막대로 고른다 (시연 · 영상용)
+FLOW_STEPS: tuple[str, ...] = ("바뀐 규칙", "고칠 곳 초안", "담당자가 원본 수정", "다음 실행에서 반영 확인")
 
 
 @dataclass(frozen=True)
@@ -87,6 +90,29 @@ def where(p: ChangeProposal) -> str:
     return f"{t.title} · 「{t.section}」{found}"
 
 
+def day_label(d: date) -> str:
+    """날짜 버튼 · 제목용: 11-18 (수)."""
+    return f"{d:%m-%d} ({WEEKDAYS[d.weekday()]})"
+
+
+def day_headline(doc: FreshnessFile) -> str:
+    """그날 한 줄 요약. 숫자는 파일의 목록 길이 · summary 값 그대로다 (새로 판정하지 않는다)."""
+    done, at = doc.summary.reflection["반영됨"], kst(doc.as_of)
+    # 신호 목록은 그날까지 누적이고, 신호 없는 지식 개정(E8-13)은 세지 않는다 → 「바뀐 규칙」이 아니라 「누적 변경 신호」
+    return (f"{day_label(at.date())} {at:%H:%M} 기준 · 누적 변경 신호 {len(doc.signals)}건 · "
+            f"고칠 곳 {len(doc.proposals)}곳 · 반영됨 {done}곳")
+
+
+def draft_copy_label(p: ChangeProposal) -> str | None:
+    """초안 복사 상자 제목. 끝난 초안(반영됨 · 반영하지 않음)은 제안 당시 문구라 붙여 넣기 안내 대신
+    이력으로 보인다 (#98 리뷰)."""
+    if not p.proposed:
+        return None
+    if p.reflection.status in ("반영됨", "반영하지 않음"):
+        return f"제안 당시 초안 (이력 — {p.reflection.status}, 다시 붙여 넣지 않음)"
+    return "초안 복사 — 담당자가 원본에 붙여 넣는다 (에이전트는 쓰지 않음)"
+
+
 def knowledge_label(k: KnowledgeRef | None) -> str:
     if k is None:
         return "연결된 지식 없음"
@@ -96,7 +122,7 @@ def knowledge_label(k: KnowledgeRef | None) -> str:
 
 def signal_label(s: ChangeSignal) -> str:
     who = f" · {s.actor}" if s.actor else ""
-    return f"{s.ts:%m-%d %H:%M} · {CHANNEL_LABELS.get(s.channel, s.channel)} · {s.title or s.kind}{who}"
+    return f"{kst(s.ts):%m-%d %H:%M} · {CHANNEL_LABELS.get(s.channel, s.channel)} · {s.title or s.kind}{who}"
 
 
 def check_text(c: ReflectionCheck) -> str:
@@ -177,8 +203,8 @@ def case_progress(src: "FreshnessSource", day: date, allowed: tuple[Path, ...] =
     doc = src.days[day]
     # 같은 폴더 · 같은 날 이름이어도 내용이 다른 실행일 수 있다: 기준 시각 · 판정기가 같을 때만 잇는다 (#57 리뷰)
     if kst_date(status.as_of) != day or status.as_of != doc.as_of or status.runner != doc.runner:
-        raise ValueError(f"status.json 이 이 최신화 결과와 다른 실행입니다 (status {status.as_of:%Y-%m-%d %H:%M}"
-                         f" · {status.runner} ↔ 최신화 {doc.as_of:%Y-%m-%d %H:%M} · {doc.runner})")
+        raise ValueError(f"status.json 이 이 최신화 결과와 다른 실행입니다 (status {kst(status.as_of):%Y-%m-%d %H:%M}"
+                         f" · {status.runner} ↔ 최신화 {kst(doc.as_of):%Y-%m-%d %H:%M} · {doc.runner})")
     return {(c.case_id, i.item_id): i.status + (f" · 기한 {fmt_date(i.due)}" if i.due else "")
             for c in status.cases for i in c.items}
 

@@ -22,7 +22,7 @@ from pydantic import ValidationError  # noqa: E402
 
 from ui.viewer_data import (ACTION_LABELS, MISMATCH_COLORS, OUT_MISMATCHES, OUT_STATUSES,  # noqa: E402
                             RUNNER_LABELS, STATUS_COLORS, Source, available_files, checkbox_label, digest_items, evidence_rows,
-                            filter_items, fmt_date, history_rows, item_rows, load, options, source_signature)
+                            filter_items, fmt_date, history_rows, item_rows, kst, load, options, source_signature)
 
 
 @st.cache_data(show_spinner="파일 읽는 중…")
@@ -89,7 +89,7 @@ with st.sidebar:
     st.caption(f"규칙 · 양식: {status_file.rules_version}")
 
 st.title(f"{case.name} 온보딩")
-st.caption(f"{status_file.as_of:%Y-%m-%d %H:%M} 기준 · 입사 {case.start_on:%Y-%m-%d} · 양식 {case.template_version}")
+st.caption(f"{kst(status_file.as_of):%Y-%m-%d %H:%M} 기준 · 입사 {case.start_on:%Y-%m-%d} · 양식 {case.template_version}")
 
 cols = st.columns(len(OUT_STATUSES))
 for col, s in zip(cols, OUT_STATUSES):
