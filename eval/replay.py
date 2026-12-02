@@ -329,6 +329,7 @@ def _replay_into(run_dir: Path, collector: Collector, rules: dict, start: date, 
         mode = getattr(mapper, "mode", None)
         mapper_name = " · ".join(filter(None, (mapper.client.model, MAP_PROMPT_VERSION, mode)))
     prev_freshness = None
+    last_run: date | None = None
     since = _counters(mapper, drafter)
     if drafter is not None:
         print(f"Drafter: {drafter.client.model} · {PROMPT_VERSION}")
@@ -348,6 +349,7 @@ def _replay_into(run_dir: Path, collector: Collector, rules: dict, start: date, 
             try:
                 prev_freshness = build_freshness(
                     collector, rules, kb, as_of, prev=prev_freshness, drafter=drafter,
+                    last_run=last_run,
                     runner=runner_name, rules_version=baseline.rules_version(rules),
                     decisions=load_decisions(decisions_path if decisions_path is not None
                                              else ROOT / DEFAULT_DECISIONS, as_of))
@@ -355,6 +357,7 @@ def _replay_into(run_dir: Path, collector: Collector, rules: dict, start: date, 
                 _LOG.warning("freshness_build_failed exception=%s", type(error).__name__)
                 freshness_failed.append(day)
                 continue
+            last_run = as_of.astimezone(KST).date()
             if prev_freshness is not None:
                 write_json(prev_freshness, freshness_path(day, run_dir))
 

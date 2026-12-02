@@ -151,7 +151,8 @@ def _source_key(knowledge):
 def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
                     prev: FreshnessFile | None, drafter: Drafter | None,
                     runner: str, rules_version: str,
-                    decisions: Mapping[str, Decision] | None = None) -> FreshnessFile | None:
+                    decisions: Mapping[str, Decision] | None = None,
+                    last_run: date | None = None) -> FreshnessFile | None:
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
     as_of = as_of.astimezone(KST)
@@ -178,7 +179,8 @@ def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
         if key is not None:
             attempted.add(key)
     day = as_of.date()
-    since = min(prev.as_of.astimezone(KST).date() + timedelta(days=1), day) if prev else day
+    previous_day = prev.as_of.astimezone(KST).date() if prev else last_run
+    since = min(previous_day + timedelta(days=1), day) if previous_day is not None else day
     for doc in unlinked_knowledge(kb, links, as_of, since=since):
         # 대상 문서의 새 판은 변경 원본이 아니라 반영 확인 대상이다.
         if doc.id in TARGET_DOCS or (doc.id, doc.version) in attempted:

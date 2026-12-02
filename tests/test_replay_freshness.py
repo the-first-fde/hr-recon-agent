@@ -261,3 +261,57 @@ def test_r2_cli_decisions_resolved_and_confined_to_data(
     else:
         assert result == 1 and calls == []
         assert '--decisions' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('at', ['18:00', '00:30'])
+def test_e818_replay_passes_previous_status_kst_date(tmp_path, monkeypatch, at):
+    from datetime import timezone
+    from eval import replay as module
+
+    original = module.build_freshness
+    last_runs = []
+
+    def record(*args, **kwargs):
+        last_runs.append(kwargs['last_run'])
+        return original(*args, **kwargs)
+
+    def utc_runner(*args, **kwargs):
+        status = baseline.run(*args, **kwargs)
+        return status.model_copy(update={'as_of': status.as_of.astimezone(timezone.utc)})
+
+    monkeypatch.setattr(module, 'build_freshness', record)
+    replay(SyntheticCollector(), {'version': 'synthetic', 'template': 'v1', 'items': []},
+           date(2026, 2, 8), date(2026, 2, 10), at=at,
+           runner=utc_runner, runner_name='baseline', run_dir=tmp_path / 'output',
+           kb=KnowledgeBase(()))
+    assert last_runs == [None, date(2026, 2, 8), date(2026, 2, 9)]
+
+
+@pytest.mark.parametrize('exception', [ValueError, KnowledgeError])
+@pytest.mark.parametrize('failed_day', [8, 9])
+def test_e818_failed_freshness_keeps_last_successful_day(
+        tmp_path, monkeypatch, exception, failed_day):
+    from eval import replay as module
+
+    original = module.build_freshness
+    last_runs = []
+
+    def sometimes_broken(*args, **kwargs):
+        assert kwargs['prev'] is None
+        last_runs.append(kwargs['last_run'])
+        if args[3].day == failed_day:
+            raise exception('synthetic failure before first revision')
+        result = original(*args, **kwargs)
+        assert result is None
+        return result
+
+    monkeypatch.setattr(module, 'build_freshness', sometimes_broken)
+    bundle = replay(
+        SyntheticCollector(), {'version': 'synthetic', 'template': 'v1', 'items': []},
+        date(2026, 2, 8), date(2026, 2, 10), runner=baseline.run,
+        runner_name='baseline', run_dir=tmp_path / 'output', kb=KnowledgeBase(()))
+    assert len(bundle.days) == 3
+    if failed_day == 8:
+        assert last_runs == [None, None, date(2026, 2, 9)]
+    else:
+        assert last_runs == [None, date(2026, 2, 8), date(2026, 2, 8)]
