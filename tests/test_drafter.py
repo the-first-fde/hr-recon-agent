@@ -234,6 +234,44 @@ def test_cache_misses_are_counted_for_run_summary(kb):
     assert (miss.cache_misses, hit.cache_misses) == (2, 0)
 
 
+@pytest.mark.parametrize("responses,failures", [
+    ([RuntimeError("auth"), RuntimeError("auth")], 1),          # 클라이언트 실패로 끝남
+    ([RuntimeError("timeout"), '{"drafts": ['], 1),             # 클라이언트 실패가 섞임
+    (['{"drafts": [', '{"drafts": ['], 0),                      # 형식 오류만 = 모델 결과
+    ([RuntimeError("timeout"), None], 0),                       # 재시도에서 성공
+])
+def test_e508_client_failures_are_counted(kb, responses, failures):
+    # E5-08: 클라이언트 실패로 초안을 못 받으면 run.json limits 에 draft_failed 를 남기도록 센다
+    class Scripted(FakeClient):
+        def complete(self, system, user):
+            self.calls.append((system, user))
+            response = responses[len(self.calls) - 1]
+            if isinstance(response, Exception):
+                raise response
+            return json.dumps({"drafts": [draft()]}) if response is None else response
+
+    drafter = Drafter(Scripted(), max_attempts=2)
+    drafter.draft(kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0])
+    assert (drafter.failures, drafter.cache_misses) == (failures, 0)
+
+
+def test_e508_prompt_read_failure_is_counted(kb, monkeypatch):
+    import recon.drafter as module
+    monkeypatch.setattr(module, "PROMPT_VERSION", "draft_change.missing")
+    client = FakeClient()
+    drafter = Drafter(client)
+    outcome = drafter.draft(kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0])
+    assert not outcome.drafts and not client.calls and drafter.failures == 1
+
+
+def test_e508_context_guard_is_not_a_failure(kb):
+    # 정답 표지 같은 의도된 차단은 실행 실패가 아니다
+    source = kb.get("sample-policy")[0].model_copy(update={"body": "labels.jsonl"})
+    drafter = Drafter(FakeClient())
+    drafter.draft(source, kb.get("onboarding-checklist")[0])
+    assert (drafter.failures, drafter.cache_misses) == (0, 0)
+
+
 @pytest.mark.parametrize("response,code,exception", [
     (RuntimeError("PRIVATE CLIENT ERROR"), "draft_client_failed", "RuntimeError"),
     ('{"drafts": [', "draft_schema_failed", "ValidationError"),

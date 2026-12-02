@@ -163,7 +163,7 @@ python -m eval.freshness_score              # 마지막 날 freshness.json 채�
   - `run.json`(리플레이 실행 조건, 4절 · 07 6절)이 없거나, `RunSummary` 계약 검증에 떨어지거나, `limits` 가 비어 있지 않거나 (`draft_disabled` · `call_budget_exceeded` 등), `full_range` 가 아니거나, manifest 와 기간 · 판정기가 다름
   - `manifest.dates` 가 기간의 모든 날을 덮지 않음
   - manifest · run.json 을 읽지 못함
-- 엔진은 수정 초안(`--drafter cached | anthropic`) 없이는 제안을 만들지 않는다(`draft_disabled`). 초안을 끈 리플레이의 결과(제안 0건)는 측정이 아니다. `--drafter cached` 에서 저장된 초안이 없던 지식 개정이 한 번이라도 있으면(`draft_cache_miss`) 그 개정의 제안이 빠졌으므로 역시 측정이 아니다. `--drafter anthropic` 으로 캐시를 채운 뒤 다시 돌린다 (E5-07). 보고서가 「엔진 제안이 0건이다」로 알린다.
+- 엔진은 수정 초안(`--drafter cached | anthropic`) 없이는 제안을 만들지 않는다(`draft_disabled`). 초안을 끈 리플레이의 결과(제안 0건)는 측정이 아니다. `--drafter cached` 에서 저장된 초안이 없던 지식 개정이 한 번이라도 있으면(`draft_cache_miss`) 그 개정의 제안이 빠졌으므로 역시 측정이 아니다. `--drafter anthropic` 으로 캐시를 채운 뒤 다시 돌린다 (E5-07). 프롬프트 파일을 읽지 못했거나 클라이언트 예외(인증 · 네트워크 등)로 초안을 받지 못한 지식 개정이 있어도(`draft_failed`) 측정이 아니다. 응답 형식 오류만으로 초안이 0건이 된 것은 모델 결과로 보고 세지 않는다 (E5-08). 보고서가 「엔진 제안이 0건이다」로 알린다.
 - `docs/samples/freshness` 채점은 **기능 검증**이다 (합성 샘플, 3절 표). 데이터팩 정답(`--supplement data/raw/보충`)으로 샘플 11-23 을 채점하면 고칠 곳 6/10 · 보류 1(규정 페이지) · 놓침 3, 소급 2/3 · 놓침 1, 반영 확인 6/10 · 보류 1 · 놓침 3 이다. 놓침은 모두 v3.1 이다 (샘플은 v3.2 만 다룬다). 11-18 은 고칠 곳 1/10(온보딩 페이지 양식) · 보류 6 · 놓침 3 이고, 번호 없는 새 항목 두 곳도 핵심어로 맞는 정답과 짝지어 보류로 센다.
 - v3.2 의 「고칠 곳 5 · 소급 1명 · ON-30 · ON-32 기한 11-25」(docs/08 6절)는 **기준값**이다. 엔진이 이 값을 냈다는 것이 측정 결과다.
 

@@ -75,6 +75,7 @@
 - [ ] **E5-05** RAG · Context 비교 평가 (이슈 #32) — 같은 모델 · 입력 · 기간으로 기준선 / 규칙만 / 매퍼 / 지식 매퍼를 비교한다. P0 · P1 뒤 추가 실험, 시연 필수 아님
 - [x] **E5-06** 판정 날짜 KST 통일 (#62 리뷰) — `recon.clock.kst_date()` 하나로: `MockCollector.cases` · 체크리스트 날짜와 정렬, 기준선, 뷰어, 계약 검증(`ItemStatus` · `FreshnessFile`). `pipeline` · `judge` 쪽은 #60 에서 같은 기준
 - [x] **E5-07** 초안 캐시 미스를 실행 조건에 남김 (#79 후속) — `--drafter cached` 에서 저장된 초안이 없던 지식 개정은 제안 0건으로 조용히 지나갔다. `Drafter.cache_misses` 를 세어 `run.json` `limits` 에 `draft_cache_miss` 로 남기고, 채점기가 그 실행을 기능 검증용으로 본다
+- [x] **E5-08** 초안 단계 실패를 실행 조건에 남김 (#94 후속) — 프롬프트 파일을 읽지 못하거나(`prompt_read_failed`) 클라이언트 예외(인증 · 네트워크 등)로 모든 시도가 끝나면 그 지식 개정의 제안이 빠지는데 `limits` 는 비어 있었다. `Drafter.failures` 를 세어 `draft_failed` 로 남긴다. 응답 형식 오류(`draft_schema_failed`)만으로 끝난 경우와 의도된 차단(`ContextError`)은 세지 않는다 — 모델 응답 품질 · 안전 장치이지 실행 실패가 아니다
 
 ## E7 리플레이 뷰어 (박정현 · 12-02)
 

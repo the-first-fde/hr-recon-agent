@@ -243,6 +243,7 @@ class Drafter:
             raise ValueError("max_attempts must be positive")
         self.client, self.max_attempts = client, max_attempts
         self.cache_misses = 0   # 저장된 초안이 없어 건너뛴 횟수. 리플레이가 run.json limits 에 남긴다 (E5-07)
+        self.failures = 0       # 프롬프트 읽기 · 클라이언트 실패로 초안을 못 받은 횟수 (E5-08, draft_failed)
 
     def draft(self, source: KnowledgeDoc, template: KnowledgeDoc, *,
               as_of: date | None = None) -> DraftOutcome:
@@ -254,7 +255,9 @@ class Drafter:
             return DraftOutcome((), (), self.client.model, PROMPT_VERSION, 0)
         except OSError as error:
             _LOG.warning("draft_context_rejected code=prompt_read_failed exception=%s", type(error).__name__)
+            self.failures += 1
             return DraftOutcome((), (), self.client.model, PROMPT_VERSION, 0)
+        client_failed = False
         for attempt in range(1, self.max_attempts + 1):
             try:
                 result = _parse_envelope(self.client.complete(system, user))
@@ -268,6 +271,7 @@ class Drafter:
             except Exception as error:
                 # 외부 클라이언트 예외에는 본문·인증 정보가 들어갈 수 있다.
                 _LOG.warning("draft_client_failed exception=%s", type(error).__name__)
+                client_failed = True
                 continue
             drafts, rejected = _validate_items(result.drafts, source, template)
             for index, reason in rejected:
@@ -275,6 +279,8 @@ class Drafter:
             if not drafts:
                 _LOG.warning("draft_no_valid_candidates")
             return DraftOutcome(drafts, rejected, self.client.model, PROMPT_VERSION, attempt)
+        if client_failed:   # 형식 오류만으로 끝난 경우는 모델 응답 결과라 세지 않는다
+            self.failures += 1
         return DraftOutcome((), (), self.client.model, PROMPT_VERSION, self.max_attempts)
 
 
