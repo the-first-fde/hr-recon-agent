@@ -24,6 +24,15 @@ data/raw/
    └─ 08_첫주_캘린더_요청문구.md
 ```
 
+## mock_normal/ — 정상 온보딩 비교 케이스 (E1-06)
+
+```bash
+python scripts/build_normal_case.py                                  # 원본 필요 없음 (규칙에서 합성)
+python -m eval.replay --mock data/mock_normal --out out/replay/normal
+```
+
+합성 가명 하윤슬(콘텐츠팀 · 경력 · 노트북 · 10-05 입사, 양식 v3.1 → 11-19 v3.2). 막힘 없이 모든 항목이 기한 날 끝나고 담당자가 그날 체크한다. 흔적은 `rules/evidence_rules.yaml` 증거 조건에서 바로 만들고 엔진 증거 매칭으로 기한 안 완료를 확인한 뒤 쓴다 — 엔진 성능 측정이 아니라 채다온과 나란히 볼 기준선이다. 파일 형식은 `mock/` 과 같고 `distractors.jsonl` 은 빈 파일이다. `--mock` 을 바꾸면 `--out` 이 필수다(채다온 측정 폴더를 덮지 않음).
+
 ## mock/ — 리플레이 입력 (E1)
 
 ```bash

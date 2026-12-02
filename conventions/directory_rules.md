@@ -26,6 +26,7 @@ hr-recon-agent/
 ├─ data/                      ⚠ 로컬 전용. README.md만 커밋
 │  ├─ raw/                    데이터팩 원본 (읽기 전용)
 │  ├─ mock/                   리플레이 입력 이벤트
+│  ├─ mock_normal/            정상 온보딩 비교 케이스 (합성 가명 하윤슬, E1-06). scripts/build_normal_case.py 가 만든다
 │  ├─ ground_truth/           정답 CSV
 │  └─ knowledge/              업무 지식 (정책 · 절차 · 양식 판). 데이터팩 파생
 ├─ out/                       ⚠ 로컬 전용. 실행 결과

@@ -9,6 +9,7 @@
 | `data/mock/events.jsonl` | 05의 표 한 줄 → 이벤트 1개 이상. 메일 제목 · 캘린더 제목은 06 · 08의 실제 문구 | E1-02 · E1-03 |
 | `data/mock/checklist.jsonl` | 03의 완료일 · 비고로 "체크박스가 실제로 체크된 날"을 만든다 | E1-04 |
 | `data/mock/distractors.jsonl` | 다른 입사자 · 다른 업무에 관한 헷갈리는 메시지 (오탐 측정용) | E1-03 |
+| `data/mock_normal/` | 정상 온보딩 비교 케이스(합성 가명 하윤슬). 규칙 증거 조건에서 합성해 막힘 없이 기한 안에 끝난다. 측정이 아니라 기준선 — `--mock data/mock_normal --out out/replay/normal` (data/README) | E1-06 |
 | `data/ground_truth/chae_daon_2026-11-23.csv` | `scripts/build_ground_truth.py` 가 03의 4절 표를 옮김 | E1-05 |
 
 ### 만드는 방식 (scripts/build_mock_events.py)

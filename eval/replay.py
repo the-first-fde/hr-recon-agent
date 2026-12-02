@@ -395,6 +395,9 @@ def _arguments(argv):
                     help="지식 폴더 (pipeline 판정에는 필수, 기준선은 없으면 freshness 생략)")
     ap.add_argument("--decisions", type=Path, default=ROOT / DEFAULT_DECISIONS,
                     help="담당자의 반영하지 않음 결정 JSONL")
+    ap.add_argument("--mock", type=Path,
+                    help="입력 폴더 (저장소 data/ 아래, 기본 data/mock). 다른 폴더면 --out 필수 "
+                         "(예: data/mock_normal 정상 비교 케이스, E1-06)")
     return ap.parse_args(argv)
 
 
@@ -436,9 +439,18 @@ def main(argv: list[str] | None = None) -> int:
         print("--decisions 는 저장소 data/ 아래 경로여야 합니다", file=sys.stderr)
         return 1
 
-    mock = ROOT / "data" / "mock"
+    default_mock = ROOT / "data" / "mock"
+    mock = (args.mock or default_mock).resolve()
+    if not mock.is_relative_to((ROOT / "data").resolve()):
+        print("--mock 은 저장소 data/ 아래 경로여야 합니다", file=sys.stderr)
+        return 1
+    if mock != default_mock.resolve() and args.out is None:
+        # 채다온 측정 폴더(out/replay/<runner>)를 다른 케이스 결과로 덮지 않는다
+        print("--mock 을 바꾸면 --out 을 함께 주어야 합니다", file=sys.stderr)
+        return 1
     if not (mock / "cases.json").exists():
-        print("data/mock 이 없습니다 → python scripts/build_mock_events.py", file=sys.stderr)
+        print(f"{args.mock or 'data/mock'} 가 없습니다 → python scripts/build_mock_events.py · build_normal_case.py",
+              file=sys.stderr)
         return 1
     if args.end < args.start:
         print("--to 가 --from 보다 앞입니다", file=sys.stderr)
