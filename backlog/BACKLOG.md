@@ -66,8 +66,6 @@
 - [ ] **E4-07** 검색 · 컨텍스트 검증 (이슈 #27) — `eval/retrieval_eval.py`. 합성 모드: Recall@K · 후보 누락(라벨은 검색이 끝난 뒤에만 읽음). 로컬 모드: 08-10 ~ 11-23 매일 `retrieve` · `build_context` 의 DM · `code_only` · 미래 · 타 케이스 · 정답 누출 0건, 컨텍스트 글자 수(토큰 대신) · 인용 근거성. 판정 · LLM 호출 없음. E8-04 문단 검색은 PR #69 병합 뒤 같은 실행기에 추가
 - [ ] **E4-08** 매퍼 후보 이름을 그날 양식 판 문구로 — 지금은 규칙 `title`(최신 판 문구)을 후보 이름으로 준다. v3 케이스의 09-02 「PC 보안 초대 메일」 글이 v3.1 문구(PC 보안 줄 삭제 뒤)의 ON-31 과 이어지지 않아 실측에서 놓침 (E4-03 실측). 판별 항목 이름을 지식에서 읽어 후보에 쓴다. E5-04 매퍼 연결과 함께
 - [ ] **E4-10** 정답 표지 목록 한 곳으로 — `retriever.has_answer_markers` 와 `eval/retrieval_eval.py:211` 이 표지 문자열(`labels` · `ground_truth`)을 따로 적는다. `drafter.ANSWER_MARKERS` 를 가져다 써서 drafter · freshness · retriever · 평가가 한 정의가 되게 하고 `is` 테스트로 고정한다 (#88 리뷰 후속, 이종은)
-- [ ] **E4-11** 근사 행 후보 이름에서 최신 판 문구 빼기 — 「항목」이 빈 근사 행(v3 ON-03 · ON-31 · v3.1 ON-46)은 `item_name` 이 「규칙 제목(최신 판 문구) · 이 판: 요약」을 만들어, ON-31 한 이름에 「PC 보안 없음(v3.1)」과 「있음(v3)」이 같이 들어가고 ON-46 에 v3.2 「보안」이 앞선다. 근사 행은 그 판 요약만 쓴다. E4-09 `no_candidate` 원인 후보라 그 실측 전에 (#91 리뷰 P2 ①, 이종은)
-- [ ] **E4-12** 양식 표 열 이름 · 줄 파싱 한 곳으로 — `pipeline.item_name` 의 칸 나누기가 `reflection.row_cells` 와 같은 일을 하고, 「항목」 · 「이 판 내용(변경기록 요약)」 문자열이 pipeline 에 따로 있다(reflection 은 #94 에서 `TITLE_FIELD` 상수 · `FIELDS` 고정 테스트). 열 이름이 바뀌면 후보 이름이 조용히 규칙 제목으로 기운다. `row_cells` 를 `drafter.template_rows` 옆으로 옮기고 pipeline 도 `TITLE_FIELD` · `VERSION_SUMMARY_FIELD` 를 쓰게 한다 (#91 리뷰 P3 · #94 리뷰 P3, 이종은)
 
 ## E5 평가 (박정현 · 12-02)
 
