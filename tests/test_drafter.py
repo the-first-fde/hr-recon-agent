@@ -129,7 +129,7 @@ def test_drafter_success_metadata(kb):
     outcome = Drafter(client, max_attempts=2).draft(
         kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0])
     assert len(outcome.drafts) == 1 and outcome.attempts == 1
-    assert outcome.model == client.model and outcome.prompt_version == "draft_change.v3"
+    assert outcome.model == client.model and outcome.prompt_version == "draft_change.v4"
 
 
 def test_cache_roundtrip_miss_and_model_isolation(tmp_path):
@@ -145,7 +145,7 @@ def test_cache_roundtrip_miss_and_model_isolation(tmp_path):
     with pytest.raises(LookupError):
         CachedClient(None, directory, model="other").complete("system", "user")
     metadata = json.loads(next(directory.glob("*.json")).read_text(encoding="utf-8"))
-    assert metadata["model"] == client.model and metadata["prompt_version"] == "draft_change.v3"
+    assert metadata["model"] == client.model and metadata["prompt_version"] == "draft_change.v4"
     assert "user" not in metadata and "system" not in metadata
 
 
@@ -371,12 +371,12 @@ def test_r2_invalid_envelope_never_enters_cache(tmp_path, response):
     assert not list(cached.cache_dir.glob("*.json"))
 
 
-def test_r3_prompt_v3_few_shots_are_in_s2_and_validate(kb):
+def test_r3_prompt_v4_few_shots_are_in_s2_and_validate(kb):
     import recon.drafter as module
     from pathlib import Path
     source, template = kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0]
     system, user = build_draft_context(source, template)
-    assert module.PROMPT_VERSION == "draft_change.v3"
+    assert module.PROMPT_VERSION == "draft_change.v4"
     assert "코드 펜스 없이 JSON 객체 하나만" in system
     examples = json.loads(user.split("[S2: Few-shot Examples]\n", 1)[1].split("\n\n[S4:", 1)[0])
     assert len(examples) == 2
@@ -563,6 +563,121 @@ def test_r4_noncanonical_and_duplicate_keywords_are_rejected(kb, words):
     valid, rejected = validate_drafts(DraftResult(drafts=[r3_add(words)]),
                                       kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0])
     assert valid == () and rejected == ((1, "keywords_format"),)
+
+
+_V4_REPLACEMENTS = (
+    ("목적: 허용된 근거 지식과 현재 양식 행을 비교해 수정 초안 후보만 제시한다.",
+     "목적: S5는 새로 시행되는 회사 규칙이다. 규칙 문서가 양식을 고치라고 직접 말하지 않아도, "
+     "온보딩 양식이 이 규칙을 따르려면 바뀌어야 하는 곳(빠진 안내 · 확인 단계, "
+     "규칙과 어긋나거나 보강이 필요한 기존 행)을 찾아 수정 초안 후보로 제시한다."),
+    ("근거가 없으면 drafts를 비운다.",
+     "후보마다 S5의 근거 문장이 있어야 한다. 양식과 관련된 규칙이 없을 때만 drafts를 비운다."),
+)
+
+
+_V4_C1_INSTRUCTIONS = (
+    "modify의 fields에는 proposed가 들어갈 칸 하나만 쓴다. 기존 행에 지킬 점 · 주의 사항을 "
+    "덧붙이는 보강이면 완료 기준을 바꾸지 않고 메모 성격의 칸에 덧붙인다.",
+    "판마다 바뀌는 변경 요약 칸은 fields에 쓰지 않는다.",
+    "new_item의 keywords는 담당자가 제목을 다르게 적어도 남을 주제어 1 ~ 2개만 고른다. "
+    "수단 · 절차 · 담당자 이름은 쓰지 않는다.",
+)
+
+
+def test_v4_prompt_changes_only_approved_sentences():
+    from pathlib import Path
+    import recon.drafter as module
+    prompt_dir = Path(module.__file__).resolve().parents[2] / "prompts"
+    assert module.PROMPT_VERSION == "draft_change.v4"
+    for version in (1, 2, 3, 4):
+        assert (prompt_dir / f"draft_change.v{version}.md").is_file()
+    previous = (prompt_dir / "draft_change.v3.md").read_text(encoding="utf-8")
+    current = (prompt_dir / "draft_change.v4.md").read_text(encoding="utf-8")
+    expected = previous
+    for old, new in _V4_REPLACEMENTS:
+        assert previous.count(old) == 1
+        expected = expected.replace(old, new)
+        assert new in current and old not in current
+    anchor = "fields 열 이름은 S6 headers 값 그대로 쓴다.\n"
+    expected = expected.replace(anchor, anchor + "\n".join(_V4_C1_INSTRUCTIONS) + "\n")
+    assert current == expected
+    marker = "[S2: Few-shot Examples]"
+    assert current.count(marker) == 1
+    instructions, examples = current.split(marker)
+    assert examples == previous.split(marker)[1]
+    for forbidden in ("v3.1", "v3.2", "AI", "보안", "ON-"):
+        assert forbidden not in instructions
+
+
+def test_v4_context_uses_approved_instructions(kb):
+    system, user = build_draft_context(
+        kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0])
+    for old, new in _V4_REPLACEMENTS:
+        assert new in system and old not in system
+    for instruction in _V4_C1_INSTRUCTIONS:
+        assert instruction in system
+    slots = [part.split("]", 1)[0] for part in user.split("[") if part.startswith("S")]
+    assert slots == ["S2: Few-shot Examples", "S4: Authorized History",
+                     "S5: Retrieved Knowledge", "S6: Redacted Input"]
+    assert system.index("[S1:") < system.index("[S3:")
+
+
+def test_v4_cache_misses_v3_key_and_metadata(tmp_path, monkeypatch):
+    import recon.drafter as module
+    directory = tmp_path / "data/mock/llm_cache"
+    inner = FakeClient()
+    cached = CachedClient(inner, directory)
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "PROMPT_VERSION", "draft_change.v3")
+        cached.complete("system", "user")
+    legacy_path, = directory.glob("*.json")
+    offline = CachedClient(None, directory, model=inner.model)
+    with pytest.raises(LookupError):
+        offline.complete("system", "user")
+    cached.complete("system", "user")
+    current_path, = set(directory.glob("*.json")) - {legacy_path}
+    metadata = json.loads(current_path.read_text(encoding="utf-8"))
+    assert metadata["prompt_version"] == "draft_change.v4"
+    assert offline.complete("system", "user") == inner.response
+    metadata["prompt_version"] = "draft_change.v3"
+    current_path.write_text(json.dumps(metadata), encoding="utf-8")
+    with pytest.raises(LookupError):
+        offline.complete("system", "user")
+    assert len(inner.calls) == 2
+
+
+
+def test_c1_version_summary_constant_matches_builder():
+    from recon.drafter import VERSION_SUMMARY_FIELD
+    from scripts.build_knowledge import SUMMARY
+    assert VERSION_SUMMARY_FIELD == SUMMARY == "이 판 내용(변경기록 요약)"
+
+
+@pytest.mark.parametrize("method", ["field_contains", "field_values"])
+@pytest.mark.parametrize("has_summary_header", [True, False])
+def test_c1_summary_field_is_rejected_with_specific_reason(kb, method, has_summary_header):
+    template = kb.get("onboarding-checklist")[0]
+    if has_summary_header:
+        template = template.model_copy(update={"body": template.body.replace(
+            "| 담당 |", "| 담당 | 이 판 내용(변경기록 요약) |")})
+    value = draft(check=check(method=method, fields={
+        "이 판 내용(변경기록 요약)": "safer setup", "제목": "safer setup"}))
+    valid, rejected = validate_drafts(
+        DraftResult(drafts=[value, draft()]), kb.get("sample-policy")[0], template)
+    assert valid == (DraftItem(**draft()),)
+    assert rejected == ((1, "version_summary_field"),)
+
+
+def test_c1_summary_rejection_uses_existing_drafter_log_flow(kb, caplog):
+    value = draft(check=check(fields={"이 판 내용(변경기록 요약)": "safer setup"}))
+    client = FakeClient(json.dumps({"drafts": [value, draft()]}))
+    outcome = Drafter(client).draft(
+        kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0])
+    assert outcome.drafts == (DraftItem(**draft()),)
+    assert outcome.rejected == ((1, "version_summary_field"),)
+    assert outcome.attempts == 1 and len(client.calls) == 1
+    assert "draft_rejected index=1 code=version_summary_field" in caplog.text
+    assert "safer setup" not in caplog.text
 
 
 def test_template_field_constants_match_knowledge_builder():
