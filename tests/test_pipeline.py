@@ -586,7 +586,7 @@ def candidate_name_case(**fields):
 
 @pytest.mark.parametrize("item_id,expected", [
     ("ON-01", "합성 종이별 접기"),
-    ("ON-02", "합성 규칙 제목 · 이 판: 합성 리본 색 고르기"),
+    ("ON-02", "합성 리본 색 고르기"),
     ("ON-03", "합성 규칙 제목"),
     ("ON-04", "합성 규칙 제목"),
 ])
@@ -632,7 +632,7 @@ def test_candidate_names_preserve_selection_signals_and_context(candidate_name_k
                                        "ON-31": frozenset({"blocker"})}
     assert selection.items[0].name == "합성 종이별 접기"
     assert selection.items[1].name == (
-        "합성 업무 · 이 판: 합성 실습: PC 보안 프로그램 초대 메일 카드 분류")
+        "합성 실습: PC 보안 프로그램 초대 메일 카드 분류")
     bundle = build_context(instructions="합성 매핑 연습", event=event, cases=[case],
                            candidates=selection.items, kb=candidate_name_knowledge,
                            query=RetrievalQuery(item_ids=("ON-31",)), history=[],
@@ -661,3 +661,25 @@ def test_candidate_name_change_preserves_judgment(candidate_name_knowledge):
     assert named.cases[0].items[0].mismatch == ["막힘 신호"]
     assert named_mapper.calls[0][1]["candidates"][0].name == "합성 종이별 접기"
     assert fallback_mapper.calls[0][1]["candidates"][0].name == "합성 업무"
+
+
+def test_item_name_summary_excludes_latest_rule_title(candidate_name_knowledge):
+    latest_title = "합성 미래 규칙 제목"
+    name = pipeline.item_name(candidate_name_knowledge, candidate_name_case(), "ON-02",
+                              date(2026, 9, 2), fallback=latest_title)
+    assert name == "합성 리본 색 고르기"
+    assert latest_title not in name
+
+
+@pytest.mark.parametrize("title,summary,expected", [
+    (r"합성 종이별 \| 종이배", "합성 요약", r"합성 종이별 \| 종이배"),
+    ("", r"합성 리본 \| 색 고르기", r"합성 리본 \| 색 고르기"),
+])
+def test_item_name_preserves_escaped_pipe_cells(candidate_name_knowledge, title, summary, expected):
+    from recon.knowledge import KnowledgeBase
+
+    template = candidate_name_knowledge.docs[0].model_copy(update={
+        "body": "| 항목ID | 기준일 | 항목 | 담당 | 이 판 내용(변경기록 요약) |\n"
+                f"| ON-01 | 합성 기준 \\| 날짜 | {title} | 합성 담당 | {summary} |\n"})
+    assert pipeline.item_name(KnowledgeBase((template,)), candidate_name_case(), "ON-01",
+                              date(2026, 9, 2), fallback="합성 미래 제목") == expected
