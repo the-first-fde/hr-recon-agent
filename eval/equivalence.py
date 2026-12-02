@@ -96,20 +96,35 @@ def _checkout_roots() -> tuple[Path, ...]:
     return tuple(roots)
 
 
-def input_path(path: Path) -> Path:
-    """Allow reads only within this repository's registered checkouts."""
+def input_path(path: Path, *, missing_ok: bool = False) -> Path | None:
+    """Select input paths from checkout directory listings, never from the argument."""
     try:
         path = Path(path)
         if ".." in path.parts:
             raise ValueError("invalid_path")
-        real = os.path.realpath(path)
+        parts = Path(os.path.abspath(path)).parts
+        names = tuple(os.path.normcase(part) for part in parts)
         for checkout in _checkout_roots():
-            root = os.path.realpath(checkout)
-            if os.path.splitdrive(root)[0].lower() != os.path.splitdrive(real)[0].lower():
+            root = Path(os.path.abspath(checkout))
+            prefix = tuple(os.path.normcase(part) for part in root.parts)
+            if names[:len(prefix)] != prefix:
                 continue
-            if os.path.commonpath([root, real]) == root:
-                _no_links(path)
-                return Path(real)
+            current = root
+            for index in range(len(prefix), len(parts)):
+                with os.scandir(current) as entries:
+                    entry = next((entry for entry in entries
+                                  if os.path.normcase(entry.name) == names[index]), None)
+                if entry is None:
+                    if missing_ok and index == len(parts) - 1:
+                        return None
+                    raise ValueError("invalid_path")
+                current = Path(entry.path)
+                if entry.is_symlink() or (hasattr(current, "is_junction")
+                                          and current.is_junction()):
+                    raise ValueError("invalid_path")
+            # Retain rejection of links inside input directories as well.
+            _no_links(current)
+            return current
     except (ValueError, OSError):
         pass
     raise ValueError("invalid_path") from None
@@ -133,17 +148,19 @@ def output_path(path: Path) -> Path:
 
 
 def input_fingerprints(mock_dir: Path, rules_path: Path, cache_dir: Path,
-                       decisions: Path) -> dict:
-    mock_dir, rules_path, cache_dir, decisions = (
-        input_path(path) for path in (mock_dir, rules_path, cache_dir, decisions))
-    files = sorted(cache_dir.glob("*.json"))
+                       decisions: Path | None) -> dict:
+    mock_dir = input_path(mock_dir)
+    rules_path = input_path(rules_path)
+    cache_dir = input_path(cache_dir, missing_ok=True)
+    decisions = input_path(decisions, missing_ok=True) if decisions is not None else None
+    files = sorted(cache_dir.glob("*.json")) if cache_dir is not None else []
     return {
         **{name: _file_hash(mock_dir / name) for name in
            ("cases.json", "events.jsonl", "distractors.jsonl", "checklist.jsonl")},
         "rules": _file_hash(rules_path),
         "cache": text_hash("".join(input_path(p).read_text(encoding="utf-8") for p in files))[:12],
         "cache_count": len(files), "model": DRAFT_MODEL, "prompt_version": PROMPT_VERSION,
-        "decisions": _file_hash(decisions) if decisions.exists() else text_hash("")[:12],
+        "decisions": _file_hash(decisions) if decisions is not None else text_hash("")[:12],
     }
 
 
@@ -337,7 +354,8 @@ def _data_run(collector, rules, kb, at, prev, client, decisions, last_run, rules
     expected = _unlinked_attempts(collector, kb, at, prev, last_run)
     doc = build_freshness(collector, rules, kb, at, prev=prev, drafter=drafter,
                           runner="pipeline", rules_version=rules_version,
-                          decisions=load_decisions(decisions, at), last_run=last_run)
+                          decisions=load_decisions(decisions, at) if decisions is not None else {},
+                          last_run=last_run)
     if doc:
         expected.update((s.knowledge.doc_id, s.knowledge.version) for s in doc.signals
                         if s.judgement == "확정" and s.knowledge)
@@ -375,7 +393,7 @@ def compare_case(case_id: str, *, mock_dir: Path, knowledge_dir: Path, out_root:
     snapshots = input_path(snapshots) if snapshots is not None else None
     baseline = input_path(baseline) if baseline is not None else None
     decisions = decisions if decisions is not None else mock_dir / "decisions.jsonl"
-    decisions = input_path(decisions)
+    decisions = input_path(decisions, missing_ok=True)
     if case_id == "S5":
         out_root.mkdir(parents=True, exist_ok=True)
         decisions = out_root / "decisions.jsonl"
@@ -471,7 +489,8 @@ def compare_case(case_id: str, *, mock_dir: Path, knowledge_dir: Path, out_root:
             errors.append({"side": "data", "code": error.code})
         try:
             notion_path = run_live(active, out_root / "runs", collector, rules,
-                                   Drafter(notion_client), decisions, rules_version=rules_version)
+                                   Drafter(notion_client), decisions if decisions is not None else {},
+                                   rules_version=rules_version)
             notion_doc = read_freshness(notion_path) if notion_path else None
         except LiveRunError as error:
             errors.append({"side": "notion", "code": error.code})
@@ -594,7 +613,7 @@ def compare_clients(*, mock_dir: Path, knowledge_dir: Path, out_root: Path,
     knowledge_dir = input_path(knowledge_dir)
     rules_path = input_path(rules_path)
     cache = mock_dir / "llm_cache"
-    decisions = mock_dir / "decisions.jsonl"
+    decisions = input_path(mock_dir / "decisions.jsonl", missing_ok=True)
     inputs = input_fingerprints(mock_dir, rules_path, cache, decisions)
     inputs["knowledge"] = _digest(kms_view(load_knowledge(knowledge_dir)))[:12]
     report = CaseReport("S1-client", inputs=inputs,
@@ -622,7 +641,8 @@ def compare_clients(*, mock_dir: Path, knowledge_dir: Path, out_root: Path,
             try:
                 doc = build_freshness(collector, rules, kb, at, prev=previous[index],
                     drafter=drafter, runner="pipeline", rules_version=rules_version,
-                    decisions=load_decisions(decisions, at), last_run=last_run)
+                    decisions=load_decisions(decisions, at) if decisions is not None else {},
+                    last_run=last_run)
                 expected = _unlinked_attempts(collector, kb, at, previous[index], last_run)
                 if doc:
                     expected.update((s.knowledge.doc_id, s.knowledge.version) for s in doc.signals

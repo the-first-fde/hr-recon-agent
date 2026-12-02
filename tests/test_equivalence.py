@@ -709,6 +709,8 @@ def test_input_path_parses_git_checkout_roots(tmp_path, monkeypatch, current):
         (admin / "gitdir").write_text(str(checkout / ".git") + "\n", encoding="utf-8")
     monkeypatch.setattr(eq, "ROOT", main if current == "main" else work)
     for checkout in (main, work, sibling):
+        (checkout / "data").mkdir()
+        (checkout / "data" / "sample").write_text("synthetic", encoding="utf-8")
         assert eq.input_path(checkout / "data" / "sample") == checkout / "data" / "sample"
     with pytest.raises(ValueError, match="^invalid_path$"):
         eq.input_path(tmp_path / "unregistered" / "data")
@@ -800,3 +802,202 @@ def test_live_client_cli_rejects_knowledge_before_reading(inputs, tmp_path, monk
     assert eq.main(["--step", "client", "--live", "--knowledge",
                     str(unsafe_client_path(tmp_path, kind)), "--out", str(out / "live")]) == 2
     assert capsys.readouterr().out.strip() == "equivalence: comparison_failed"
+
+
+@pytest.mark.parametrize("missing_ok", [False, True])
+@pytest.mark.parametrize("suffix", ["absent", "absent/file"])
+def test_input_path_missing_only_final_component(tmp_path, monkeypatch, missing_ok, suffix):
+    monkeypatch.setattr(eq, "_checkout_roots", lambda: (tmp_path,))
+    if missing_ok and suffix == "absent":
+        assert eq.input_path(tmp_path / suffix, missing_ok=True) is None
+    else:
+        with pytest.raises(ValueError, match="^invalid_path$"):
+            eq.input_path(tmp_path / suffix, missing_ok=missing_ok)
+
+
+@pytest.mark.parametrize("fold_case", [False, True])
+def test_input_path_matches_listing_with_normcase(tmp_path, monkeypatch, fold_case):
+    root = tmp_path / "Checkout"
+    folder = root / "Data"
+    folder.mkdir(parents=True)
+    actual = folder / "Sample.txt"
+    actual.write_text("synthetic", encoding="utf-8")
+    monkeypatch.setattr(eq, "_checkout_roots", lambda: (root,))
+    if fold_case:
+        monkeypatch.setattr(eq.os.path, "normcase", lambda value: str(value).lower())
+    requested = tmp_path / "CHECKOUT" / "DATA" / "SAMPLE.TXT"
+    if fold_case:
+        assert eq.input_path(requested) == actual
+    else:
+        with pytest.raises(ValueError, match="^invalid_path$"):
+            eq.input_path(requested)
+
+
+def test_input_path_does_not_resolve_argument(tmp_path, monkeypatch):
+    path = tmp_path / "sample"
+    path.write_text("synthetic", encoding="utf-8")
+    monkeypatch.setattr(eq, "_checkout_roots", lambda: (tmp_path,))
+    monkeypatch.setattr(eq.os.path, "realpath", lambda *a, **k: pytest.fail("argument resolved"))
+    assert eq.input_path(path) == path
+
+
+@pytest.mark.parametrize("missing_ok", [False, True])
+@pytest.mark.parametrize("target_exists", [False, True])
+def test_input_path_rejects_middle_symlink(tmp_path, monkeypatch, missing_ok, target_exists):
+    root = tmp_path / "checkout"
+    root.mkdir()
+    target = root / "target"
+    if target_exists:
+        target.mkdir()
+        (target / "file").write_text("synthetic", encoding="utf-8")
+    (root / "link").symlink_to(target, target_is_directory=True)
+    monkeypatch.setattr(eq, "_checkout_roots", lambda: (root,))
+    with pytest.raises(ValueError, match="^invalid_path$"):
+        eq.input_path(root / "link" / "file", missing_ok=missing_ok)
+
+
+def test_missing_decisions_keep_empty_fingerprint_and_comparison(inputs):
+    mock, knowledge, rules, out = inputs
+    fingerprints = eq.input_fingerprints(mock, rules, mock / "llm_cache", mock / "decisions.jsonl")
+    assert fingerprints["decisions"] == eq.text_hash("")[:12]
+    report = eq.compare_case("S2", mock_dir=mock, knowledge_dir=knowledge,
+                             rules_path=rules, out_root=out / "missing-decisions")
+    assert report.boundaries["B5"]["status"] == "equal"
+    assert report.boundaries["B7"]["status"] == "equal"
+
+
+def test_file_hash_reads_only_selected_path(tmp_path, monkeypatch):
+    selected = tmp_path / "selected"
+    selected.write_text("synthetic\r\n", encoding="utf-8", newline="")
+    monkeypatch.setattr(eq, "input_path", lambda path: selected)
+    assert eq._file_hash(tmp_path / "unselected") == eq.text_hash("synthetic\n")[:12]
+
+
+def test_fingerprints_and_compare_use_selected_inputs(inputs, tmp_path, monkeypatch):
+    mock, knowledge, rules, out = inputs
+    select = eq.input_path
+    requested = tmp_path / "unselected"
+    redirects = {requested / "mock": mock, requested / "knowledge": knowledge,
+                 requested / "rules": rules, requested / "cache": mock / "llm_cache",
+                 requested / "decisions": mock / "decisions.jsonl"}
+
+    def selected(path, *, missing_ok=False):
+        return select(redirects.get(path, path), missing_ok=missing_ok)
+
+    monkeypatch.setattr(eq, "input_path", selected)
+    fingerprints = eq.input_fingerprints(requested / "mock", requested / "rules",
+                                        requested / "cache", requested / "decisions")
+    assert fingerprints == eq.input_fingerprints(mock, rules, mock / "llm_cache", None)
+    report = eq.compare_case("S2", mock_dir=requested / "mock",
+                             knowledge_dir=requested / "knowledge", rules_path=requested / "rules",
+                             decisions=requested / "decisions", out_root=out / "selected")
+    assert report.boundaries["B5"]["status"] == "equal"
+    assert report.boundaries["B7"]["status"] == "equal"
+
+
+def test_synthetic_snapshots_load_only_selected_knowledge(inputs, tmp_path, monkeypatch):
+    _, knowledge, _, out = inputs
+    select = eq.input_path
+    requested = tmp_path / "unselected"
+    monkeypatch.setattr(eq, "input_path", lambda path: select(knowledge if path == requested else path))
+    folders = eq.build_synthetic_snapshots(requested, out / "selected", [instant()])
+    assert len(folders) == 1
+    assert (folders[0] / "manifest.json").is_file()
+
+
+def test_main_passes_only_selected_inputs(inputs, tmp_path, monkeypatch):
+    mock, knowledge, _, out = inputs
+    snapshots = tmp_path / "snapshots"
+    (snapshots / "observation").mkdir(parents=True)
+    (snapshots / "observation" / "manifest.json").write_text("{}", encoding="utf-8")
+    requested = tmp_path / "unselected"
+    redirects = {requested / "mock": mock, requested / "knowledge": knowledge,
+                 requested / "snapshots": snapshots}
+    select = eq.input_path
+    monkeypatch.setattr(eq, "input_path", lambda path: select(redirects.get(path, path)))
+    calls = []
+
+    def compare(case, **kwargs):
+        calls.append(kwargs)
+        assert kwargs["mock_dir"] == mock
+        assert kwargs["knowledge_dir"] == knowledge
+        assert kwargs["snapshots"] == snapshots
+        return eq.CaseReport(case)
+
+    monkeypatch.setattr(eq, "compare_case", compare)
+    assert eq.main(["--case", "S6", "--mock", str(requested / "mock"),
+                    "--knowledge", str(requested / "knowledge"),
+                    "--snapshots", str(requested / "snapshots"),
+                    "--out", str(out / "selected")]) == 0
+    assert len(calls) == 1
+
+
+@pytest.mark.usefixtures("langchain_runtime")
+@pytest.mark.parametrize("has_decisions", [False, True])
+def test_compare_clients_reads_selected_paths(inputs, tmp_path, monkeypatch, has_decisions):
+    mock, knowledge, rules, out = inputs
+    requested = tmp_path / "unselected-client"
+    decision_path = mock / "selected-decisions.jsonl"
+    if has_decisions:
+        decision_path.write_text("", encoding="utf-8", newline="\n")
+    redirects = {requested / "mock": mock, requested / "knowledge": knowledge,
+                 requested / "rules": rules, mock / "decisions.jsonl": decision_path}
+    select, load = eq.input_path, eq.load_decisions
+
+    def selected(path, *, missing_ok=False):
+        return select(redirects.get(path, path), missing_ok=missing_ok)
+
+    reads = []
+    def load_selected(path, at):
+        assert has_decisions and path == decision_path
+        reads.append(path)
+        return load(path, at)
+
+    monkeypatch.setattr(eq, "input_path", selected)
+    monkeypatch.setattr(eq, "load_decisions", load_selected)
+    report = eq.compare_clients(mock_dir=requested / "mock", knowledge_dir=requested / "knowledge",
+                                rules_path=requested / "rules", out_root=out / "selected-client",
+                                schedule=[instant()])
+    assert report.status == "equal"
+    assert len(reads) == (2 if has_decisions else 0)
+
+
+def test_client_main_passes_selected_paths(inputs, tmp_path, monkeypatch):
+    mock, knowledge, rules, out = inputs
+    requested = tmp_path / "unselected-client"
+    redirects = {requested / "mock": mock, requested / "knowledge": knowledge,
+                 requested / "rules": rules}
+    select = eq.input_path
+    monkeypatch.setattr(eq, "input_path", lambda path: select(redirects.get(path, path)))
+    calls = []
+    def compare(**kwargs):
+        assert kwargs["mock_dir"] == mock
+        assert kwargs["knowledge_dir"] == knowledge
+        assert kwargs["rules_path"] == rules
+        calls.append(kwargs)
+        return eq.CaseReport("S1-client")
+    monkeypatch.setattr(eq, "compare_clients", compare)
+    assert eq.main(["--step", "client", "--mock", str(requested / "mock"),
+                    "--knowledge", str(requested / "knowledge"),
+                    "--rules", str(requested / "rules"), "--out", str(out / "selected-client")]) == 0
+    assert len(calls) == 1
+
+
+def test_live_client_main_loads_selected_knowledge(inputs, tmp_path, monkeypatch):
+    _, knowledge, _, out = inputs
+    requested = tmp_path / "unselected-client-knowledge"
+    select = eq.input_path
+    monkeypatch.setattr(eq, "input_path", lambda path: select(knowledge if path == requested else path))
+    reads = []
+    def load_selected(path):
+        assert path == knowledge
+        reads.append(path)
+        return KnowledgeBase((document(id="ga-procedure", kind="policy"),
+                              document(id="ai-security-guide", kind="policy"),
+                              document(version="v3"), document(version="v3.1")))
+    monkeypatch.setattr(eq, "load_knowledge", load_selected)
+    monkeypatch.setattr(eq, "compare_live_clients",
+                        lambda pairs, **kwargs: {"status": "equal", "calls": 4})
+    assert eq.main(["--step", "client", "--live", "--knowledge", str(requested),
+                    "--out", str(out / "selected-live")]) == 0
+    assert reads == [knowledge]
