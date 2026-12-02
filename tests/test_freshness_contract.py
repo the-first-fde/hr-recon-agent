@@ -81,12 +81,12 @@ def test_v32_story_across_days():
             *[("onboarding-checklist", "확정")] * 5, ("onboarding-page-template", "확인 필요"),
             ("security-training-page", "확인 필요")]
     assert {(r.name, r.item_id, r.due, r.status) for p in f18.proposals for r in p.retro} == {
-        ("채다온", None, None, "확인 필요")}
+        ("채다온", None, None, "확인 필요"), ("하윤슬", None, None, "확인 필요")}   # 소급 대상 2명 (docs/08 6절)
 
     new = {p.proposal_id: p.reflection.new_item_id for p in f19.proposals if p.check.method == "new_item"}
     assert sorted(new.values()) == ["ON-30", "ON-32"]
-    assert sorted((r.item_id, r.due, r.status) for p in f19.proposals for r in p.retro) == [
-        ("ON-30", date(2026, 11, 25), "반영됨"), ("ON-32", date(2026, 11, 25), "반영됨")]
+    assert sorted((r.name, r.item_id, r.due, r.status) for p in f19.proposals for r in p.retro) == [
+        (name, item, date(2026, 11, 25), "반영됨") for name in ("채다온", "하윤슬") for item in ("ON-30", "ON-32")]
     for f in (f18, f19, f23):
         # 원본을 볼 수 없는 곳은 「남음」으로 짐작하지 않는다. 사유는 E8-06 reflect 문구 그대로, 고칠 사람이 붙는다
         unsure = {p.target.doc_id: (p.target.owner, p.reflection.reason) for p in f.proposals

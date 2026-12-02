@@ -68,8 +68,9 @@ def test_retro_rows_before_and_after(src):
     assert {(r["항목"], r["체크리스트 반영"], r["기한"]) for r in before} == {("(새 항목, 번호 전)", "확인 필요", "미정")}
     assert all(r["이유"] for r in before)                                      # 확인 필요 이유를 그대로 보여 준다
     after = retro_rows(src.days[D19].proposals, {("E-15", "ON-32"): "진행 중 · 기한 11-25"})
-    assert [(r["항목"], r["체크리스트 반영"], r["진행 (온보딩 상태)"]) for r in after] == [
-        ("ON-30", "반영됨", ""), ("ON-32", "반영됨", "진행 중 · 기한 11-25")]
+    assert [(r["입사자"], r["항목"], r["체크리스트 반영"], r["진행 (온보딩 상태)"]) for r in after] == [
+        ("채다온 (E-15)", "ON-30", "반영됨", ""), ("채다온 (E-15)", "ON-32", "반영됨", "진행 중 · 기한 11-25"),
+        ("하윤슬 (S-01)", "ON-30", "반영됨", ""), ("하윤슬 (S-01)", "ON-32", "반영됨", "")]   # 진행은 케이스별로만 붙는다
 
 
 _EMPTY = {"item_id": None, "expect_present": None, "keywords": [], "fields": {}, "version": None, "text": None}

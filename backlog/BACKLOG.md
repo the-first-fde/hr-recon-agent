@@ -77,7 +77,7 @@
 - [x] **E5-01** `eval/replay.py` — 08-10 ~ 11-23 매일 18:00 실행, 날짜별 `status.json` · `manifest.json` · `bundle.json`. `MockCollector` 구현. 판정기별 폴더 `out/replay/<runner>/`, 엔진이 기본이고 기준선(`eval/baseline.py`, 체크박스만 믿음)은 `--runner baseline` 으로 명시
 - [x] **E5-04** (PR #79) 엔진 · 매퍼로 리플레이 (이슈 #31) — `pipeline.run`(E3-06) · 매퍼(E4-01)가 붙으면 `python -m eval.replay` 로 전체 기간을 다시 돌리고 뷰어 · 채점 확인
 - [x] **E5-02** `eval/score.py` — 지표 M1~M5 (docs/05_evaluation.md 3절) → `out/score.json` · `out/score.md`. 실측(main `3ec8012`, 11-23): 엔진 M1 54/56 · 자동 37/37, 기준선 45/56 · 30/37. 엔진만 틀린 2건은 관측 불가(ON-15 · ON-38). 측정 조건 검사는 최신화 채점과 같은 `replay_conditions` (박정현 · 12-02)
-- [x] **E5-03** 데모 장면 — 시연 영상 콘티(v3.2 전사 보안 수칙 메일 → 고칠 곳 7(체크리스트 양식 5 · 온보딩 페이지 양식 1 · 규정 페이지 1) · 소급 1 → 사람이 수정 → 반영 확인). 기존 09-03 ON-38 장면은 DM 제외(S4)로 쓰지 않는다
+- [x] **E5-03** 데모 장면 — 시연 영상 콘티(v3.2 전사 보안 수칙 메일 → 고칠 곳 7(체크리스트 양식 5 · 온보딩 페이지 양식 1 · 규정 페이지 1) · 소급 2(채다온 · 하윤슬) → 사람이 수정 → 반영 확인). 기존 09-03 ON-38 장면은 DM 제외(S4)로 쓰지 않는다
 - [ ] **E5-05** RAG · Context 비교 평가 (이슈 #32) — 같은 모델 · 입력 · 기간으로 기준선 / 규칙만 / 매퍼 / 지식 매퍼를 비교한다. P0 · P1 뒤 추가 실험, 시연 필수 아님
 - [x] **E5-06** 판정 날짜 KST 통일 (#62 리뷰) — `recon.clock.kst_date()` 하나로: `MockCollector.cases` · 체크리스트 날짜와 정렬, 기준선, 뷰어, 계약 검증(`ItemStatus` · `FreshnessFile`). `pipeline` · `judge` 쪽은 #60 에서 같은 기준
 - [x] **E5-07** 초안 캐시 미스를 실행 조건에 남김 (#79 후속) — `--drafter cached` 에서 저장된 초안이 없던 지식 개정은 제안 0건으로 조용히 지나갔다. `Drafter.cache_misses` 를 세어 `run.json` `limits` 에 `draft_cache_miss` 로 남기고, 채점기가 그 실행을 기능 검증용으로 본다

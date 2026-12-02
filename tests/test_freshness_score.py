@@ -20,7 +20,12 @@ V32 = "2026-11-18"
 
 
 def sample(day: str):
-    return read_freshness(SAMPLES / day / "freshness.json")
+    """샘플에서 채점 정답(데이터팩: 채다온) 밖의 합성 비교 케이스 하윤슬(S-01) 소급은 뺀다.
+    샘플의 소급 대상 2명은 화면 기준값이고, 실제 채다온 리플레이 결과에는 S-01 이 나오지 않는다."""
+    doc = read_freshness(SAMPLES / day / "freshness.json")
+    for i, p in enumerate(doc.proposals):
+        doc.proposals[i] = p.model_copy(update={"retro": [r for r in p.retro if r.case_id != "S-01"]})
+    return doc
 
 
 AFTER = {"ON-30": "합성: 「보안 수칙 · AI 사용 기준」 안내", "ON-32": "합성: 보안 수칙 공지 읽음 회신"}
