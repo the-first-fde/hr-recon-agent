@@ -380,3 +380,144 @@ def test_reference_mock_full_replay_bytes_unchanged(workspace, monkeypatch):
     assert run(source, workspace / 'after') == before
     assert run(target, workspace / 'copied') == before
     assert input_hashes() == original
+
+
+@pytest.fixture
+def publish_scenario(workspace, monkeypatch):
+    args = cli(workspace)
+    obs = observation()
+    for case in allowlist().cases:
+        obs.values['employees'][case.name]['고용 형태'] = p.NotionValue(None)
+    async def fake_probe(_):
+        return obs
+    monkeypatch.setattr(r, 'probe_live', fake_probe)
+    targets = [workspace / 'data' / name for name in ('mock_notion', 'mock_normal_notion')]
+    for index, target in enumerate(targets):
+        target.mkdir()
+        (target / 'old.txt').write_text(f'previous-{index}\n', encoding='utf-8')
+    report = workspace / 'out/e829/summary.json'
+    report.parent.mkdir(parents=True)
+    report.write_text('previous-summary\n', encoding='utf-8')
+    return args, targets, report
+
+
+def tree_bytes(folder):
+    return {str(path.relative_to(folder)): path.read_bytes() for path in folder.rglob('*') if path.is_file()}
+
+
+@pytest.mark.parametrize('first_existed', [True, False])
+def test_second_publish_failure_restores_first_input(publish_scenario, monkeypatch, capsys, first_existed):
+    args, targets, report = publish_scenario
+    if not first_existed:
+        (targets[0] / 'old.txt').unlink()
+        targets[0].rmdir()
+    before = [tree_bytes(target) for target in targets]
+    original_publish = r._publish
+    def fail_second(work, target):
+        if target == targets[1]:
+            assert (targets[0] / 'events.jsonl').exists()
+            raise OSError('PRIVATE_SECOND_PUBLISH_FAILURE')
+        original_publish(work, target)
+    monkeypatch.setattr(r, '_publish', fail_second)
+    assert r.main(args) == 2
+    assert [tree_bytes(target) for target in targets] == before
+    assert targets[0].exists() == first_existed
+    assert report.read_text(encoding='utf-8') == 'previous-summary\n'
+    assert not list(targets[0].parent.glob('.e829-*'))
+    assert capsys.readouterr().err == 'notion_replay_input_failed\n'
+
+
+def test_summary_stage_failure_happens_before_any_input_publish(publish_scenario, monkeypatch, capsys):
+    args, targets, report = publish_scenario
+    before = [tree_bytes(target) for target in targets]
+    calls = []
+    original_publish = r._publish
+    def track_publish(work, target):
+        calls.append(target)
+        original_publish(work, target)
+    def fail_summary(*args):
+        raise OSError('PRIVATE_SUMMARY_WRITE_FAILURE')
+    monkeypatch.setattr(r, '_publish', track_publish)
+    monkeypatch.setattr(r, '_atomic_text', fail_summary)
+    assert r.main(args) == 2
+    assert [tree_bytes(target) for target in targets] == before
+    assert calls == []
+    assert report.read_text(encoding='utf-8') == 'previous-summary\n'
+    assert not list(targets[0].parent.glob('.e829-*'))
+    assert not list(report.parent.glob('.e829-*'))
+    assert capsys.readouterr().err == 'notion_replay_input_failed\n'
+
+
+def test_summary_replace_failure_rolls_back_both_inputs(publish_scenario, monkeypatch, capsys):
+    args, targets, report = publish_scenario
+    before = [tree_bytes(target) for target in targets]
+    original_replace = r.os.replace
+    def fail_summary_replace(source, destination):
+        if Path(destination) == report:
+            raise OSError('PRIVATE_SUMMARY_REPLACE_FAILURE')
+        original_replace(source, destination)
+    monkeypatch.setattr(r.os, 'replace', fail_summary_replace)
+    assert r.main(args) == 2
+    assert [tree_bytes(target) for target in targets] == before
+    assert report.read_text(encoding='utf-8') == 'previous-summary\n'
+    assert not list(targets[0].parent.glob('.e829-*'))
+    assert not list(report.parent.glob('.e829-*'))
+    assert capsys.readouterr().err == 'notion_replay_input_failed\n'
+
+
+def test_rollback_failure_returns_fixed_code_and_keeps_previous_backup(publish_scenario, monkeypatch, capsys):
+    args, targets, report = publish_scenario
+    original_publish, original_exchange = r._publish, r._exchange
+    exchanges = []
+    def fail_second(work, target):
+        if target == targets[1]:
+            raise OSError('PRIVATE_SECOND_PUBLISH_FAILURE')
+        original_publish(work, target)
+    def fail_rollback(left, right):
+        exchanges.append((left, right))
+        if len(exchanges) > 1:
+            raise OSError('PRIVATE_ROLLBACK_FAILURE')
+        original_exchange(left, right)
+    monkeypatch.setattr(r, '_publish', fail_second)
+    monkeypatch.setattr(r, '_exchange', fail_rollback)
+    assert r.main(args) == 2
+    assert len(exchanges) == 2
+    assert (exchanges[0][0] / 'old.txt').read_text(encoding='utf-8') == 'previous-0\n'
+    assert (targets[1] / 'old.txt').read_text(encoding='utf-8') == 'previous-1\n'
+    assert report.read_text(encoding='utf-8') == 'previous-summary\n'
+    assert capsys.readouterr().err == 'notion_replay_input_failed\n'
+
+
+def test_success_stages_summary_before_publish_and_replaces_it_last(publish_scenario, monkeypatch):
+    args, targets, report = publish_scenario
+    original_publish = r._publish
+    calls = []
+    def check_publish(work, target):
+        staged = list(report.parent.glob('.e829-summary-*/summary.json'))
+        assert len(staged) == 1
+        assert set(json.loads(staged[0].read_text(encoding='utf-8'))) == {'primary', 'normal'}
+        assert report.read_text(encoding='utf-8') == 'previous-summary\n'
+        calls.append(target)
+        original_publish(work, target)
+    monkeypatch.setattr(r, '_publish', check_publish)
+    assert r.main(args) == 0
+    assert calls == targets
+    for target in targets:
+        assert (target / 'events.jsonl').read_bytes() == b''
+        assert not (target / 'old.txt').exists()
+    assert json.loads(report.read_text(encoding='utf-8'))['primary']['removed_count'] == 1
+    assert not list(targets[0].parent.glob('.e829-*'))
+    assert not list(report.parent.glob('.e829-*'))
+
+
+def test_directory_at_summary_path_is_rejected_before_publish(publish_scenario, monkeypatch):
+    args, targets, report = publish_scenario
+    before = [tree_bytes(target) for target in targets]
+    report.unlink()
+    report.mkdir()
+    def forbidden_publish(*args):
+        pytest.fail('invalid summary path must be rejected before publishing')
+    monkeypatch.setattr(r, '_publish', forbidden_publish)
+    assert r.main(args) == 2
+    assert [tree_bytes(target) for target in targets] == before
+    assert report.is_dir()

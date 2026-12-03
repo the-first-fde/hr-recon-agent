@@ -194,6 +194,20 @@ def build_input(mock_dir, out_dir, empty_titles, as_of) -> Summary:
             shutil.rmtree(work)
 
 
+def _rollback(published):
+    """게시 역순으로 복구하며, 복구 실패 시 이전 내용이 든 작업 폴더를 남긴다."""
+    retained = set()
+    for work, target, existed in reversed(published):
+        try:
+            if existed:
+                _publish(_select_input(work), target)
+            else:
+                os.replace(_destination(target), work)
+        except (ValueError, OSError, TypeError, AttributeError):
+            retained.add(work)
+    return retained
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--allowlist', type=Path, required=True)
@@ -203,9 +217,14 @@ def main(argv=None):
     parser.add_argument('--as-of', type=date.fromisoformat)
     args = parser.parse_args(argv)
     staged = []
+    published = []
+    retained = set()
+    report_work = None
     try:
         report_dir = _output(args.out_summary)
         report = _output(report_dir / 'summary.json')
+        if report.exists() and not report.is_file():
+            raise ValueError('invalid_summary')
         allow = ParityAllowlist.model_validate(yaml.load(
             _select_input(args.allowlist).read_text(encoding='utf-8'), Loader=_AllowlistLoader))
         sources = {'primary': args.mock, 'normal': args.mock_normal}
@@ -232,19 +251,31 @@ def main(argv=None):
             prepared[case.mock] = _prepare(source, empty, day)
         for slot, data in prepared.items():
             staged.append(_stage(data, targets[slot]))
-        for work, target, _ in staged:
-            _publish(work, target)
+        # 요약 작성과 최종 경로 검증까지 끝낸 뒤 입력 폴더 게시를 시작한다.
         report_dir.mkdir(parents=True, exist_ok=True)
-        _atomic_text(report, json.dumps({slot: asdict(data[3]) for slot, data in prepared.items()},
-                                       ensure_ascii=False, indent=2) + '\n')
+        report_work = Path(tempfile.mkdtemp(prefix='.e829-summary-', dir=report_dir))
+        staged_report = report_work / 'summary.json'
+        _atomic_text(staged_report, json.dumps({slot: asdict(data[3]) for slot, data in prepared.items()},
+                                              ensure_ascii=False, indent=2) + '\n')
+        report = _output(report)
+        if report.exists() and not report.is_file():
+            raise ValueError('invalid_summary')
+        for work, target, _ in staged:
+            existed = target.exists()
+            _publish(work, target)
+            published.append((work, target, existed))
+        os.replace(staged_report, report)
         return 0
     except (ValueError, OSError, TypeError, KeyError, AttributeError, yaml.YAMLError):
+        retained = _rollback(published)
         print('notion_replay_input_failed', file=sys.stderr)
         return 2
     finally:
         for work, _, _ in staged:
-            if work.exists():
-                shutil.rmtree(work)
+            if work not in retained and work.exists():
+                shutil.rmtree(work, ignore_errors=True)
+        if report_work is not None:
+            shutil.rmtree(report_work, ignore_errors=True)
 
 
 if __name__ == '__main__':
