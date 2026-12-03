@@ -248,7 +248,7 @@ def test_actual_client_wire_payload_and_headers(monkeypatch, tmp_path, status):
 def test_completion_attempts_and_sdk_requests_are_distinct(tmp_path, monkeypatch, mode, expected_requests):
     import hashlib
     from types import SimpleNamespace
-    import anthropic
+    anthropic = pytest.importorskip('anthropic')
     from recon.drafter import AnthropicDraftClient, CachedClient, DRAFT_MODEL, PROMPT_VERSION
     response = '{"drafts": []}'
     class SDK:
@@ -293,7 +293,7 @@ def test_completion_attempts_and_sdk_requests_are_distinct(tmp_path, monkeypatch
 
 
 def test_script_wires_sdk_request_counter(tmp_path, monkeypatch):
-    import anthropic
+    anthropic = pytest.importorskip('anthropic')
     from types import SimpleNamespace
     from scripts import run_notion_freshness as script
     class SDK:
@@ -323,7 +323,7 @@ def test_script_wires_sdk_request_counter(tmp_path, monkeypatch):
 
 
 def test_request_observer_failure_does_not_replace_sdk_result(monkeypatch, caplog):
-    import anthropic
+    anthropic = pytest.importorskip('anthropic')
     from types import SimpleNamespace
     from recon.drafter import AnthropicDraftClient
     called = []

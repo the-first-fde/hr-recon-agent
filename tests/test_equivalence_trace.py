@@ -2,7 +2,6 @@
 import json
 import logging
 import os
-import socket
 
 import pytest
 
@@ -22,12 +21,10 @@ def checkout_out(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('fallback_logging', [False, True])
-def test_four_modes_success_and_failure(checkout_out, monkeypatch, fallback_logging):
+def test_four_modes_success_and_failure(checkout_out, monkeypatch, fallback_logging,
+                                       no_external_network):
     if fallback_logging:
         monkeypatch.setattr(logging.getLogger('recon.proposals'), 'propagate', False)
-    def blocked(*args, **kwargs):
-        raise AssertionError('external network forbidden')
-    monkeypatch.setattr(socket.socket, 'connect', blocked)
     monkeypatch.setenv('LANGSMITH_TRACING', 'true')
     monkeypatch.setenv('LANGCHAIN_TRACING_V2', 'true')
     environment = dict(os.environ)
