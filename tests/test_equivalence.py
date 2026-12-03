@@ -824,10 +824,7 @@ def unsafe_client_path(tmp_path, kind):
     if kind == "parent":
         return tmp_path / "data" / ".." / "mock"
     link = tmp_path / "client-input-link"
-    try:
-        link.symlink_to(tmp_path / "data", target_is_directory=True)
-    except OSError:
-        pytest.skip("symlink creation unavailable")
+    symlink_or_skip(link, tmp_path / "data")
     return link
 
 
