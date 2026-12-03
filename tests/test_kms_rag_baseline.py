@@ -1,6 +1,5 @@
 """E8-26 guarantees, using synthetic knowledge and local files only."""
 import json
-import socket
 from datetime import date
 from pathlib import Path
 
@@ -12,58 +11,7 @@ from recon import notion_normalize
 from recon.knowledge import KnowledgeBase, KnowledgeDoc
 
 
-@pytest.fixture(autouse=True)
-def offline(monkeypatch):
-    original_connect = socket.socket.connect
-
-    def blocked(*args, **kwargs):
-        pytest.fail("network forbidden")
-
-    def loopback_only(client, address):
-        if isinstance(address, tuple) and address[0] in {"127.0.0.1", "::1"}:
-            return original_connect(client, address)
-        blocked()
-
-    monkeypatch.setattr(socket.socket, "connect", loopback_only)
-    monkeypatch.setattr(socket.socket, "connect_ex", blocked)
-    monkeypatch.setattr(socket, "create_connection", blocked)
-
-
-def test_offline_allows_socketpair():
-    left, right = socket.socketpair()
-    try:
-        left.sendall(b"synthetic")
-        assert right.recv(9) == b"synthetic"
-    finally:
-        left.close()
-        right.close()
-
-
-@pytest.mark.parametrize("method", ["connect", "connect_ex", "create_connection"])
-def test_offline_blocks_external_connections(method):
-    with socket.socket() as client:
-        connect = socket.create_connection if method == "create_connection" else getattr(client, method)
-        with pytest.raises(pytest.fail.Exception, match="network forbidden"):
-            connect(("192.0.2.1", 443))
-
-
-@pytest.mark.parametrize("host", ["127.0.0.1", "::1"])
-def test_offline_forwards_loopback_connect(monkeypatch, host):
-    calls = []
-    monkeypatch.setattr(socket.socket, "connect", lambda client, address: calls.append(address))
-    offline.__wrapped__(monkeypatch)
-    address = (host, 12345)
-    with socket.socket() as client:
-        client.connect(address)
-    assert calls == [address]
-
-
-@pytest.mark.parametrize("method", ["connect_ex", "create_connection"])
-def test_offline_blocks_loopback_shortcuts(method):
-    with socket.socket() as client:
-        connect = socket.create_connection if method == "create_connection" else getattr(client, method)
-        with pytest.raises(pytest.fail.Exception, match="network forbidden"):
-            connect(("127.0.0.1", 12345))
+pytestmark = pytest.mark.usefixtures("no_external_network")
 
 
 @pytest.fixture

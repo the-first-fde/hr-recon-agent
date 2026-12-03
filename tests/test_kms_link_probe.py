@@ -172,13 +172,10 @@ b._select_input = checked
 original_connect = socket.socket.connect
 def blocked(*args, **kwargs):
     raise AssertionError("network forbidden")
-def loopback_only(client, address):
-    if isinstance(address, tuple) and address[0] in {"127.0.0.1", "::1"}:
-        return original_connect(client, address)
-    blocked()
-socket.socket.connect = loopback_only
-socket.socket.connect_ex = blocked
-socket.create_connection = blocked
+socket.socket.connect = lambda client, address: (
+    original_connect(client, address)
+    if isinstance(address, tuple) and address[0] in {"127.0.0.1", "::1"} else blocked())
+socket.socket.connect_ex = socket.create_connection = blocked
 assert notion_normalize.OUT_ROOT != p.LINK_OUT_ROOT
 def load(path):
     assert path == Path(sys.argv[3]).resolve()
