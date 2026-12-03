@@ -9,16 +9,19 @@ from datetime import date, datetime, timedelta
 from pydantic import ValidationError
 
 from recon.context import ContextError
-from recon.drafter import Drafter, DraftItem, template_rows
+from recon.drafter import (
+    TITLE_FIELD, VERSION_SUMMARY_FIELD, Drafter, DraftItem, row_cells, template_rows,
+)
 from recon.freshness import (
-    ImpactCandidate, SignalLink, detect_signals, judge_impacts, retro_targets, unlinked_knowledge,
+    Impact, ImpactCandidate, SignalLink, detect_signals, judge_impacts, retro_targets,
+    template_diff_impacts, unlinked_knowledge,
 )
 from recon.judge import KST
 from recon.knowledge import KnowledgeBase, KnowledgeDoc, KnowledgeError
 from recon.mapper import redact
 from recon.output import (
     SCHEMA_VERSION, ChangeProposal, ChangeSignal, Decision, FreshnessFile, KnowledgeRef,
-    Reflection, RetroTarget, Target, make_proposal_id, normalize_text,
+    Reflection, ReflectionCheck, RetroTarget, Target, make_proposal_id, normalize_text,
 )
 from recon.reflection import known_decisions, reflect
 
@@ -26,6 +29,7 @@ TARGET_DOCS: dict[str, tuple[str, str]] = {
     "onboarding-checklist": ("온보딩 체크리스트 양식", "인사 담당자"),
 }
 _LOG = logging.getLogger(__name__)
+DIFF_ADD_ANCHOR_BASE = 1000
 
 
 @dataclass(frozen=True)
@@ -148,6 +152,67 @@ def _source_key(knowledge):
     return (knowledge.doc_id, knowledge.version) if knowledge else None
 
 
+def _claimed(proposal):
+    item = proposal.reflection.new_item_id if proposal.op == 'add' else proposal.target.item_id
+    return (proposal.source.doc_id, proposal.source.version, item, proposal.op)
+
+
+def _diff_draft(impact, old, new):
+    change = impact.change
+    values = dict(item_id=None if change.op == 'add' else change.item_id,
+                  expect_present=None, keywords=[], fields={}, version=None, text=None)
+    proposed = None
+    if change.op == 'modify':
+        before = row_cells(old, change.item_id) or {}
+        after = row_cells(new, change.item_id) or {}
+        fields = {name: redact(value) for name, value in after.items()
+                  if name != VERSION_SUMMARY_FIELD and value.strip() and before.get(name) != value}
+        values.update(method='field_contains', fields=fields)
+        proposed = '\n'.join(f'{name}: {value}' for name, value in fields.items())
+    elif change.op == 'remove':
+        values.update(method='item_presence', expect_present=False)
+    else:
+        values.update(method='new_item', keywords=[redact(word) for word in impact.keywords])
+        proposed = redact((row_cells(new, change.item_id) or {}).get(TITLE_FIELD, ''))
+    section = redact(impact.section) if impact.section is not None else None
+    draft = DraftItem(item_id=values['item_id'], section=section, op=change.op,
+                      proposed=proposed, check=ReflectionCheck(**values), quote=None)
+    return draft
+
+
+def _diff_proposals(impacts, claimed, kb, cases, rules, as_of) -> tuple[ChangeProposal, ...]:
+    proposals = []
+    for impact in impacts:
+        change, source = impact.change, impact.source
+        key = (source.id, source.version, change.item_id, change.op)
+        if key in claimed:
+            continue
+        try:
+            old = kb.version('onboarding-checklist', change.old_version, as_of.date())
+            new = kb.version(old.id, change.new_version, as_of.date())
+            draft = _diff_draft(impact, old, new)
+            refs = tuple(sorted(set(change.evidence_refs + (f'kms:{source.id}@{source.version}',))))
+            candidate = ImpactCandidate(source.id, source.version, old.id, draft.item_id,
+                                        draft.section, change.op, 'template_diff', refs)
+            linked = Impact(candidate, source, impact.judgement, impact.reason, refs)
+            anchor = (f'new-{DIFF_ADD_ANCHOR_BASE + int(change.item_id.split("-")[1])}'
+                      if change.op == 'add' else change.item_id)
+            proposal = _proposal(_KnowledgeLink(source, refs), draft, linked, old,
+                                 cases, rules, kb, as_of, anchor)
+            data = proposal.model_dump()
+            if proposal.current is not None:
+                data['current'] = redact(proposal.current)
+            proposals.append(ChangeProposal.model_validate(data))
+            claimed.add(key)
+        except KnowledgeError:
+            _LOG.warning('template_diff_unavailable item=%s source=%s@%s',
+                         change.item_id, source.id, source.version)
+        except (ValidationError, ValueError):
+            _LOG.warning('proposal_contract_rejected item=%s source=%s@%s',
+                         change.item_id, source.id, source.version)
+    return tuple(proposals)
+
+
 def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
                     prev: FreshnessFile | None, drafter: Drafter | None,
                     runner: str, rules_version: str,
@@ -188,13 +253,21 @@ def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
         link = _KnowledgeLink(doc, (f"kms:{doc.id}@{doc.version}",))
         for proposal in _new_proposals(link, kb, cases, rules, as_of, drafter):
             proposals.setdefault(proposal.proposal_id, proposal)
-    selected_decisions = known_decisions(decisions if decisions is not None else {}, proposals)
-    if not signals and not proposals:
-        return None
+    raw_decisions = decisions if decisions is not None else {}
     ordered_signals = sorted(signals.values(), key=lambda s: (s.ts, s.signal_id))
-    ordered_proposals = sorted(
-        (reflect(p, kb, cases, rules, as_of, selected_decisions) for p in proposals.values()),
-        key=lambda p: p.proposal_id)
+    # Position discovery needs observation, while decisions are applied to the final ID set.
+    observed = [reflect(p, kb, cases, rules, as_of, {}) for p in proposals.values()]
+    if drafter is not None:
+        claimed = {_claimed(p) for p in observed}
+        for proposal in _diff_proposals(template_diff_impacts(kb, as_of), claimed,
+                                        kb, cases, rules, as_of):
+            proposals.setdefault(proposal.proposal_id, proposal)
+    selected_decisions = known_decisions(raw_decisions, proposals)
+    reflected = {p.proposal_id: reflect(p, kb, cases, rules, as_of, selected_decisions)
+                 for p in proposals.values()}
+    if not signals and not reflected:
+        return None
+    ordered_proposals = sorted(reflected.values(), key=lambda p: p.proposal_id)
     return FreshnessFile(
         schema_version=SCHEMA_VERSION, as_of=as_of, runner=runner, rules_version=rules_version,
         knowledge_version=knowledge_version(kb, as_of.date()), signals=ordered_signals,

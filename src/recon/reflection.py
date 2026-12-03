@@ -10,7 +10,9 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from recon.drafter import TITLE_FIELD, VERSION_SUMMARY_FIELD, row_cells
-from recon.freshness import Impact, ImpactCandidate, judge_impacts, retro_targets
+from recon.freshness import (
+    Impact, ImpactCandidate, judge_impacts, retro_targets, template_diff_impacts,
+)
 from recon.judge import KST
 from recon.knowledge import CHECKLIST_DOC_ID, KnowledgeBase, KnowledgeError
 from recon.mapper import redact
@@ -128,6 +130,19 @@ def _field_changed(old_cells, cells, key) -> bool:
     return bool(after and normalize_text(old_cells.get(TITLE_FIELD, '')))
 
 
+def _unique_source_diff(proposal, kb, day) -> bool:
+    """원본 적용일 창 안의 확정 판 차이만 반영 확인 근거로 쓴다."""
+    if proposal.target.doc_id != CHECKLIST_DOC_ID:
+        return False
+    as_of = datetime(day.year, day.month, day.day, tzinfo=KST)
+    return any(impact.change.op == 'modify'
+               and impact.change.item_id == proposal.target.item_id
+               and (impact.source.id, impact.source.version)
+               == (proposal.source.doc_id, proposal.source.version)
+               and impact.judgement == '확정'
+               for impact in template_diff_impacts(kb, as_of))
+
+
 def _field_check(proposal, kb, day, template):
     check = proposal.check
     if VERSION_SUMMARY_FIELD in check.fields:
@@ -151,6 +166,8 @@ def _field_check(proposal, kb, day, template):
                 and old_cells is not None and not (set(check.fields) - old_cells.keys())
                 and all(_field_changed(old_cells, cells, key) for key in check.fields)):
             return _result(day, template, status='반영됨', observed=observed)
+        if _unique_source_diff(proposal, kb, day):
+            return _result(day, template, status='반영됨', observed=observed)
     if check.method == 'field_values':
         return _result(day, template, observed=observed)
     def previous(old):
@@ -171,13 +188,17 @@ def _new_check(proposal, kb, day, template):
     if observed is None:
         return _result(day, template, status='확인 필요', reason='대상 구역 없음')
     added = [item for item in section_items(template, section) if item not in old.item_ids]
-    matches, unreadable = [], False
+    matches, unreadable, best = [], False, 0
     for item in added:
         cells = row_cells(template, item)
         if cells is None or TITLE_FIELD not in cells:
             unreadable = True
             continue
-        if all(normalize_text(word) in normalize_text(cells[TITLE_FIELD]) for word in proposal.check.keywords):
+        score = sum(normalize_text(word) in normalize_text(cells[TITLE_FIELD])
+                    for word in proposal.check.keywords)
+        if score > best:
+            best, matches = score, [item]
+        elif score and score == best:
             matches.append(item)
     if len(matches) == 1:
         return _result(day, template, status='반영됨', observed=observed, item_id=matches[0])
@@ -247,7 +268,7 @@ def _rebuild(proposal, reflection, kb, cases, rules, as_of):
             'new_item_id': None, 'decision': None})
         retro = proposal.retro
     data.update(reflection=reflection, retro=retro)
-    if reflection.status == '반영됨':
+    if reflection.status == '반영됨' and proposal.reason != '관련 원본이 둘 이상':
         data.update(judgement='확정', reason=None)
     elif proposal.judgement == '확정':
         candidate = ImpactCandidate(
