@@ -2,6 +2,8 @@
 import json
 import hashlib
 import socket
+import shutil
+import tempfile
 from datetime import date, datetime
 from pathlib import Path
 
@@ -710,3 +712,189 @@ def test_main_passes_only_selected_inputs(inputs, tmp_path, monkeypatch):
                     "--snapshots", str(requested / "snapshots"),
                     "--out", str(out / "selected")]) == 0
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("different,expected_status,expected_exit", [
+    (False, "incomplete", 3), (True, "different", 1)])
+@pytest.mark.parametrize("empty_folder", [False, True])
+def test_all_preserves_synthetic_reports_without_live_snapshots(inputs, monkeypatch, capsys,
+                                                              different, expected_status, expected_exit,
+                                                              empty_folder):
+    mock, knowledge, _, out = inputs
+    calls = []
+    def compare(case, **kwargs):
+        calls.append(case)
+        report = eq.CaseReport(case)
+        if different and case == "S2":
+            report.difference("B2", instant(), "$.synthetic")
+        return report
+    monkeypatch.setattr(eq, "compare_case", compare)
+    missing = out / "absent-parent" / "snapshots"
+    if empty_folder:
+        missing.mkdir(parents=True)
+    assert eq.main(["--case", "all", "--mock", str(mock), "--knowledge", str(knowledge),
+                    "--snapshots", str(missing), "--out", str(out / "reports")]) == expected_exit
+    payload = json.loads((out / "reports/report.json").read_text(encoding="utf-8"))
+    assert calls == ["S1", "S2", "S3", "S4", "S5"]
+    assert [case["case_id"] for case in payload["cases"]] == calls + ["S6"]
+    assert payload["cases"][-1]["status"] == "not_run"
+    expected_reason = "no_observations" if empty_folder else "missing_snapshots_path"
+    assert payload["cases"][-1]["reason"] == expected_reason
+    assert all(value["reason"] == expected_reason
+               for value in payload["cases"][-1]["boundaries"].values())
+    assert payload["status"] == expected_status
+    assert f"equivalence: {expected_status}" in capsys.readouterr().out
+    assert (out / "reports/report.md").exists()
+
+
+@pytest.mark.parametrize("empty_folder", [False, True])
+def test_explicit_s6_missing_is_input_error_and_preserves_report(inputs, capsys, empty_folder):
+    mock, knowledge, _, out = inputs
+    destination = out / "reports"
+    destination.mkdir()
+    report = destination / "report.json"
+    report.write_text("previous", encoding="utf-8")
+    snapshots = out / "missing"
+    if empty_folder:
+        snapshots.mkdir()
+    assert eq.main(["--case", "S6", "--mock", str(mock), "--knowledge", str(knowledge),
+                    "--snapshots", str(snapshots), "--out", str(destination)]) == 2
+    assert capsys.readouterr().err.strip() == ("no_observations" if empty_folder else "missing_snapshots_path")
+    assert report.read_text(encoding="utf-8") == "previous"
+
+
+def test_rendering_is_distinct_from_screen_function_comparison(inputs, monkeypatch):
+    mock, knowledge, rules, out = inputs
+    report = eq.compare_case("S4", mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                             out_root=out / "comparison", schedule=[instant(), instant(19)], compare_from=1)
+    assert report.boundaries["B7"]["status"] == "equal"
+    payload = report.to_dict()
+    assert payload["rendering"]["status"] == "not_run"
+    assert payload["rendering"]["reason"] in {"streamlit_unavailable", "rendering_not_executed"}
+    assert payload["rendering"]["refs"] == ["#110", "#120"]
+    # Module constants can expose the actual comparison runs to the source picker.
+    monkeypatch.setattr(eq.ui, "REPLAY_ROOT", out / "replay")
+    for side in ("data", "notion"):
+        selected = out / "comparison" / side
+        monkeypatch.setattr(eq.ui, "SAMPLE_DIR", selected)
+        assert eq.ui.available_sources() == [selected]
+        source = eq.ui.load_source(selected, allowed=(out,))
+        assert source.path == selected
+        assert source.dates == [instant().date(), instant(19).date()]
+        assert source.runner == "pipeline"
+        assert eq.business_view(source.days[instant(19).date()]) == eq.business_view(
+            eq.read_freshness(selected / "2026-11-19/freshness.json"))
+
+
+@pytest.mark.parametrize("failure", ["normalization", "draft_incomplete"])
+def test_source_failures_stay_different_and_reference_121(inputs, failure):
+    mock, knowledge, rules, out = inputs
+    if failure == "normalization":
+        path = knowledge / "doc-0.md"
+        path.write_text(path.read_text(encoding="utf-8") + "<!-- PRIVATE COMMENT -->\n", encoding="utf-8")
+    else:
+        for path in (mock / "llm_cache").glob("*.json"):
+            path.unlink()
+    report = eq.compare_case("S2", mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                             out_root=out / "failure", schedule=[instant()])
+    assert report.status == "different"
+    if failure == "normalization":
+        assert report.first["code"] == "invalid_knowledge"
+    else:
+        # The fixture's earlier B2 difference must remain first.
+        assert report.first["boundary"] == "B2"
+        assert report.steps[0]["execution_errors"] == [
+            {"side": "data", "code": "draft_incomplete"},
+            {"side": "notion", "code": "draft_incomplete"}]
+    assert report.to_dict()["refs"] == ["#121"]
+    assert "PRIVATE COMMENT" not in json.dumps(report.to_dict())
+
+
+def test_snapshot_equal_is_auxiliary_diagnostic_not_passing_evidence(inputs, monkeypatch, capsys):
+    mock, knowledge, rules, out = inputs
+    report = eq.compare_case("S4", mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                             out_root=out / "auxiliary", schedule=[instant(), instant(19)],
+                             compare_from=1, via="snapshot")
+    assert report.status == "equal"
+    assert report.to_dict()["evidence_role"] == "auxiliary_diagnostic"
+    monkeypatch.setattr(eq, "compare_case", lambda *a, **k: report)
+    assert eq.main(["--case", "S4", "--via", "snapshot", "--mock", str(mock),
+                    "--knowledge", str(knowledge), "--out", str(out / "reports")]) == 3
+    payload = json.loads((out / "reports/report.json").read_text(encoding="utf-8"))
+    assert payload["status"] == "incomplete"
+    assert payload["evidence_role"] == "auxiliary_diagnostic"
+    assert payload["acceptance"]["rendering"] == "not_verified"
+    assert capsys.readouterr().out.strip() == "equivalence: incomplete"
+
+
+@pytest.mark.parametrize("installed,reason", [(False, "streamlit_unavailable"),
+                                             (True, "rendering_not_executed")])
+def test_rendering_reason_tracks_optional_dependency(monkeypatch, installed, reason):
+    monkeypatch.setattr(eq, "find_spec", lambda name: object() if installed else None, raising=False)
+    assert eq.CaseReport("S4").to_dict()["rendering"]["reason"] == reason
+
+
+def test_apptest_compares_actual_source_runs(inputs, monkeypatch, record_property):
+    mock, knowledge, rules, out = inputs
+    report = eq.compare_case("S4", mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                             out_root=out / "render-inputs", schedule=[instant(), instant(19)], compare_from=1)
+    assert report.status == "equal"
+    # Existing UI default allowed roots are real checkout/out, so use temporary
+    # copies there instead of changing loader functions or their bound defaults.
+    base = eq.ROOT / "out"
+    base.mkdir(exist_ok=True)
+    monkeypatch.setattr(notion_normalize, "OUT_ROOT", base)
+    with tempfile.TemporaryDirectory(prefix="rv123-apptest-", dir=base) as folder:
+        root = eq.output_path(Path(folder))
+        from recon.output import RetroTarget, write_json
+        for side in ("data", "notion"):
+            selected = root / side
+            shutil.copytree(out / "render-inputs" / side, selected)
+            path = selected / "2026-11-19/freshness.json"
+            doc = eq.read_freshness(path)
+            original = doc.proposals[0]
+            second = original.model_copy(deep=True)
+            second.proposal_id = second.proposal_id.replace("/ON-01/", "/ON-02/")
+            second.target.item_id = second.check.item_id = "ON-02"
+            second.reflection.status = "확인 필요"
+            second.reflection.reason = "synthetic_review"
+            second.retro = [RetroTarget(case_id="synthetic-case", name="Synthetic Person",
+                item_id="ON-02", due=None, status="확인 필요", reason="synthetic_due",
+                evidence_refs=["synthetic:reference"])]
+            doc.proposals = sorted([original, second], key=lambda value: value.proposal_id)
+            doc.summary = FreshnessFile.summarize(doc.signals, doc.proposals)
+            write_json(doc, path)
+            loaded = eq.ui.load_source(selected)
+            assert loaded.path == selected and len(loaded.days[instant(19).date()].proposals) == 2
+        monkeypatch.setattr(eq.ui, "REPLAY_ROOT", root / "no-replay")
+        monkeypatch.setattr(eq.ui, "SAMPLE_DIR", root / "data")
+        assert eq.ui.available_sources() == [root / "data"]
+        try:
+            from streamlit.testing.v1 import AppTest
+        except ModuleNotFoundError as error:
+            if error.name != "streamlit":
+                raise
+            record_property("rendering_attempt", "AppTest import: streamlit unavailable")
+            assert eq._rendering_status()["reason"] == "streamlit_unavailable"
+            pytest.skip("AppTest import failed: streamlit is unavailable in the specified Python")
+
+        rendered = []
+        for side in ("data", "notion"):
+            monkeypatch.setattr(eq.ui, "SAMPLE_DIR", root / side)
+            app = AppTest.from_file(str(eq.ROOT / "ui/freshness_page.py")).run(timeout=20)
+            assert not app.exception and not app.error
+            doc = eq.ui.load_source(root / side).days[instant(19).date()]
+            tables = [frame.value.to_dict(orient="records") for frame in app.dataframe]
+            assert tables[0] == eq.ui.proposal_rows(eq.ui.sort_proposals(doc.proposals))
+            assert [row["반영 확인"] for row in tables[0]] == ["확인 필요", "남음"]
+            assert tables[0][1]["소급"] == ""
+            retro = next(table for table in tables if table and "기한" in table[0])
+            assert retro[0]["기한"] == "미정" and retro[0]["진행 (온보딩 상태)"] == ""
+            assert eq.ui.day_headline(doc) in [value.value for value in app.subheader]
+            metrics = [(value.label, value.value) for value in app.metric]
+            assert ("확인 필요", "1") in metrics and ("남음", "1") in metrics
+            captions = [value.value.replace("지식: notion · ", "지식: ") for value in app.caption]
+            rendered.append({"tables": tables, "metrics": metrics, "captions": captions,
+                             "headlines": [value.value for value in app.subheader]})
+        assert rendered[0] == rendered[1]
+        record_property("rendering_attempt", "AppTest two sources: equal")
