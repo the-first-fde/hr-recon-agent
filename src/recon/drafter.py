@@ -264,8 +264,17 @@ class Drafter:
         self.client, self.max_attempts = client, max_attempts
         self.attempt_results: dict[tuple[str, str], tuple[int, str]] = {}
         self._attempt_sequence = 0
+        self.rejected_only = 0
         self.cache_misses = 0   # 저장된 초안이 없어 건너뛴 횟수. 리플레이가 run.json limits 에 남긴다 (E5-07)
         self.failures = 0       # 프롬프트 읽기 · 클라이언트 실패로 초안을 못 받은 횟수 (E5-08, draft_failed)
+
+    def attempt_mark(self) -> int:
+        """현재 시도 위치를 반환해 이후 원본별 결과를 조회한다."""
+        return self._attempt_sequence
+
+    def attempt_status(self, doc_id: str, version: str, since: int) -> str | None:
+        result = self.attempt_results.get((doc_id, version))
+        return result[1] if result is not None and result[0] > since else None
 
     def draft(self, source: KnowledgeDoc, template: KnowledgeDoc, *,
               as_of: date | None = None) -> DraftOutcome:
@@ -309,7 +318,10 @@ class Drafter:
                 _LOG.warning("draft_rejected index=%d code=%s", index, reason)
             if not drafts:
                 _LOG.warning("draft_no_valid_candidates")
-            record("valid" if drafts else "empty")
+            status = "valid" if drafts else "rejected_only" if rejected else "empty"
+            if status == "rejected_only":
+                self.rejected_only += 1
+            record(status)
             return DraftOutcome(drafts, rejected, self.client.model, PROMPT_VERSION, attempt)
         if client_failed:   # 형식 오류만으로 끝난 경우는 모델 응답 결과라 세지 않는다
             self.failures += 1

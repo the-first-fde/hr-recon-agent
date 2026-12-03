@@ -572,3 +572,26 @@ def test_valid_envelope_with_only_rejected_candidates_is_empty(roots):
     client = FakeClient('{"drafts": [{"op": "invalid"}]}')
     assert live.run_live(*roots, NoEventCollector(), {'version': 'synthetic', 'template': 'v3.1'},
                          Drafter(client), {}, rules_version='synthetic') is None
+
+
+@pytest.mark.parametrize('failure', ['prompt', 'context'])
+def test_context_and_prompt_failures_are_incomplete(roots, monkeypatch, failure):
+    import recon.drafter as module
+    from recon.context import ContextError
+    snapshot(roots[0], 'first', 11)
+    def fail(*args, **kwargs):
+        raise OSError('synthetic') if failure == 'prompt' else ContextError('knowledge_access_denied')
+    monkeypatch.setattr(module, 'build_draft_context', fail)
+    with pytest.raises(live.LiveRunError, match='sample-policy: draft_incomplete'):
+        live.run_live(*roots, NoEventCollector(), {'version': 'synthetic', 'template': 'v3.1'},
+                      Drafter(FakeClient()), {}, rules_version='synthetic')
+    assert not roots[1].exists()
+
+
+def test_rejected_only_is_success_with_source_warning(roots, caplog):
+    snapshot(roots[0], 'first', 11)
+    drafter = Drafter(FakeClient('{"drafts": [{"op": "invalid"}]}'))
+    assert live.run_live(*roots, NoEventCollector(), {'version': 'synthetic', 'template': 'v3.1'},
+                         drafter, {}, rules_version='synthetic') is None
+    assert drafter.rejected_only == 1
+    assert 'draft_rejected_only source=sample-policy@v1' in caplog.text

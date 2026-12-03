@@ -173,6 +173,24 @@ def _unlinked_attempts(collector: Collector, kb: KnowledgeBase, as_of: datetime,
             if doc.id not in TARGET_DOCS and (doc.id, doc.version) not in attempted}
 
 
+def _completed_sources(expected: set[tuple[str, str]], result: FreshnessFile | None,
+                       prev: FreshnessFile | None, drafter: Drafter | None,
+                       attempt_mark: int) -> set[tuple[str, str]]:
+    sources = {(p.source.doc_id, p.source.version) for p in result.proposals} if result else set()
+    if prev is not None:
+        sources.update((signal.knowledge.doc_id, signal.knowledge.version)
+                       for signal in prev.signals
+                       if signal.judgement == '확정' and signal.knowledge is not None)
+    if drafter is not None:
+        for doc_id, version in expected:
+            status = drafter.attempt_status(doc_id, version, attempt_mark)
+            if status in ('empty', 'rejected_only'):
+                sources.add((doc_id, version))
+                if status == 'rejected_only':
+                    _LOG.warning('draft_rejected_only source=%s@%s', doc_id, version)
+    return sources
+
+
 def run_live(snapshots_root: Path, runs_root: Path, collector: Collector, rules: dict,
              drafter: Drafter | None, decisions: Path | Mapping[str, Decision], *,
              rules_version: str) -> Path | None:
@@ -195,24 +213,15 @@ def run_live(snapshots_root: Path, runs_root: Path, collector: Collector, rules:
         selected = load_decisions(decisions, as_of) if isinstance(decisions, Path) else {
             key: decision for key, decision in decisions.items() if decision.at <= as_of
         }
-        attempt_sequence = drafter._attempt_sequence if drafter is not None else 0
+        attempt_mark = drafter.attempt_mark() if drafter is not None else 0
         result = build_freshness(collector, rules, kb, as_of, prev=prev, drafter=drafter,
                                  runner='pipeline', rules_version=rules_version,
                                  decisions=selected, last_run=last_run)
-        sources = set()
         if result is not None:
             expected.update((signal.knowledge.doc_id, signal.knowledge.version)
                             for signal in result.signals
                             if signal.judgement == '확정' and signal.knowledge is not None)
-            sources.update((p.source.doc_id, p.source.version) for p in result.proposals)
-        # 저장된 확정 신호는 이전 실행에서 이미 검토된 원본이다.
-        if prev is not None:
-            sources.update((signal.knowledge.doc_id, signal.knowledge.version)
-                           for signal in prev.signals
-                           if signal.judgement == '확정' and signal.knowledge is not None)
-        if drafter is not None:
-            sources.update(key for key, (sequence, status) in drafter.attempt_results.items()
-                           if sequence > attempt_sequence and status == 'empty')
+        sources = _completed_sources(expected, result, prev, drafter, attempt_mark)
         missing = sorted(expected - sources)
         if missing:
             raise LiveRunError('draft_incomplete', missing[0][0])

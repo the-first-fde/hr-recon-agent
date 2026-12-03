@@ -740,3 +740,50 @@ def test_row_cells_preserves_columns_and_reflection_import(kb):
     assert reflection_row_cells is row_cells
     hidden = template.model_copy(update={"item_ids": ()})
     assert row_cells(hidden, "ON-01") is None
+
+
+@pytest.mark.parametrize('response,status', [
+    ('{"drafts": []}', 'empty'),
+    ('{"drafts": [{"op": "invalid"}]}', 'rejected_only'),
+    (None, 'valid'),
+    ('invalid', 'schema_failed'),
+    (LookupError('missing'), 'cache_miss'),
+    (RuntimeError('failure'), 'client_failed'),
+])
+def test_attempt_status_and_marks(kb, response, status):
+    source = kb.get('sample-policy')[0]
+    template = kb.get('onboarding-checklist')[0]
+    drafter = Drafter(FakeClient(response))
+    mark = drafter.attempt_mark()
+    drafter.draft(source, template)
+    assert drafter.attempt_status(source.id, source.version, mark) == status
+    assert drafter.attempt_status(source.id, source.version, drafter.attempt_mark()) is None
+    assert drafter.attempt_status('missing', source.version, mark) is None
+    assert drafter.rejected_only == (1 if status == 'rejected_only' else 0)
+
+
+@pytest.mark.parametrize('failure,status', [('prompt', 'prompt_read_failed'), ('context', 'context_error')])
+def test_attempt_status_context_failures(kb, monkeypatch, failure, status):
+    import recon.drafter as module
+    source = kb.get('sample-policy')[0]
+    if failure == 'prompt':
+        monkeypatch.setattr(module, 'PROMPT_VERSION', 'draft_change.missing')
+    else:
+        source = source.model_copy(update={'access_scope': 'restricted'})
+    drafter = Drafter(FakeClient())
+    mark = drafter.attempt_mark()
+    drafter.draft(source, kb.get('onboarding-checklist')[0])
+    assert drafter.attempt_status(source.id, source.version, mark) == status
+
+
+def test_schema_failure_then_empty_records_empty(kb):
+    class Scripted(FakeClient):
+        def complete(self, system, user):
+            self.calls.append((system, user))
+            return 'invalid' if len(self.calls) == 1 else '{"drafts": []}'
+    drafter = Drafter(Scripted())
+    source = kb.get('sample-policy')[0]
+    mark = drafter.attempt_mark()
+    drafter.draft(source, kb.get('onboarding-checklist')[0])
+    assert drafter.attempt_status(source.id, source.version, mark) == 'empty'
+    assert drafter.rejected_only == 0
