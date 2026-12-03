@@ -74,11 +74,13 @@ def build(kb, drafter, day=11, prev=None):
     ('obsolete security requirement', '', SOURCE, 25),
 ])
 def test_changed_trigrams(old, new, source, hits):
-    assert freshness.source_relevance(old, new, source) == hits
+    baseline = doc(CHECKLIST_DOC_ID, 'v1', 1, HEADER)
+    assert freshness.template_source_relevance(old, new, source, baseline) == hits
 
 
 def test_relevance_uses_changed_spans_only():
-    assert freshness.source_relevance('common unchanged abc', 'common unchanged xyz', 'common unchanged') == 0
+    baseline = doc(CHECKLIST_DOC_ID, 'v1', 1, HEADER)
+    assert freshness.template_source_relevance('common unchanged abc', 'common unchanged xyz', 'common unchanged', baseline) == 0
     assert freshness.RELEVANCE_MIN_HITS == 6
 
 
@@ -311,8 +313,9 @@ def test_review_nfd_and_nfc_are_equivalent():
 
     text = '가나다라마바사'
     nfd = unicodedata.normalize('NFD', text)
-    assert freshness.source_relevance('', nfd, text) == 5
-    assert freshness.source_relevance(text, nfd, text) == 0
+    baseline = doc(CHECKLIST_DOC_ID, 'v1', 1, HEADER)
+    assert freshness.template_source_relevance('', nfd, text, baseline) == 5
+    assert freshness.template_source_relevance(text, nfd, text, baseline) == 0
 
 
 def test_review_pending_draft_add_and_diff_add_coexist_safely():
@@ -408,6 +411,57 @@ def test_redecision_matched_source_identity_required():
     other = doc('another-policy', 'p1', 6, SOURCE)
     result = check_reflection(p, KnowledgeBase((*kb.docs[:2], unrelated, other)), instant().date())
     assert result.status == '남음'
+
+
+def test_review2_baseline_already_new_version_stays_pending():
+    kb = knowledge()
+    p = wrong_field_proposal(kb)
+    p = ChangeProposal.model_validate(p.model_dump() | {'target': p.target.model_dump() | {'version': 'v2'}})
+    assert check_reflection(p, kb, instant().date()).status == '남음'
+
+
+@pytest.mark.parametrize('body', [OLD, NEW.replace('revised security requirement', 'unrelated later edit')])
+def test_review2_reverted_or_reedited_row_not_confirmed(body):
+    kb = knowledge()
+    p = wrong_field_proposal(kb)
+    middle = kb.docs[1].model_copy(update={'effective_to': date(2026, 2, 15)})
+    later = doc(CHECKLIST_DOC_ID, 'v3', 15, body, ('ON-01', 'ON-03') + PADDING_ITEMS)
+    assert check_reflection(p, KnowledgeBase((kb.docs[0], middle, later, kb.docs[2])), instant(15).date()).status == '남음'
+
+
+def test_review2_later_version_with_same_row_is_confirmed():
+    kb = knowledge()
+    p = wrong_field_proposal(kb)
+    middle = kb.docs[1].model_copy(update={'effective_to': date(2026, 2, 15)})
+    later = doc(CHECKLIST_DOC_ID, 'v3', 15, NEW + '\nOther prose', ('ON-01', 'ON-03') + PADDING_ITEMS)
+    assert check_reflection(p, KnowledgeBase((kb.docs[0], middle, later, kb.docs[2])), instant(15).date()).status == '반영됨'
+
+
+def test_review2_expiration_after_pair_does_not_change_impacts():
+    kb = knowledge(doc('synthetic-policy', 'p1', 5, SOURCE, end=12))
+    before = freshness.template_diff_impacts(kb, instant(11))
+    after = freshness.template_diff_impacts(kb, instant(15))
+    assert len(before) == 3 and after == before
+    p = wrong_field_proposal(kb)
+    assert check_reflection(p, kb, instant(15).date()).status == '반영됨'
+
+
+def test_review2_common_grams_computed_once_per_immutable_version(monkeypatch):
+    baseline = doc(CHECKLIST_DOC_ID, 'cache-test', 1, '| cache sentinel |\n')
+    original = freshness._trigrams
+    calls = []
+
+    def observe(text):
+        if text == '| cache sentinel |':
+            calls.append(text)
+        return original(text)
+
+    monkeypatch.setattr(freshness, '_trigrams', observe)
+    for _ in range(3):
+        assert freshness.template_source_relevance('', 'unique training', 'unique training', baseline) >= 6
+    assert len(calls) == 1
+    changed = baseline.model_copy(update={'body': '| unique training |\n'})
+    assert freshness.template_source_relevance('', 'unique training', 'unique training', changed) == 0
 
 
 def test_review_contract_log_identifies_item_and_source(caplog):

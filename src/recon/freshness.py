@@ -5,10 +5,11 @@ import logging
 import re
 import unicodedata
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Literal
 
 from recon.answer_markers import DOC_ANSWER_MARKERS as ANSWER_MARKERS, has_doc_answer_marker  # noqa: F401
@@ -32,6 +33,7 @@ Operation = Literal["add", "modify", "remove"]
 RetroStatus = Literal["반영됨", "남음", "확인 필요"]
 RELEVANCE_MIN_HITS = 6
 COMMON_GRAM_ROW_RATIO = 0.1
+DIFF_AMBIGUOUS_REASON = '관련 원본이 둘 이상'
 _LOG = logging.getLogger(__name__)
 
 
@@ -70,7 +72,7 @@ def _trigrams(text: str) -> set[str]:
     return {compact[index:index + 3] for index in range(len(compact) - 2)}
 
 
-def source_relevance(old: str, new: str, source_body: str) -> int:
+def _source_relevance(old: str, new: str, source_body: str) -> int:
     """변경 구간의 문자 3-gram과 원본의 공유 수를 센다."""
     return len(_changed_grams(old, new) & _trigrams(source_body))
 
@@ -84,7 +86,9 @@ def _changed_grams(old: str, new: str) -> set[str]:
     return _trigrams(' '.join(changed))
 
 
-def _common_grams(template: KnowledgeDoc) -> set[str]:
+@lru_cache(maxsize=128)
+def _common_grams(template: KnowledgeDoc) -> frozenset[str]:
+    # Frozen documents include body content in their hash, isolating revised snapshots.
     headers, rows = set(), []
     for line in template.body.splitlines():
         if _ITEM_ROW.match(line):
@@ -92,8 +96,8 @@ def _common_grams(template: KnowledgeDoc) -> set[str]:
         elif line.lstrip().startswith('|'):
             headers.update(_trigrams(redact(line)))
     counts = Counter(gram for grams in rows for gram in grams)
-    return headers | {gram for gram, count in counts.items()
-                      if count / len(rows) >= COMMON_GRAM_ROW_RATIO}
+    return frozenset(headers | {gram for gram, count in counts.items()
+                                if count / len(rows) >= COMMON_GRAM_ROW_RATIO})
 
 
 def template_source_relevance(old: str, new: str, source_body: str,
@@ -247,7 +251,8 @@ def _pair_changes(old: KnowledgeDoc, current: KnowledgeDoc) -> tuple[TemplateCha
     return tuple(changes)
 
 
-def _diff_keywords(old, new, item, source, section):
+def _diff_keywords(old: KnowledgeDoc, new: KnowledgeDoc, item: str,
+                   source: KnowledgeDoc, section: str | None) -> tuple[str, ...]:
     title = (row_cells(new, item) or {}).get(TITLE_FIELD, '')
     peers = [normalize_text((row_cells(new, other) or {}).get(TITLE_FIELD, ''))
              for name, items in template_sections(new) if name == section
@@ -270,7 +275,7 @@ def template_diff_impacts(kb: KnowledgeBase, as_of: datetime) -> tuple[DiffImpac
     sources = [doc for doc in kb.docs
                if doc.id != CHECKLIST_DOC_ID and doc.kind in SIGNAL_KNOWLEDGE_KINDS
                and doc.access_scope == 'llm_allowed'
-               and _effective(doc, day)
+               and doc.effective_from <= day
                and not has_doc_answer_marker(doc.id, doc.source, str(doc.path), doc.body)]
     impacts = []
     for old, new in zip(versions, versions[1:]):
@@ -283,27 +288,30 @@ def template_diff_impacts(kb: KnowledgeBase, as_of: datetime) -> tuple[DiffImpac
     return tuple(impacts)
 
 
-def _pair_impacts(old, new, sources):
+def _pair_impacts(old: KnowledgeDoc, new: KnowledgeDoc,
+                  sources: Sequence[KnowledgeDoc]) -> Iterator[DiffImpact]:
     old_rows, new_rows = _rows(old), _rows(new)
     for change in _pair_changes(old, new):
         ranked = [(template_source_relevance(old_rows.get(change.item_id, ''),
                                              new_rows.get(change.item_id, ''), source.body, old), source)
                   for source in sources
-                  if old.effective_from < source.effective_from <= new.effective_from]
+                  if old.effective_from < source.effective_from <= new.effective_from
+                  and _effective(source, new.effective_from)]
         ranked = sorted((pair for pair in ranked if pair[0] >= RELEVANCE_MIN_HITS),
                         key=lambda pair: (-pair[0], pair[1].id, pair[1].version))
         if ranked:
             yield _diff_impact(change, old, new, ranked)
 
 
-def _diff_impact(change, old, new, ranked):
+def _diff_impact(change: TemplateChange, old: KnowledgeDoc, new: KnowledgeDoc,
+                 ranked: Sequence[tuple[int, KnowledgeDoc]]) -> DiffImpact:
     hits, source = ranked[0]
     section = next((name for name, items in template_sections(new)
                     if change.item_id in items), None) if change.op == 'add' else None
     keywords = _diff_keywords(old, new, change.item_id, source, section) if change.op == 'add' else ()
     reasons = []
     if len(ranked) > 1:
-        reasons.append('관련 원본이 둘 이상')
+        reasons.append(DIFF_AMBIGUOUS_REASON)
     if change.op == 'add' and not keywords:
         reasons.append('새 항목의 고유 핵심어 없음')
     return DiffImpact(change, source, hits, '확인 필요' if reasons else '확정',

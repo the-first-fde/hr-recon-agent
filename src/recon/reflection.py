@@ -9,12 +9,12 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from recon.drafter import TITLE_FIELD, VERSION_SUMMARY_FIELD, row_cells
+from recon.drafter import TITLE_FIELD, VERSION_SUMMARY_FIELD, row_cells, template_rows
 from recon.freshness import (
-    Impact, ImpactCandidate, judge_impacts, retro_targets, template_diff_impacts,
+    DIFF_AMBIGUOUS_REASON, Impact, ImpactCandidate, judge_impacts, retro_targets, template_diff_impacts,
 )
 from recon.judge import KST
-from recon.knowledge import CHECKLIST_DOC_ID, KnowledgeBase, KnowledgeError
+from recon.knowledge import CHECKLIST_DOC_ID, KnowledgeBase, KnowledgeDoc, KnowledgeError
 from recon.mapper import redact
 from recon.output import ChangeProposal, Decision, Reflection, RetroTarget, normalize_text
 
@@ -130,20 +130,35 @@ def _field_changed(old_cells, cells, key) -> bool:
     return bool(after and normalize_text(old_cells.get(TITLE_FIELD, '')))
 
 
-def _unique_source_diff(proposal, kb, day) -> bool:
+def _unique_source_diff(proposal: ChangeProposal, kb: KnowledgeBase, day: date) -> bool:
     """원본 적용일 창 안의 확정 판 차이만 반영 확인 근거로 쓴다."""
     if proposal.target.doc_id != CHECKLIST_DOC_ID:
         return False
+    try:
+        baseline = _baseline(proposal, kb, day)
+        current = kb.effective(proposal.target.doc_id, day)
+    except KnowledgeError:
+        return False
     as_of = datetime(day.year, day.month, day.day, tzinfo=KST)
-    return any(impact.change.op == 'modify'
-               and impact.change.item_id == proposal.target.item_id
-               and (impact.source.id, impact.source.version)
-               == (proposal.source.doc_id, proposal.source.version)
-               and impact.judgement == '확정'
-               for impact in template_diff_impacts(kb, as_of))
+    for impact in template_diff_impacts(kb, as_of):
+        if (impact.change.op != 'modify' or impact.change.item_id != proposal.target.item_id
+                or (impact.source.id, impact.source.version)
+                != (proposal.source.doc_id, proposal.source.version)
+                or impact.judgement != '확정'):
+            continue
+        try:
+            new = kb.version(proposal.target.doc_id, impact.change.new_version, day)
+        except KnowledgeError:
+            continue
+        row = template_rows(new).get(proposal.target.item_id)
+        if (new.effective_from > baseline.effective_from and row is not None
+                and row == template_rows(current).get(proposal.target.item_id)):
+            return True
+    return False
 
 
-def _field_check(proposal, kb, day, template):
+def _field_check(proposal: ChangeProposal, kb: KnowledgeBase, day: date,
+                 template: KnowledgeDoc) -> Reflection:
     check = proposal.check
     if VERSION_SUMMARY_FIELD in check.fields:
         return _result(day, template, status='확인 필요', reason=_VERSION_SUMMARY_REASON)
@@ -268,7 +283,7 @@ def _rebuild(proposal, reflection, kb, cases, rules, as_of):
             'new_item_id': None, 'decision': None})
         retro = proposal.retro
     data.update(reflection=reflection, retro=retro)
-    if reflection.status == '반영됨' and proposal.reason != '관련 원본이 둘 이상':
+    if reflection.status == '반영됨' and proposal.reason != DIFF_AMBIGUOUS_REASON:
         data.update(judgement='확정', reason=None)
     elif proposal.judgement == '확정':
         candidate = ImpactCandidate(
