@@ -1,10 +1,16 @@
-"""E8-25 source comparison. Offline cache reads; reports contain no payload values."""
+"""E8-25 source comparison. Offline cache reads; reports contain no payload values.
+
+Exit codes: 0 = selected primary source comparisons equal (rendering unverified),
+1 = comparison difference, 2 = invalid inputs, 3 = incomplete evidence or an
+equal auxiliary snapshot diagnostic. Differences take precedence over incompleteness.
+"""
 from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
 import hashlib
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -282,6 +288,14 @@ def build_synthetic_snapshots(knowledge_dir: Path, out_root: Path,
     return folders
 
 
+def _rendering_status() -> dict:
+    # Tests can inject comparison runs through UI module constants. This CLI
+    # does not execute AppTest, and Streamlit is an optional UI dependency.
+    reason = "streamlit_unavailable" if find_spec("streamlit") is None else "rendering_not_executed"
+    return {"status": "not_run", "reason": reason,
+            "refs": ["#110", "#120"]}
+
+
 @dataclass
 class CaseReport:
     case_id: str
@@ -292,12 +306,18 @@ class CaseReport:
     steps: list[dict] = field(default_factory=list)
     boundaries: dict = field(default_factory=_unrun_boundaries)
     page_rendering: str = "NOT RUN (#110)"
+    rendering: dict = field(default_factory=_rendering_status)
+    refs: list[str] = field(default_factory=list)
+    reason: str | None = None
+    evidence_role: str = "primary_comparison"
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     def difference(self, boundary, at, path, *, code=None):
         self.status = "different"
+        if (boundary == "B1" or code == "draft_incomplete") and "#121" not in self.refs:
+            self.refs.append("#121")
         if self.first is None:
             self.first = {"boundary": boundary, "date": at.isoformat() if at else None, "path": path}
             if code:
@@ -403,7 +423,8 @@ def compare_case(case_id: str, *, mock_dir: Path, knowledge_dir: Path, out_root:
         decisions.write_text(decision.model_dump_json() + "\n", encoding="utf-8", newline="\n")
     inputs = input_fingerprints(mock_dir, rules_path, mock_dir / "llm_cache", decisions)
     other = input_fingerprints(mock_dir, rules_path, mock_dir / "llm_cache", decisions) if other_inputs is None else other_inputs
-    report = CaseReport(case_id, inputs={"data": inputs, "notion": other})
+    report = CaseReport(case_id, inputs={"data": inputs, "notion": other},
+                        evidence_role="auxiliary_diagnostic" if via == "snapshot" else "primary_comparison")
     diff = first_difference(inputs, other)
     if diff:
         report.status, report.first = "input_mismatch", {"boundary": "inputs", "date": None, "path": diff}
@@ -559,6 +580,34 @@ def _atomic_text(path: Path, content: str):
         temp.unlink(missing_ok=True)
 
 
+def _snapshot_sources(path: Path) -> tuple[list[Path], str | None]:
+    try:
+        source = input_path(path)
+    except ValueError:
+        # An absent output observation folder is optional in --case all. Retain
+        # rejection of outside paths and links through the existing output guard.
+        absent = output_path(path)
+        if not absent.exists():
+            return [], "missing_snapshots_path"
+        raise
+    if not source.is_dir():
+        return [], "no_observations"
+    sources = ([source] if any(source.glob("*/manifest.json")) else
+               sorted(p for p in source.iterdir() if p.is_dir() and any(p.glob("*/manifest.json"))))
+    return sources, None if sources else "no_observations"
+
+
+def _comparison_status(reports: list[dict], via: str) -> tuple[str, int]:
+    statuses = {report["status"] for report in reports}
+    if "input_mismatch" in statuses:
+        return "input_mismatch", 2
+    if "different" in statuses:
+        return "different", 1
+    if "not_run" in statuses or via == "snapshot":
+        return "incomplete", 3
+    return "equal", 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", choices=["all", "S1", "S2", "S3", "S4", "S5", "S6"], default="all")
@@ -580,33 +629,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         for case in cases:
             sources = [None]
             if case == "S6":
-                source = input_path(args.snapshots)
-                if not source.is_dir():
-                    raise ValueError("missing_snapshots")
-                # Accept either one observation root or a parent of independent roots.
-                sources = ([source] if any(source.glob("*/manifest.json")) else
-                           sorted(p for p in source.iterdir() if p.is_dir() and any(p.glob("*/manifest.json"))))
+                sources, reason = _snapshot_sources(args.snapshots)
                 if not sources:
-                    raise ValueError("missing_snapshots")
+                    if args.case == "S6":
+                        raise ValueError(reason)
+                    skipped = CaseReport("S6", status="not_run", reason=reason,
+                        evidence_role="auxiliary_diagnostic" if args.via == "snapshot" else "primary_comparison")
+                    skipped.unavailable(BOUNDARIES, reason)
+                    reports.append(skipped.to_dict())
+                    continue
             for index, snapshots in enumerate(sources):
                 reports.append(compare_case(case, mock_dir=mock_dir, knowledge_dir=knowledge_dir,
                     out_root=work / f"{case}-{index}", snapshots=snapshots, via=args.via,
                     baseline=ROOT / "out/e825/replay" if case == "S1" else None).to_dict())
+        status, exit_code = _comparison_status(reports, args.via)
         payload = {"via": args.via, "excluded": EXCLUDED_FIELDS, "cases": reports,
+                   "status": status, "evidence_role": "auxiliary_diagnostic" if args.via == "snapshot" else "primary_comparison",
+                   "screen_comparison": {"boundary": "B7", "method": "screen_view", "scope": "view_model"},
+                   "rendering": _rendering_status(),
+                   "acceptance": {"source_comparison": status, "rendering": "not_verified"},
                    "page_rendering": "NOT RUN (#110)", "network_calls": 0}
         _atomic_text(destination / "report.json", json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
         markdown = "# E8-25 입력 소스 비교\n\n```json\n" + json.dumps(payload, ensure_ascii=False, indent=2) + "\n```\n"
         _atomic_text(destination / "report.md", markdown)
     except (ValueError, OSError, TypeError, KeyError) as error:
         import sys
-        code = str(error) if str(error) in {"invalid_path", "missing_snapshots"} else "comparison_failed"
+        code = str(error) if str(error) in {"invalid_path", "missing_snapshots_path", "no_observations"} else "comparison_failed"
         print(code, file=sys.stderr)
         return 2
-    if any(r["status"] == "input_mismatch" for r in reports):
-        print("equivalence: input_mismatch")
-        return 2
-    print("equivalence: different" if any(r["status"] != "equal" for r in reports) else "equivalence: equal")
-    return 1 if any(r["status"] != "equal" for r in reports) else 0
+    print(f"equivalence: {status}")
+    return exit_code
 
 
 if __name__ == "__main__":
