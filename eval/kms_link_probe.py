@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 import hashlib
 from html import unescape
 from html.parser import HTMLParser
@@ -19,7 +19,9 @@ from uuid import UUID
 import yaml
 
 from eval.equivalence import WINDOWS_DEVICES, _no_links
+from recon.judge import KST
 from recon.knowledge import KnowledgeBase, KnowledgeDoc
+from recon.notion_live import Observation
 from recon.notion import Allowlist, fetch_pages
 from recon.notion_normalize import NotionFetch, NotionReadError, _is_junction, to_knowledge_text
 
@@ -176,7 +178,7 @@ def _write_report(destination: Path, payload: dict) -> None:
 
 def main(argv=None) -> int:
     """Human-run live entry point. Never persist the raw MCP responses."""
-    from eval.kms_rag_baseline import SCENARIOS, read_link_inputs, run_scenario, score, search_view, verify_labels
+    from eval.kms_rag_baseline import SCENARIOS, read_link_inputs, run_scenario, score, search_view, verification_statuses, verify_labels
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--allowlist', type=Path, required=True)
@@ -233,6 +235,9 @@ def main(argv=None) -> int:
         security = any(row['survives'] for row in rows)
         payload = {'links': rows, 'R1': search_view(result), 'recall': recall,
                    'normalization': normalization, 'labels_sha256': digest,
+                   'verification': verification_statuses(links=rows, result=result, labels=labels,
+                       invalid=invalid, missing=missing, security_finding=security,
+                       after_observation=Observation(Path('in-memory'), datetime.now(KST), kb.docs)),
                    'status': 'different' if invalid or missing or security else 'equal',
                    'security_finding': security}
         _write_report(destination, payload)

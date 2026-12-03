@@ -645,3 +645,137 @@ def test_read_link_inputs_returns_validated_memory_values(out, tmp_path, monkeyp
     assert actual_labels == json.loads(labels.read_text(encoding='utf-8'))['scenarios']
     assert digest == hashlib.sha256(labels.read_bytes()).hexdigest()
     assert actual_allow == allow
+
+
+def test_rv126_live_uses_side_boundaries_and_reports_source_divergence(out, tmp_path):
+    from datetime import datetime
+    from recon.judge import KST
+    from recon.notion_normalize import write_snapshot
+    knowledge, labels = inputs(out, tmp_path)
+    old = doc(version='v3.1', effective_from=date(2026, 9, 3), effective_to=date(2026, 11, 19))
+    def text(d):
+        return '---\n' + yaml.safe_dump(d.model_dump(mode='json', exclude={'body', 'path'})) + '---\n' + d.body
+    (knowledge / 'old.md').write_text(text(old), encoding='utf-8')
+    source = out / 'snapshots'
+    write_snapshot({old.id: text(old.model_copy(update={'effective_to': None}))}, source / 'observation', datetime(2026, 12, 3, 9, tzinfo=KST))
+    code = b.main(['--side', 'live', '--snapshots', str(source / 'observation'), '--knowledge', str(knowledge), '--labels', str(labels), '--out', str(out / 'rv126-live')])
+    assert code == 1
+    report = json.loads((out / 'rv126-live/report.json').read_text(encoding='utf-8'))
+    assert report['boundary']['D']['total'] == report['boundary']['N']['total'] == 0
+    divergence = report['source_divergence']
+    assert divergence['counts']['version_mismatch'] == 1
+    assert divergence['counts']['effective_to_mismatch'] == 1
+    assert divergence['reclassified_count'] == 3  # One document and two paragraphs.
+    assert all(row['reason'] == 'expired_in_data' for row in divergence['reclassified_candidates'])
+    assert report['comparison_mode'] == report['status'] == 'diagnostic'
+    assert report['equivalence_evidence'] is False
+    assert all(value == 'unverified' for value in report['verification'].values())
+
+
+def test_rv126_source_divergence_hashes_body_without_leaking_text():
+    a = doc(effective_to=date(2027, 1, 1))
+    n = doc(body=a.body + '\nPRIVATE_BODY_SENTINEL', effective_to=None)
+    report = b.source_divergence(kb(a), kb(n), notion_results=[], allow={a.id})
+    assert report['counts']['body_mismatch'] == 1
+    assert report['counts']['effective_to_mismatch'] == 1
+    assert 'PRIVATE_BODY_SENTINEL' not in json.dumps(report)
+    assert report['reclassified_count'] == 0
+
+
+def test_rv126_allowed_differences_remain_frozen_after_normalization_failure(out, tmp_path):
+    expected = {'excluded': ('path', 'source', 'title'), 'knowledge_version_prefix': 'notion · ',
+                'data_first_line': '<!-- build_knowledge.py … -->', 'effective_to': 'observed_derived'}
+    assert b.ALLOWED_DIFFS == expected
+    knowledge, labels = inputs(out, tmp_path)
+    file = knowledge / 'doc.md'
+    file.write_text(file.read_text(encoding='utf-8') + '\n<!-- unapproved extra comment -->', encoding='utf-8')
+    assert b.main(['--side', 'syn', '--knowledge', str(knowledge), '--labels', str(labels), '--out', str(out / 'rv126-frozen')]) == 1
+    report = json.loads((out / 'rv126-frozen/report.json').read_text(encoding='utf-8'))
+    assert report['invalid_knowledge']
+    assert b.ALLOWED_DIFFS == expected
+    assert report['verification'] == b.verification_statuses()
+    assert set(report['verification'].values()) == {'unverified'}
+
+
+def test_rv126_live_equal_search_is_diagnostic_not_equivalence(out, tmp_path):
+    from datetime import datetime
+    from recon.judge import KST
+    from recon.notion_normalize import write_snapshot
+    knowledge, labels = inputs(out, tmp_path)
+    normalized = (knowledge / 'doc.md').read_text(encoding='utf-8').replace('<!-- build_knowledge.py generated -->\n', '')
+    snapshot = write_snapshot({doc().id: normalized}, out / 'same', datetime(2026, 11, 23, 9, tzinfo=KST))
+    assert b.main(['--side', 'live', '--snapshots', str(snapshot), '--knowledge', str(knowledge), '--labels', str(labels), '--out', str(out / 'rv126-same')]) == 0
+    report = json.loads((out / 'rv126-same/report.json').read_text(encoding='utf-8'))
+    assert report['search']['D'] == report['search']['N']
+    assert report['comparison_mode'] == 'diagnostic'
+    assert report['equivalence_evidence'] is False
+    assert report['status'] == 'diagnostic'
+
+
+@pytest.mark.parametrize('via,evidence', [('mcp', True), ('snapshot', False)])
+def test_rv126f_only_mcp_can_supply_equivalence_evidence(out, tmp_path, via, evidence):
+    knowledge, labels = inputs(out, tmp_path)
+    file = knowledge / 'doc.md'
+    file.write_text(file.read_text(encoding='utf-8').replace('<!-- build_knowledge.py generated -->\n', '').replace('2026-11-19', '2026-08-10'), encoding='utf-8')
+    assert b.main(['--side', 'syn', '--via', via, '--knowledge', str(knowledge), '--labels', str(labels), '--out', str(out / via)]) == 0
+    report = json.loads((out / via / 'report.json').read_text(encoding='utf-8'))
+    assert report['equivalence_evidence'] is evidence
+
+
+@pytest.mark.parametrize('case,expected', [('not_allowlisted', None), ('n_private', None),
+    ('n_expired', None), ('n_marked', None), ('missing', 'missing_in_data'), ('future', 'not_effective_in_data')])
+def test_rv126f_reclassification_negative_paths(case, expected):
+    n = doc()
+    run = b.run_scenario(kb(n), b.SCENARIOS[0])
+    d = doc(effective_to=date(2026, 11, 20))
+    allow = {n.id}
+    data = kb(d)
+    if case == 'not_allowlisted': allow = set()
+    if case == 'n_private': n = n.model_copy(update={'access_scope': 'code_only'})
+    if case == 'n_expired': n = n.model_copy(update={'effective_to': date(2026, 11, 20)})
+    if case == 'n_marked': n = n.model_copy(update={'body': 'labels.jsonl'})
+    if case == 'missing': data = kb()
+    if case == 'future': data = kb(doc(effective_from=date(2027, 1, 1)))
+    report = b.source_divergence(data, kb(n), notion_results=[run], allow=allow)
+    if expected is None:
+        assert report['reclassified_count'] == 0
+        assert b.boundary_audit([run], kb(n), allow)['total'] > 0
+    else:
+        assert report['reclassified_count'] == 3
+        assert {row['reason'] for row in report['reclassified_candidates']} == {expected}
+        assert b.boundary_audit([run], kb(n), allow)['total'] == 0
+
+
+def test_rv126f_version_count_is_independent_document_id_metric():
+    report = b.source_divergence(kb(doc(version='v1'), doc(version='v2')), kb(doc(version='v3')),
+                                 notion_results=[], allow={doc().id})
+    assert report['counts']['version_mismatch'] == 1
+    assert report['counts']['missing_in_notion'] == 2
+    assert report['count_semantics']['version_mismatch']['unit'] == 'document_id'
+    assert report['count_semantics']['aggregation'] == 'non_additive'
+
+
+def test_rv126f_live_rejects_observation_parent(out, tmp_path):
+    from datetime import datetime
+    from recon.judge import KST
+    from recon.notion_normalize import write_snapshot
+    knowledge, labels = inputs(out, tmp_path)
+    text = (knowledge / 'doc.md').read_text(encoding='utf-8')
+    parent = out / 'observations'
+    for hour in (9, 10):
+        write_snapshot({doc().id: text}, parent / str(hour), datetime(2026, 11, 23, hour, tzinfo=KST))
+    assert b.main(['--side', 'live', '--snapshots', str(parent), '--knowledge', str(knowledge), '--labels', str(labels), '--out', str(out / 'rejected')]) == 2
+
+
+def test_rv126f_diagnostic_stdout_explains_result_and_exit(out, tmp_path, capsys):
+    from datetime import datetime
+    from recon.judge import KST
+    from recon.notion_normalize import write_snapshot
+    knowledge, labels = inputs(out, tmp_path)
+    snapshot = write_snapshot({doc().id: (knowledge / 'doc.md').read_text(encoding='utf-8')}, out / 'observation', datetime(2026, 12, 3, 9, tzinfo=KST))
+    assert b.main(['--side', 'live', '--snapshots', str(snapshot), '--knowledge', str(knowledge), '--labels', str(labels), '--out', str(out / 'diagnostic')]) == 1
+    stdout = capsys.readouterr().out
+    assert 'diagnostic' in stdout and 'comparison_result=different' in stdout and 'exit_code=1' in stdout
+    report = json.loads((out / 'diagnostic/report.json').read_text(encoding='utf-8'))
+    assert report['exit_code'] == 1
+    assert 'comparison' in report['exit_code_meaning']
