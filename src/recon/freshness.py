@@ -1,21 +1,28 @@
 """E8-03: 신호 연결·양식 차이·영향·소급 대상을 순수 함수로 판정한다."""
 from __future__ import annotations
 
+import logging
 import re
+import unicodedata
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
+from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Literal
 
 from recon.answer_markers import DOC_ANSWER_MARKERS as ANSWER_MARKERS, has_doc_answer_marker  # noqa: F401
 from recon.deadlines import applies
+from recon.drafter import TITLE_FIELD, row_cells, template_sections
 from recon.judge import KST
 from recon.knowledge import (
     CHECKLIST_DOC_ID, KnowledgeBase, KnowledgeDoc, KnowledgeError,
     active_items, is_retroactive,
 )
 from recon.models import Case, Event
+from recon.mapper import redact
+from recon.output import normalize_text
 from recon.retriever import KIND_PRIORITY
 
 SIGNAL_CHANNEL_KINDS = frozenset({("gmail", "received"), ("chat", "space_post")})
@@ -24,6 +31,10 @@ _ITEM_ROW = re.compile(r"^\| (ON-\d{2}) \|")
 Judgement = Literal["확정", "확인 필요"]
 Operation = Literal["add", "modify", "remove"]
 RetroStatus = Literal["반영됨", "남음", "확인 필요"]
+RELEVANCE_MIN_HITS = 6
+COMMON_GRAM_ROW_RATIO = 0.1
+DIFF_AMBIGUOUS_REASON = '관련 원본이 둘 이상'
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -42,6 +53,58 @@ class TemplateChange:
     old_version: str
     new_version: str
     evidence_refs: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DiffImpact:
+    change: TemplateChange
+    source: KnowledgeDoc
+    hits: int
+    judgement: Judgement
+    reason: str | None
+    section: str | None
+    keywords: tuple[str, ...]
+
+
+def _trigrams(text: str) -> set[str]:
+    text = unicodedata.normalize('NFC', text)
+    compact = re.sub(r'[^가-힣A-Za-z0-9]', '', text)
+    return {compact[index:index + 3] for index in range(len(compact) - 2)}
+
+
+def _source_relevance(old: str, new: str, source_body: str) -> int:
+    """변경 구간의 문자 3-gram과 원본의 공유 수를 센다."""
+    return len(_changed_grams(old, new) & _trigrams(source_body))
+
+
+def _changed_grams(old: str, new: str) -> set[str]:
+    old, new = (unicodedata.normalize('NFC', text) for text in (old, new))
+    changed = []
+    for tag, i, j, k, l in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if tag != 'equal':
+            changed.extend((old[i:j], new[k:l]))
+    return _trigrams(' '.join(changed))
+
+
+@lru_cache(maxsize=128)
+def _common_grams(template: KnowledgeDoc) -> frozenset[str]:
+    # Frozen documents include body content in their hash, isolating revised snapshots.
+    headers, rows = set(), []
+    for line in template.body.splitlines():
+        if _ITEM_ROW.match(line):
+            rows.append(_trigrams(redact(line)))
+        elif line.lstrip().startswith('|'):
+            headers.update(_trigrams(redact(line)))
+    counts = Counter(gram for grams in rows for gram in grams)
+    return frozenset(headers | {gram for gram, count in counts.items()
+                                if count / len(rows) >= COMMON_GRAM_ROW_RATIO})
+
+
+def template_source_relevance(old: str, new: str, source_body: str,
+                              baseline: KnowledgeDoc) -> int:
+    """제안·반영 확인의 가림 및 직전 양식 공통 문구 제외를 공유한다."""
+    old, new, source_body = (redact(text) for text in (old, new, source_body))
+    return len((_changed_grams(old, new) & _trigrams(source_body)) - _common_grams(baseline))
 
 
 @dataclass(frozen=True)
@@ -167,6 +230,10 @@ def template_changes(kb: KnowledgeBase, as_of: datetime) -> tuple[TemplateChange
     if not previous:
         return ()
     old = max(previous, key=lambda doc: doc.effective_from)
+    return _pair_changes(old, current)
+
+
+def _pair_changes(old: KnowledgeDoc, current: KnowledgeDoc) -> tuple[TemplateChange, ...]:
     old_items, new_items = set(old.item_ids), set(current.item_ids)
     old_rows, new_rows = _rows(old), _rows(current)
     changes = []
@@ -182,6 +249,73 @@ def template_changes(kb: KnowledgeBase, as_of: datetime) -> tuple[TemplateChange
         changes.append(TemplateChange(item, op, old.version, current.version,
                                       _refs((_ref(old), _ref(current)))))
     return tuple(changes)
+
+
+def _diff_keywords(old: KnowledgeDoc, new: KnowledgeDoc, item: str,
+                   source: KnowledgeDoc, section: str | None) -> tuple[str, ...]:
+    title = (row_cells(new, item) or {}).get(TITLE_FIELD, '')
+    peers = [normalize_text((row_cells(new, other) or {}).get(TITLE_FIELD, ''))
+             for name, items in template_sections(new) if name == section
+             for other in items if other != item and other not in old.item_ids]
+    words = list(dict.fromkeys(word for word in re.split(r'[\s:·,()「」]+', title)
+                               if 2 <= len(word) <= 12 and word == normalize_text(word)
+                               and not any(word in peer for peer in peers)))
+    source_grams = _trigrams(source.body)
+    words.sort(key=lambda word: not bool(_trigrams(word) & source_grams))
+    return tuple(words[:3])
+
+
+def template_diff_impacts(kb: KnowledgeBase, as_of: datetime) -> tuple[DiffImpact, ...]:
+    """관측한 연속 양식 판 차이를 적용일 창의 공개 원본과 대조한다."""
+    day = _day(as_of)
+    try:
+        versions = [doc for doc in kb.get(CHECKLIST_DOC_ID) if doc.effective_from <= day]
+    except (KnowledgeError, KeyError):
+        return ()
+    sources = [doc for doc in kb.docs
+               if doc.id != CHECKLIST_DOC_ID and doc.kind in SIGNAL_KNOWLEDGE_KINDS
+               and doc.access_scope == 'llm_allowed'
+               and doc.effective_from <= day
+               and not has_doc_answer_marker(doc.id, doc.source, str(doc.path), doc.body)]
+    impacts = []
+    for old, new in zip(versions, versions[1:]):
+        try:
+            old = kb.version(old.id, old.version, day)
+            new = kb.version(new.id, new.version, day)
+            impacts.extend(_pair_impacts(old, new, sources))
+        except KnowledgeError:
+            _LOG.warning('template_diff_unavailable template=%s@%s..%s', old.id, old.version, new.version)
+    return tuple(impacts)
+
+
+def _pair_impacts(old: KnowledgeDoc, new: KnowledgeDoc,
+                  sources: Sequence[KnowledgeDoc]) -> Iterator[DiffImpact]:
+    old_rows, new_rows = _rows(old), _rows(new)
+    for change in _pair_changes(old, new):
+        ranked = [(template_source_relevance(old_rows.get(change.item_id, ''),
+                                             new_rows.get(change.item_id, ''), source.body, old), source)
+                  for source in sources
+                  if old.effective_from < source.effective_from <= new.effective_from
+                  and _effective(source, new.effective_from)]
+        ranked = sorted((pair for pair in ranked if pair[0] >= RELEVANCE_MIN_HITS),
+                        key=lambda pair: (-pair[0], pair[1].id, pair[1].version))
+        if ranked:
+            yield _diff_impact(change, old, new, ranked)
+
+
+def _diff_impact(change: TemplateChange, old: KnowledgeDoc, new: KnowledgeDoc,
+                 ranked: Sequence[tuple[int, KnowledgeDoc]]) -> DiffImpact:
+    hits, source = ranked[0]
+    section = next((name for name, items in template_sections(new)
+                    if change.item_id in items), None) if change.op == 'add' else None
+    keywords = _diff_keywords(old, new, change.item_id, source, section) if change.op == 'add' else ()
+    reasons = []
+    if len(ranked) > 1:
+        reasons.append(DIFF_AMBIGUOUS_REASON)
+    if change.op == 'add' and not keywords:
+        reasons.append('새 항목의 고유 핵심어 없음')
+    return DiffImpact(change, source, hits, '확인 필요' if reasons else '확정',
+                      ' · '.join(reasons) or None, section, keywords)
 
 
 def _target(candidate: ImpactCandidate) -> tuple[str, str, str, str]:
