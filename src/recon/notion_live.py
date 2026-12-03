@@ -176,7 +176,7 @@ def _unlinked_attempts(collector: Collector, kb: KnowledgeBase, as_of: datetime,
 def run_live(snapshots_root: Path, runs_root: Path, collector: Collector, rules: dict,
              drafter: Drafter | None, decisions: Path | Mapping[str, Decision], *,
              rules_version: str) -> Path | None:
-    """결과 전체를 임시 폴더에 쓴 뒤 확정한다. 실패 시 이전 결과를 보존한다."""
+    """결과를 원자적으로 확정한다. 결과 파일이 없으면 빈 응답도 재시도된다."""
     snapshots_root, runs_root = _path(snapshots_root), _path(runs_root)
     observations = load_observations(snapshots_root)
     kb = fold(observations)
@@ -195,6 +195,7 @@ def run_live(snapshots_root: Path, runs_root: Path, collector: Collector, rules:
         selected = load_decisions(decisions, as_of) if isinstance(decisions, Path) else {
             key: decision for key, decision in decisions.items() if decision.at <= as_of
         }
+        attempt_sequence = drafter._attempt_sequence if drafter is not None else 0
         result = build_freshness(collector, rules, kb, as_of, prev=prev, drafter=drafter,
                                  runner='pipeline', rules_version=rules_version,
                                  decisions=selected, last_run=last_run)
@@ -204,6 +205,14 @@ def run_live(snapshots_root: Path, runs_root: Path, collector: Collector, rules:
                             for signal in result.signals
                             if signal.judgement == '확정' and signal.knowledge is not None)
             sources.update((p.source.doc_id, p.source.version) for p in result.proposals)
+        # 저장된 확정 신호는 이전 실행에서 이미 검토된 원본이다.
+        if prev is not None:
+            sources.update((signal.knowledge.doc_id, signal.knowledge.version)
+                           for signal in prev.signals
+                           if signal.judgement == '확정' and signal.knowledge is not None)
+        if drafter is not None:
+            sources.update(key for key, (sequence, status) in drafter.attempt_results.items()
+                           if sequence > attempt_sequence and status == 'empty')
         missing = sorted(expected - sources)
         if missing:
             raise LiveRunError('draft_incomplete', missing[0][0])
