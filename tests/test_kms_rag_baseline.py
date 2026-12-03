@@ -1,5 +1,6 @@
 """E8-26 guarantees, using synthetic knowledge and local files only."""
 import json
+import subprocess
 from datetime import date
 from pathlib import Path
 
@@ -204,6 +205,53 @@ def test_syn_cli_reports_raw_invalid_and_adjusted_results(out, tmp_path):
     assert report["boundary"]["N"]["total"] == 0
     assert report["search"]["N"]["R2"]["paragraph_status"] == "N/A"
     assert "보안 AI" not in json.dumps(report, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("error", [
+    FileNotFoundError("git unavailable"),
+    OSError("git execution failed"),
+    subprocess.CalledProcessError(128, ["git", "rev-parse", "HEAD"]),
+])
+def test_rv126w2_sha_git_failure_is_unknown(monkeypatch, tmp_path, error):
+    def failed_git(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(b.subprocess, "run", failed_git)
+    assert b._sha(tmp_path) == "unknown"
+
+
+@pytest.mark.parametrize("error", [
+    FileNotFoundError("git unavailable"),
+    OSError("git execution failed"),
+    subprocess.CalledProcessError(128, ["git", "rev-parse", "HEAD"]),
+])
+@pytest.mark.parametrize("record_live", [False, True])
+def test_rv126w2_cli_continues_after_git_failure(
+    out, tmp_path, monkeypatch, capsys, error, record_live,
+):
+    knowledge, labels = inputs(out, tmp_path)
+
+    def failed_git(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(b.subprocess, "run", failed_git)
+    destination = out / "git-failure"
+    args = ["--side", "syn", "--knowledge", str(knowledge), "--labels", str(labels),
+            "--out", str(destination)]
+    if record_live:
+        args.extend(["--live-checkout", str(tmp_path)])
+
+    assert b.main(args) == 1
+    captured = capsys.readouterr()
+    assert "comparison_input_error" not in captured.err
+    assert "kms_rag_baseline: different" in captured.out
+    report = json.loads((destination / "report.json").read_text(encoding="utf-8"))
+    assert report["header"]["branch_sha"] == "unknown"
+    assert report["header"]["live_sha"] == ("unknown" if record_live else None)
+    assert report["raw_normalization"][0]["status"] == "invalid_knowledge"
+    assert report["kms"]["status"] == "equal"
+    assert report["comparison_result"] == "different"
+    assert report["boundary"]["N"]["total"] == 0
 
 
 def test_live_single_observation_is_staged_without_mutation(out, tmp_path):
