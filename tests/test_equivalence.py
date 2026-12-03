@@ -1,7 +1,6 @@
 """E8-25: offline source equivalence, using synthetic documents only."""
 import json
 import hashlib
-import socket
 import shutil
 import tempfile
 from datetime import date, datetime
@@ -184,76 +183,21 @@ def test_live_report_only_contains_template_item_ids(inputs):
 
 
 @pytest.fixture(autouse=True)
-def offline(monkeypatch):
-    original_connect = socket.socket.connect
-
-    def blocked(*args, **kwargs):
-        pytest.fail("network forbidden")
-
-    def loopback_only(client, address):
-        if isinstance(address, tuple) and address[0] in {"127.0.0.1", "::1"}:
-            return original_connect(client, address)
-        blocked()
-
-    monkeypatch.setattr(socket.socket, "connect", loopback_only)
-    monkeypatch.setattr(socket.socket, "connect_ex", blocked)
-    monkeypatch.setattr(socket, "create_connection", blocked)
-
-
-def symlink_or_skip(link, target):
-    try:
-        link.symlink_to(target, target_is_directory=True)
-    except OSError:
-        pytest.skip("symlink creation unavailable")
+def offline(no_external_network):
+    """Apply the shared network guard to equivalence tests."""
 
 
 def instant(day=18, hour=18):
     return datetime(2026, 11, day, hour, tzinfo=KST)
 
 
-def test_offline_allows_socketpair():
-    left, right = socket.socketpair()
-    try:
-        left.sendall(b"synthetic")
-        assert right.recv(9) == b"synthetic"
-    finally:
-        left.close()
-        right.close()
-
-
-@pytest.mark.parametrize("method", ["connect", "connect_ex", "create_connection"])
-def test_offline_blocks_external_connections(method):
-    with socket.socket() as client:
-        connect = socket.create_connection if method == "create_connection" else getattr(client, method)
-        with pytest.raises(pytest.fail.Exception, match="network forbidden"):
-            connect(("192.0.2.1", 443))
-
-
-@pytest.mark.parametrize("host", ["127.0.0.1", "::1"])
-def test_offline_forwards_loopback_connect(monkeypatch, host):
-    calls = []
-    monkeypatch.setattr(socket.socket, "connect", lambda client, address: calls.append(address))
-    offline.__wrapped__(monkeypatch)
-    address = (host, 12345)
-    with socket.socket() as client:
-        client.connect(address)
-    assert calls == [address]
-
-
-@pytest.mark.parametrize("method", ["connect_ex", "create_connection"])
-def test_offline_blocks_loopback_shortcuts(method):
-    with socket.socket() as client:
-        connect = socket.create_connection if method == "create_connection" else getattr(client, method)
-        with pytest.raises(pytest.fail.Exception, match="network forbidden"):
-            connect(("127.0.0.1", 12345))
-
-
-def test_symlink_helper_skips_when_creation_unavailable(tmp_path, monkeypatch):
+def test_symlink_helper_skips_when_creation_unavailable(tmp_path, monkeypatch, symlink_or_skip):
     def unavailable(*args, **kwargs):
         raise OSError("synthetic privilege failure")
     monkeypatch.setattr(Path, "symlink_to", unavailable)
     with pytest.raises(pytest.skip.Exception, match="^symlink creation unavailable$"):
-        symlink_or_skip(tmp_path / "link", tmp_path)
+        symlink_or_skip(tmp_path / "link", tmp_path,
+                        skip_message="symlink creation unavailable")
 
 
 def test_normcase_case_sensitive_branch_on_case_folding_host(tmp_path, monkeypatch):
@@ -752,7 +696,7 @@ def test_input_path_allows_checkout_files(tmp_path, monkeypatch, relative):
 
 
 @pytest.mark.parametrize("kind", ["outside", "prefix", "parent", "link", "nested_link"])
-def test_input_path_rejects_unsafe_paths(tmp_path, monkeypatch, kind):
+def test_input_path_rejects_unsafe_paths(tmp_path, monkeypatch, kind, symlink_or_skip):
     root = tmp_path / "checkout"
     root.mkdir()
     monkeypatch.setattr(eq, "ROOT", root)
@@ -762,7 +706,7 @@ def test_input_path_rejects_unsafe_paths(tmp_path, monkeypatch, kind):
              "parent": root / "data" / ".." / "file"}
     if kind in {"link", "nested_link"}:
         link = root / "link"
-        symlink_or_skip(link, outside)
+        symlink_or_skip(link, outside, target_is_directory=True)
         paths[kind] = link / "file" if kind == "link" else root
     with pytest.raises(ValueError, match="^invalid_path$"):
         eq.input_path(paths[kind])
@@ -818,24 +762,24 @@ def test_cli_rejects_outside_input_before_comparison(inputs, tmp_path, monkeypat
     assert capsys.readouterr().err.strip() == "invalid_path"
 
 
-def unsafe_client_path(tmp_path, kind):
+def unsafe_client_path(tmp_path, kind, symlink_or_skip):
     if kind == "outside":
         return tmp_path.parent / "outside-client-checkout"
     if kind == "parent":
         return tmp_path / "data" / ".." / "mock"
     link = tmp_path / "client-input-link"
-    symlink_or_skip(link, tmp_path / "data")
+    symlink_or_skip(link, tmp_path / "data", target_is_directory=True)
     return link
 
 
 @pytest.mark.parametrize("argument", ["mock_dir", "knowledge_dir", "rules_path"])
 @pytest.mark.parametrize("kind", ["outside", "parent", "link"])
 def test_compare_clients_rejects_inputs_before_reading(inputs, tmp_path, monkeypatch,
-                                                       argument, kind):
+                                                       argument, kind, symlink_or_skip):
     mock, knowledge, rules, out = inputs
     kwargs = dict(mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
                   out_root=out / "client", schedule=[instant()])
-    kwargs[argument] = unsafe_client_path(tmp_path, kind)
+    kwargs[argument] = unsafe_client_path(tmp_path, kind, symlink_or_skip)
     monkeypatch.setattr(eq, "input_fingerprints",
                         lambda *a: pytest.fail("must reject before any input reads"))
     with pytest.raises(ValueError, match="^invalid_path$"):
@@ -845,7 +789,7 @@ def test_compare_clients_rejects_inputs_before_reading(inputs, tmp_path, monkeyp
 @pytest.mark.parametrize("flag", ["--mock", "--knowledge", "--rules"])
 @pytest.mark.parametrize("kind", ["outside", "parent", "link"])
 def test_client_cli_rejects_inputs_before_comparison(inputs, tmp_path, monkeypatch,
-                                                     capsys, flag, kind):
+                                                     capsys, flag, kind, symlink_or_skip):
     mock, knowledge, rules, out = inputs
     monkeypatch.setattr(eq, "compare_clients",
                         lambda **kwargs: pytest.fail("must reject before comparison"))
@@ -855,7 +799,7 @@ def test_client_cli_rejects_inputs_before_comparison(inputs, tmp_path, monkeypat
     report.write_text("previous", encoding="utf-8", newline="\n")
     argv = ["--step", "client", "--mock", str(mock), "--knowledge", str(knowledge),
             "--rules", str(rules), "--out", str(destination),
-            flag, str(unsafe_client_path(tmp_path, kind))]
+            flag, str(unsafe_client_path(tmp_path, kind, symlink_or_skip))]
     assert eq.main(argv) == 2
     assert report.read_text(encoding="utf-8") == "previous"
     assert capsys.readouterr().out.strip() == "equivalence: comparison_failed"
@@ -863,14 +807,14 @@ def test_client_cli_rejects_inputs_before_comparison(inputs, tmp_path, monkeypat
 
 @pytest.mark.parametrize("kind", ["outside", "parent", "link"])
 def test_live_client_cli_rejects_knowledge_before_reading(inputs, tmp_path, monkeypatch,
-                                                        capsys, kind):
+                                                        capsys, kind, symlink_or_skip):
     _, _, _, out = inputs
     monkeypatch.setattr(eq, "load_knowledge",
                         lambda *a: pytest.fail("must reject before knowledge reads"))
     monkeypatch.setattr(eq, "compare_live_clients",
                         lambda *a, **k: pytest.fail("must reject before model calls"))
     assert eq.main(["--step", "client", "--live", "--knowledge",
-                    str(unsafe_client_path(tmp_path, kind)), "--out", str(out / "live")]) == 2
+                    str(unsafe_client_path(tmp_path, kind, symlink_or_skip)), "--out", str(out / "live")]) == 2
     assert capsys.readouterr().out.strip() == "equivalence: comparison_failed"
 
 
@@ -915,14 +859,15 @@ def test_input_path_does_not_resolve_argument(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("missing_ok", [False, True])
 @pytest.mark.parametrize("target_exists", [False, True])
-def test_input_path_rejects_middle_symlink(tmp_path, monkeypatch, missing_ok, target_exists):
+def test_input_path_rejects_middle_symlink(tmp_path, monkeypatch, missing_ok, target_exists,
+                                         symlink_or_skip):
     root = tmp_path / "checkout"
     root.mkdir()
     target = root / "target"
     if target_exists:
         target.mkdir()
         (target / "file").write_text("synthetic", encoding="utf-8")
-    symlink_or_skip(root / "link", target)
+    symlink_or_skip(root / "link", target, target_is_directory=True)
     monkeypatch.setattr(eq, "_checkout_roots", lambda: (root,))
     with pytest.raises(ValueError, match="^invalid_path$"):
         eq.input_path(root / "link" / "file", missing_ok=missing_ok)
