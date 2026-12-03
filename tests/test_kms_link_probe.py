@@ -141,6 +141,10 @@ def test_mock_main_keeps_links_on_normalization_failure(tmp_path, monkeypatch, c
         assert ('ON-32' in rows['missed']['5']) is (broken != 'complete')
         assert report['status'] == ('equal' if broken == 'complete' else 'different')
     assert labels.read_bytes() == before
+    verified = report['verification']
+    expected_link_status = 'verified' if broken == 'complete' else 'unverified'
+    assert verified['allowlisted_link_classification'] == verified['not_allowlisted_link_classification'] == expected_link_status
+    assert verified['notion_edit_requery'] == verified['new_row_search'] == 'unverified'
     public = capsys.readouterr().out + json.dumps(report)
     assert A not in public and B not in public and 'https:' not in public
 
@@ -291,3 +295,83 @@ def test_link_main_delegates_input_loading(tmp_path, monkeypatch, capsys):
     assert p.main(['--labels', str(labels), '--allowlist', str(allowlist), '--as-of', '2026-11-23', '--out', str(tmp_path / 'out/report')]) == 2
     assert called == [(labels, allowlist)]
     assert capsys.readouterr().err.strip() == 'link_probe_input_error'
+
+
+def test_rv126_verification_requires_observed_links_and_new_row_hits():
+    from eval import kms_rag_baseline as b
+    assert set(b.verification_statuses().values()) == {'unverified'}
+    template = knowledge(id='onboarding-checklist', kind='template', version='v3.2', item_ids=('ON-30',), body='| ID | Task |\n| --- | --- |\n| ON-30 | 보안 |\n')
+    result = b.run_scenario(template, b.SCENARIOS[0])
+    labels = {'R1': {'docs': ['onboarding-checklist@v3.2'], 'live_after_edit_rows': ['ON-32']}}
+    links = [{'classification': 'allowlisted'}, {'classification': 'not_allowlisted'}]
+    evidence = dict(after_observation=observation(template, 23), invalid=False, missing=False, security_finding=False)
+    assert set(b.verification_statuses(links=links, result=result, labels=labels).values()) == {'unverified'}
+    status = b.verification_statuses(links=links, result=result, labels=labels, **evidence)
+    assert status['allowlisted_link_classification'] == status['not_allowlisted_link_classification'] == 'verified'
+    assert status['new_row_search'] == status['notion_edit_requery'] == 'unverified'
+    labels['R1']['live_after_edit_rows'] = ['ON-30']
+    current = b.verification_statuses(links=links, result=result, labels=labels, **evidence)
+    assert current['new_row_search'] == 'verified'
+    assert current['notion_edit_requery'] == 'unverified'
+    other = knowledge(id='other-template', kind='template', version='v3.2', item_ids=('ON-30',), body=template.docs[0].body)
+    wrong_result = b.run_scenario(other, b.SCENARIOS[0])
+    assert b.verification_statuses(links=links, result=wrong_result, labels=labels, **evidence)['new_row_search'] == 'unverified'
+
+
+def observation(kb, day):
+    from datetime import datetime
+    from recon.judge import KST
+    from recon.notion_live import Observation
+    return Observation(Path('in-memory'), datetime(2026, 11, day, 9, tzinfo=KST), kb.docs)
+
+
+def verification_fixture():
+    from eval import kms_rag_baseline as b
+    template = knowledge(id='onboarding-checklist', kind='template', version='v3.2', item_ids=('ON-30',),
+                         body='| ID | Task |\n| --- | --- |\n| ON-30 | 보안 |\n')
+    return dict(links=[{'classification': 'allowlisted'}, {'classification': 'not_allowlisted'}],
+                result=b.run_scenario(template, b.SCENARIOS[0]),
+                labels={'R1': {'docs': ['onboarding-checklist@v3.2'], 'rows': [], 'live_after_edit_rows': ['ON-30']}},
+                after_observation=observation(template, 23), invalid=False, missing=False, security_finding=False)
+
+
+@pytest.mark.parametrize('failure', ['invalid', 'missing', 'security_finding', 'absent_observation', 'absent_outcome'])
+def test_rv126f_failed_probe_cannot_claim_verified_links(failure):
+    from eval import kms_rag_baseline as b
+    values = verification_fixture()
+    if failure == 'absent_observation': values['after_observation'] = None
+    elif failure == 'absent_outcome': values.pop('invalid')
+    else: values[failure] = True
+    status = b.verification_statuses(**values)
+    assert status['allowlisted_link_classification'] == status['not_allowlisted_link_classification'] == 'unverified'
+
+
+def test_rv126f_requery_requires_new_row_transition_independent_of_search():
+    from eval import kms_rag_baseline as b
+    values = verification_fixture()
+    status = b.verification_statuses(**values)
+    assert status['new_row_search'] == 'verified'
+    assert status['notion_edit_requery'] == 'unverified'  # No pre-edit observation.
+    before = knowledge(id='onboarding-checklist', kind='template', version='v3.1', item_ids=(), body='Before synthetic edit')
+    values['before_observation'] = observation(before, 22)
+    assert b.verification_statuses(**values)['notion_edit_requery'] == 'verified'
+    result = values['result']
+    values['result'] = None
+    independent = b.verification_statuses(**values)
+    assert independent['notion_edit_requery'] == 'verified' and independent['new_row_search'] == 'unverified'
+    values['result'] = result
+    values['before_observation'] = observation(KnowledgeBase(values['after_observation'].docs), 22)
+    assert b.verification_statuses(**values)['notion_edit_requery'] == 'unverified'  # Row already existed.
+    values['before_observation'] = observation(before, 24)
+    assert b.verification_statuses(**values)['notion_edit_requery'] == 'unverified'  # Reversed time.
+    values['before_observation'] = observation(KnowledgeBase(()), 22)
+    assert b.verification_statuses(**values)['notion_edit_requery'] == 'unverified'  # Missing source is not absence proof.
+
+
+def test_rv126f_partial_classification_does_not_verify_missing_category():
+    from eval import kms_rag_baseline as b
+    values = verification_fixture()
+    values['links'] = [{'classification': 'allowlisted'}]
+    status = b.verification_statuses(**values)
+    assert status['allowlisted_link_classification'] == 'verified'
+    assert status['not_allowlisted_link_classification'] == 'unverified'

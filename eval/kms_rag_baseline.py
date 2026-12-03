@@ -19,9 +19,9 @@ from eval.retrieval_eval import KS, RetrievedRun, audit_candidates, score_recall
 from recon.judge import KST
 from recon.knowledge import KnowledgeBase, KnowledgeDoc, KnowledgeError, load_knowledge
 from recon.notion import AllowEntry, Allowlist, load_allowlist
-from recon.notion_live import LiveRunError, fold, load_observations
+from recon.notion_live import LiveRunError, Observation, fold, load_observations
 from recon.notion_normalize import NotionFetch, NotionReadError, to_knowledge_text, write_snapshot
-from recon.retriever import RetrievalQuery, retrieve, retrieve_paragraphs
+from recon.retriever import RetrievalQuery, retrieve, retrieve_paragraphs, split_paragraphs
 
 ROOT = Path(__file__).resolve().parents[1]
 LIVE_ROOT = ROOT.parent / 'E8-24-notion-read-session'
@@ -293,6 +293,98 @@ def boundary_audit(results, reference_kb: KnowledgeBase, allow) -> dict:
                      'candidate_denominator': sum(len(r.documents) + len(r.paragraphs or ()) for r in results)}
 
 
+def source_divergence(data: KnowledgeBase, notion: KnowledgeBase, *, notion_results, allow) -> dict:
+    """Compare source facts separately from each side's own access boundary."""
+    sources = [{(d.id, d.version): d for d in kb.docs} for kb in (data, notion)]
+    d_docs, n_docs = sources
+    counts = dict(version_mismatch=0, missing_in_data=0, missing_in_notion=0,
+                  effective_from_mismatch=0, effective_to_mismatch=0, body_mismatch=0)
+    ids = {d.id for kb in (data, notion) for d in kb.docs}
+    counts['version_mismatch'] = sum({d.version for d in data.docs if d.id == key}
+                                     != {d.version for d in notion.docs if d.id == key} for key in ids)
+    def view(doc):
+        if doc is None:
+            return None
+        return {'version': doc.version, 'effective_from': doc.effective_from.isoformat(),
+                'effective_to': doc.effective_to.isoformat() if doc.effective_to else None,
+                'body_sha256': _hash(doc.body)}
+    documents = []
+    for key in sorted(d_docs.keys() | n_docs.keys()):
+        a, n = d_docs.get(key), n_docs.get(key)
+        av, nv = view(a), view(n)
+        differences = []
+        if a is None or n is None:
+            field = 'missing_in_data' if a is None else 'missing_in_notion'
+            counts[field] += 1
+            differences.append(field)
+        else:
+            for field, name in (('effective_from', 'effective_from_mismatch'),
+                                ('effective_to', 'effective_to_mismatch'), ('body_sha256', 'body_mismatch')):
+                if av[field] != nv[field]:
+                    counts[name] += 1
+                    differences.append(field)
+        if differences:
+            documents.append({'doc_id': key[0], 'version': key[1], 'differences': differences,
+                              'D': av, 'N': nv})
+    reclassified = []
+    for run in notion_results:
+        for candidate in (*run.documents, *(run.paragraphs or ())):
+            old = audit_candidates((candidate,), data, run.scenario.as_of)
+            own = audit_candidates((candidate,), notion, run.scenario.as_of)
+            if not old.invalid_version or own.total or candidate.doc_id not in allow:
+                continue
+            d = d_docs.get((candidate.doc_id, candidate.version))
+            reason = ('missing_in_data' if d is None else 'expired_in_data'
+                      if d.effective_to is not None and d.effective_to <= run.scenario.as_of else 'not_effective_in_data')
+            reclassified.append({'scenario': run.scenario.id, **_candidate_view(candidate),
+                                 'classification': 'source_divergence', 'reason': reason})
+    return {'counts': counts,
+            'count_semantics': {'version_mismatch': {'unit': 'document_id'},
+                                'other_counts': {'unit': 'logical_document_version'},
+                                'aggregation': 'non_additive'},
+            'documents': documents, 'reclassified_candidates': reclassified,
+            'reclassified_count': len(reclassified),
+            'reclassified_document_candidates': sum('paragraph' not in row for row in reclassified),
+            'reclassified_paragraph_candidates': sum('paragraph' in row for row in reclassified)}
+
+
+def verification_statuses(*, links=(), result: SearchResult | None = None, labels=None,
+                          invalid: bool | None = None, missing: bool | None = None,
+                          security_finding: bool | None = None,
+                          before_observation: Observation | None = None,
+                          after_observation: Observation | None = None) -> dict:
+    """Require successful observed evidence; edit detection is separate from rank hits."""
+    entry = (labels or {}).get('R1') or {}
+    expected_rows = set(entry.get('live_after_edit_rows', [])) - set(entry.get('rows', []))
+    expected_docs = set(entry.get('docs', []))
+    expected_ids = {ref.split('@', 1)[0] for ref in expected_docs}
+    observed = (after_observation is not None and after_observation.observed_at.utcoffset() is not None)
+    clean = observed and invalid is False and missing is False and security_finding is False
+    def rows(observation, *, current):
+        if observation is None:
+            return set()
+        return {(d.id, p.anchor) for d in observation.docs if d.id in expected_ids
+                and d.access_scope == 'llm_allowed'
+                and (not current or f'{d.id}@{d.version}' in expected_docs)
+                for p in split_paragraphs(d)}
+    after_rows = rows(after_observation, current=True)
+    before_rows = rows(before_observation, current=False)
+    hits = {c.paragraph for c in result.paragraphs or ()
+            if f'{c.doc_id}@{c.version}' in expected_docs and (c.doc_id, c.paragraph) in after_rows} if result is not None else set()
+    new_search = clean and bool(expected_rows) and expected_rows <= hits
+    chronological = (before_observation is not None and observed
+                     and before_observation.observed_at.utcoffset() is not None
+                     and before_observation.observed_at < after_observation.observed_at)
+    before_ids = {d.id for d in before_observation.docs if d.access_scope == 'llm_allowed'} if before_observation else set()
+    edit_observed = (clean and chronological and bool(expected_rows) and expected_ids <= before_ids
+                     and expected_rows <= {row for _, row in after_rows}
+                     and not expected_rows & {row for _, row in before_rows})
+    return {'notion_edit_requery': 'verified' if edit_observed else 'unverified',
+            'allowlisted_link_classification': 'verified' if clean and any(r['classification'] == 'allowlisted' for r in links) else 'unverified',
+            'not_allowlisted_link_classification': 'verified' if clean and any(r['classification'] == 'not_allowlisted' for r in links) else 'unverified',
+            'new_row_search': 'verified' if new_search else 'unverified'}
+
+
 def classify_first_difference(a: dict, b: dict, kms: dict, *, scenario: Scenario | None = None,
                               link_losses: dict | None = None) -> str | None:
     if a == b:
@@ -427,7 +519,7 @@ def _synthetic(kb: KnowledgeBase, work: Path):
 
 
 def _live(snapshot: Path, work: Path):
-    """Stage exactly one read-only observation under the loader's permitted out root."""
+    """Stage exactly one observation under the loader's output root, read-only."""
     snapshot = _select_input(snapshot)
     if not snapshot.is_dir():
         raise ValueError('single_observation_required')
@@ -439,14 +531,15 @@ def _live(snapshot: Path, work: Path):
     for source in sorted(snapshot.iterdir()):
         source = _select_input(source)
         if source.is_file() and (source.suffix == '.md' or source.name == 'manifest.json'):
-            # Only the path selected from trusted directory listings is read.
             (staged / source.name).write_text(source.read_text(encoding='utf-8'), encoding='utf-8', newline='\n')
     observations = load_observations(staged.parent)
     return fold(observations), observations
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog=(
+        'Exit codes: 0 comparison equal; 1 comparison different or boundary violation; '
+        '2 input error. Diagnostic results never constitute equivalence evidence.'))
     parser.add_argument('--side', choices=('syn', 'live'), required=True)
     parser.add_argument('--snapshots', type=Path)
     parser.add_argument('--via', choices=('mcp', 'snapshot'), default='mcp')
@@ -496,7 +589,9 @@ def main(argv=None) -> int:
             kms = compare_kms(reference, notion, doc_ids=allowed)
             scenarios = [s for s in SCENARIOS if args.side == 'syn' or s.id != 'R2']
             runs = {side: [run_scenario(k, s) for s in scenarios] for side, k in (('D', reference), ('N', notion))}
-            boundary = {side: boundary_audit(rows, reference, allowed) for side, rows in runs.items()}
+            side_kbs = {'D': reference, 'N': notion}
+            boundary = {side: boundary_audit(rows, side_kbs[side], allowed) for side, rows in runs.items()}
+            divergence = source_divergence(reference, notion, notion_results=runs['N'], allow=allowed)
             search = {side: {r.scenario.id: search_view(r) for r in rows} for side, rows in runs.items()}
             differences = {s.id: classify_first_difference(search['D'][s.id], search['N'][s.id], kms,
                            scenario=s, link_losses=link_losses) for s in scenarios}
@@ -507,14 +602,20 @@ def main(argv=None) -> int:
                        'side': args.side, 'via': args.via if args.side == 'syn' else None,
                        'normalization': ('NOT RUN (snapshot variant)' if args.side == 'syn' and args.via == 'snapshot'
                                          else 'mcp' if args.side == 'syn' else 'existing snapshot'),
-                       'status': 'different' if failed else 'equal',
+                       'status': 'diagnostic' if args.side == 'live' else 'different' if failed else 'equal',
+                       'comparison_result': 'different' if failed else 'equal',
+                       'comparison_mode': 'diagnostic' if args.side == 'live' else 'equivalence',
+                       'equivalence_evidence': args.side == 'syn' and args.via == 'mcp' and not failed,
+                       'exit_code': 1 if failed else 0,
+                       'exit_code_meaning': 'comparison different or boundary violation' if failed else 'comparison equal; diagnostic is not equivalence evidence',
                        'allowed_diffs': ALLOWED_DIFFS, 'scope_doc_ids': sorted(allowed),
                        'raw_normalization': raw, 'invalid_knowledge': invalid,
                        'kms': kms, 'search': search, 'recall': {side: score(rows, labels) for side, rows in runs.items()},
-                       'boundary': boundary, 'first_difference': differences,
+                       'boundary': boundary, 'source_divergence': divergence, 'first_difference': differences,
+                       'verification': verification_statuses(),
                        'link_loss_evidence': link_losses,
-                       'link_probe': 'NOT RUN (raw responses unavailable in snapshots)',
-                       'AC13': 'NOT RUN (human requery required)', 'network_calls': 0,
+                       'link_probe': 'unverified',
+                       'AC13': 'unverified', 'network_calls': 0,
                        'R2_live': 'N/A (current snapshot only)' if args.side == 'live' else None}
             write_report(destination, payload)
     except (KnowledgeError, LiveRunError, NotionReadError):
@@ -527,7 +628,10 @@ def main(argv=None) -> int:
     except (ValueError, OSError, TypeError, KeyError, subprocess.SubprocessError):
         print('comparison_input_error', file=sys.stderr)
         return 2
-    print('kms_rag_baseline: ' + payload['status'])
+    message = 'kms_rag_baseline: ' + payload['status']
+    if payload['comparison_mode'] == 'diagnostic':
+        message += f" comparison_result={payload['comparison_result']} exit_code={payload['exit_code']}"
+    print(message)
     return 1 if failed else 0
 
 
