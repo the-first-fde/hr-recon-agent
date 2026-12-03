@@ -462,8 +462,11 @@ def read_link_inputs(labels: Path, allowlist: Path) -> tuple[dict, str, Allowlis
 def _sha(root: Path | None) -> str | None:
     if root is None:
         return None
-    result = subprocess.run(['git', '-C', str(root), 'rev-parse', 'HEAD'], capture_output=True,
-                            encoding='utf-8', check=True)
+    try:
+        result = subprocess.run(['git', '-C', str(root), 'rev-parse', 'HEAD'], capture_output=True,
+                                encoding='utf-8', check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return 'unknown'
     return result.stdout.strip()
 
 
