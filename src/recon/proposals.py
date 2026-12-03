@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
@@ -11,6 +12,7 @@ from typing import Annotated
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 
+from recon.answer_markers import has_doc_answer_marker
 from recon.context import ContextError
 from recon.drafter import (
     TITLE_FIELD, VERSION_SUMMARY_FIELD, Drafter, DraftItem, row_cells, template_rows,
@@ -28,7 +30,7 @@ from recon.output import (
     SCHEMA_VERSION, ChangeProposal, ChangeSignal, Decision, FreshnessFile, KnowledgeRef,
     Reflection, ReflectionCheck, RetroTarget, Target, make_proposal_id, normalize_text,
 )
-from recon.reflection import known_decisions, reflect
+from recon.reflection import CO_CITED_SECTION, known_decisions, reflect
 
 TARGET_DOCS: dict[str, tuple[str, str]] = {
     "onboarding-checklist": ("온보딩 체크리스트 양식", "인사 담당자"),
@@ -311,6 +313,108 @@ def _reflect_derived(reflected, registry, raw_decisions, kb, cases, rules, as_of
             proposal, kb, cases, rules, as_of, derived_decisions)
 
 
+def _rule_page(doc):
+    return (doc.kind == 'rule' and doc.access_scope == 'llm_allowed'
+            and not has_doc_answer_marker(doc.id, doc.title, doc.source, doc.path, doc.body))
+
+
+def _co_cited_proposals(proposals, kb, day):
+    """확정 체크리스트 행의 명시적인 문서 연결만 규정 페이지로 확장한다."""
+    try:
+        template = kb.effective('onboarding-checklist', day)
+    except KnowledgeError:
+        return
+    rule_versions = {}
+    for doc in kb.docs:
+        if doc.id != template.id and _rule_page(doc):
+            rule_versions.setdefault(doc.id, []).append(doc)
+    candidates = []
+    for id_ in sorted(rule_versions):
+        try:
+            current = kb.effective(id_, day)
+        except KnowledgeError:
+            continue
+        if current in rule_versions[id_]:
+            candidates.append((current, unicodedata.normalize('NFC', current.title).strip(),
+                               rule_versions[id_]))
+    groups = {}
+    for parent in proposals:
+        if (parent.target.doc_id != template.id or parent.judgement != '확정'
+                or parent.reflection.status == '반영하지 않음'
+                or parent.op not in {'add', 'modify'}):
+            continue
+        item = parent.reflection.new_item_id if parent.op == 'add' else parent.target.item_id
+        if item not in template.item_ids:
+            continue
+        cells = row_cells(template, item)
+        if cells is None:
+            continue
+        tokens = {unicodedata.normalize('NFC', token).strip()
+                  for token in cells.get('안내 문서', '').split(' · ')} - {''}
+        try:
+            source = kb.version(parent.source.doc_id, parent.source.version, day)
+        except KnowledgeError:
+            continue
+        source_title = unicodedata.normalize('NFC', source.title)
+        source_tokens = {token for token in tokens if len(token) >= 4 and token in source_title}
+        if not source_tokens:
+            continue
+        for current, title, versions in candidates:
+            if current.id == source.id or title not in tokens or not (source_tokens - {title}):
+                continue
+            older = [doc for doc in versions if doc.effective_from < source.effective_from]
+            if not older:
+                continue
+            baseline = max(older, key=lambda doc: doc.effective_from)
+            key = (source.id, source.version, current.id)
+            group = groups.setdefault(key, (source, baseline, current.title, [], set()))
+            group[3].append(parent.proposal_id)
+            group[4].add(item)
+    for key in sorted(groups):
+        source_doc, baseline, title, parents, items = groups[key]
+        source = KnowledgeRef.of(source_doc)
+        context = (f'{title} ({baseline.version}), 원본 {source_doc.title} '
+                   f'적용일 {source_doc.effective_from.isoformat()}, '
+                   f'근거 체크리스트 항목 {" · ".join(sorted(items))}')
+        proposed = f'{context}: 함께 안내된 규정 페이지의 변경 사항을 담당자가 확인하고 반영하세요.'
+        yield ChangeProposal(
+            proposal_id=make_proposal_id(baseline.id, source, 'part-1', 'modify'),
+            signal_id=None, source=source,
+            target=Target(doc_id=baseline.id, title=title, owner='규정 페이지 담당자',
+                          version=baseline.version, item_id=None, section=CO_CITED_SECTION),
+            op='modify', current=f'{context}: 규정 페이지 판이 원본 적용일보다 오래됨.',
+            proposed=proposed,
+            check=ReflectionCheck(method='text', item_id=None, expect_present=None,
+                                  keywords=[], fields={}, version=None, text=proposed),
+            evidence_refs=sorted({f'kms:{source.doc_id}@{source.version}',
+                                  f'kms:{baseline.id}@{baseline.version}', *parents}),
+            quote=None, judgement='확정', reason=None, retro=[],
+            reflection=Reflection(status='남음', checked_on=None, observed_version=None,
+                                  observed=None, new_item_id=None, reason=None, decision=None))
+
+
+def _reflect_co_cited(reflected, kb, cases, rules, as_of, decisions):
+    rejected = {p.proposal_id for p in reflected.values()
+                if p.reflection.status == '반영하지 않음'}
+    for previous in tuple(reflected.values()):
+        if previous.target.section != CO_CITED_SECTION:
+            continue
+        parents = {ref for ref in previous.evidence_refs
+                   if ref.startswith('onboarding-checklist@')}
+        if parents and parents <= rejected:
+            del reflected[previous.proposal_id]
+    for proposal in _co_cited_proposals(tuple(reflected.values()), kb, as_of.date()):
+        previous = reflected.get(proposal.proposal_id)
+        if previous is not None:
+            proposal = ChangeProposal.model_validate(proposal.model_dump() | {
+                'reflection': previous.reflection,
+                'evidence_refs': sorted((set(previous.evidence_refs) | set(proposal.evidence_refs))
+                                        - rejected)})
+        selected = {proposal.proposal_id: decisions[proposal.proposal_id]} \
+            if proposal.proposal_id in decisions else {}
+        reflected[proposal.proposal_id] = reflect(proposal, kb, cases, rules, as_of, selected)
+
+
 def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
                     prev: FreshnessFile | None, drafter: Drafter | None,
                     runner: str, rules_version: str,
@@ -367,6 +471,8 @@ def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
     reflected = {p.proposal_id: reflect(p, kb, cases, rules, as_of, selected_decisions)
                  for p in proposals.values()}
     _reflect_derived(reflected, registry, raw_decisions, kb, cases, rules, as_of)
+    if drafter is not None:
+        _reflect_co_cited(reflected, kb, cases, rules, as_of, raw_decisions)
     known_decisions(raw_decisions, reflected)
     if not signals and not reflected:
         return None

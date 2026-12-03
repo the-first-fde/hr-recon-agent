@@ -28,7 +28,7 @@ USED_PROPERTIES = frozenset({
     "문서 ID", "판", "적용일", "date:적용일:start", "date:적용일:end",
     "date:적용일:is_datetime", "AI 열람", "제목", "url", "userDefined:URL",
 })
-IGNORED_PROPERTIES = frozenset({"상위 항목", "하위 항목", "인사팀 Project", "업무 분류", "업데이트"})
+IGNORED_PROPERTIES = frozenset({"상위 항목", "하위 항목", "인사팀 Project", "업무 분류", "업데이트", "관리"})
 
 
 class NotionReadError(ValueError):
@@ -45,6 +45,8 @@ def validate_properties(properties: dict, doc_id: str) -> None:
         raise ValueError
     if any(properties.get(prop) not in (None, "", [], "[]") for prop in PERSON_PROPERTIES):
         raise NotionReadError(doc_id, "person_property_present")
+    if properties.get("관리") is not None and not isinstance(properties["관리"], str):
+        raise NotionReadError(doc_id, "unknown_property")
     if properties.keys() - USED_PROPERTIES - IGNORED_PROPERTIES - set(PERSON_PROPERTIES):
         raise NotionReadError(doc_id, "unknown_property")
 

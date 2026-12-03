@@ -26,6 +26,27 @@ _CONTRACT_REASON = '반영 확인 결과 계약 검증 실패'
 _RETRO_KNOWLEDGE_REASON = '소급 판정 근거 지식 판을 관측할 수 없음'
 _VERSION_SUMMARY_REASON = '판 요약 칸은 판마다 바뀌어 반영 기준으로 쓸 수 없음'
 _CHECKLIST_TEXT_REASON = '양식 표 본문에는 판 요약 칸이 섞여 문구 대조를 반영 기준으로 쓸 수 없음'
+CO_CITED_SECTION = '함께 안내된 원본'
+
+
+def _is_co_cited(proposal):
+    return (proposal.target.section == CO_CITED_SECTION and proposal.target.item_id is None
+            and proposal.target.version is not None and proposal.op == 'modify'
+            and proposal.check.method == 'text')
+
+
+def _co_cited_check(proposal, kb, day):
+    versions = [doc for doc in kb.docs if doc.id == proposal.target.doc_id
+                and proposal.source.effective_from <= doc.effective_from <= day]
+    if versions:
+        latest = max(versions, key=lambda doc: doc.effective_from)
+        return _result(day, latest, status='확인 필요',
+                       reason='원본 뒤 판이 있으나 내용 대조는 담당자 확인')
+    try:
+        baseline = _baseline(proposal, kb, day)
+    except KnowledgeError:
+        baseline = None
+    return _result(day, baseline)
 
 
 class _Decisions(dict[str, Decision]):
@@ -239,6 +260,8 @@ def _text_check(proposal, kb, day, template):
 
 
 def check_reflection(proposal, kb: KnowledgeBase, day: date) -> Reflection:
+    if _is_co_cited(proposal):
+        return _co_cited_check(proposal, kb, day)
     try:
         template = kb.effective(proposal.target.doc_id, day)
     except KnowledgeError:
@@ -307,6 +330,8 @@ def _rebuild(proposal, reflection, kb, cases, rules, as_of):
             'new_item_id': None, 'decision': None})
         retro = proposal.retro
     data.update(reflection=reflection, retro=retro)
+    if _is_co_cited(proposal):
+        return ChangeProposal.model_validate(data)
     if (proposal.target.version is None and proposal.target.item_id is None
             and f'rules:derived_docs.yaml#{proposal.target.doc_id}' in proposal.evidence_refs):
         # 계보는 내용 대조 근거가 아니다. 관측 결과와 영향 판단은 분리한다.
