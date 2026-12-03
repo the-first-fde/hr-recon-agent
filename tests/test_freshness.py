@@ -191,22 +191,51 @@ def test_retro_before_after_activation_and_onboarding_boundary(kb):
     assert onboarding_started(later) == later.start_on
 
 
-@pytest.mark.parametrize("rule, fields, count", [
-    ({"condition": "career"}, {"career": False}, 0),
-    ({"condition": "laptop"}, {"laptop": False}, 0),
-    ({"condition": "career"}, {}, 1),
-    (None, {}, 1),
+@pytest.mark.parametrize("rule, fields, expected_status, expected_reason", [
+    pytest.param({"condition": "career"}, {"career": False}, None, None, id="career-excluded"),
+    pytest.param({"condition": "laptop"}, {"laptop": False}, None, None, id="laptop-excluded"),
+    pytest.param({"condition": "career"}, {}, "반영됨", None, id="rule-without-due"),
+    pytest.param(None, {}, "확인 필요", "규칙 없음: 적용 범위와 소급 기한 확인 필요", id="missing-rule"),
 ])
-def test_retro_missing_rules_due_and_conditions(kb, rule, fields, count):
+def test_retro_missing_rules_due_and_conditions(kb, rule, fields, expected_status, expected_reason):
     impact, = judge_impacts([candidate()], kb, instant())
     person = case(template_history=[{"from": "2026-01-01", "version": "v1"},
                                  {"from": "2026-02-10", "version": "v2"}], **fields)
     rules = {"items": [] if rule is None else [dict(id="ON-03", **rule)]}
     results = retro_targets(impact, [person], rules, kb, instant())
-    assert len(results) == count
-    if count:
-        assert results[0].status == "확인 필요" and results[0].due is None
-        assert results[0].reason and results[0].evidence_refs
+    if expected_status is None:
+        assert results == ()
+    else:
+        result, = results
+        assert (result.status, result.due, result.reason) == (expected_status, None, expected_reason)
+        assert result.evidence_refs
+
+
+def test_retro_active_without_due_is_reflected(kb):
+    impact, = judge_impacts([candidate()], kb, instant())
+    person = case(template_history=[{"from": "2026-01-01", "version": "v1"},
+                                    {"from": "2026-02-10", "version": "v2"}])
+    result, = retro_targets(impact, [person], {"items": [{"id": "ON-03"}]}, kb, instant())
+    assert (result.item_id, result.due, result.status, result.reason) == (
+        "ON-03", None, "반영됨", None)
+    assert "rules/evidence_rules.yaml#ON-03" in result.evidence_refs
+
+
+@pytest.mark.parametrize("missing_first", [False, True])
+@pytest.mark.parametrize("due", [None, "2026-02-17"])
+def test_retro_non_retroactive_or_missing_first_preserves_result(kb, missing_first, due):
+    item = "ON-03" if missing_first else "ON-01"
+    impact, = judge_impacts([candidate(item_id=item)], kb, instant())
+    history = ([{"from": "2026-01-01", "version": "missing"},
+                {"from": "2026-02-10", "version": "v2"}] if missing_first
+               else case().template_history)
+    result, = retro_targets(impact, [case(template_history=history)],
+                            {"items": [{"id": item, "retro_due": due}]}, kb, instant())
+    reason = ("소급 기한 retro_due 없음" if due is None else
+              "첫 양식 지식 판 없음: 소급 여부 확인 필요" if missing_first else
+              "첫 양식부터 존재한 항목: 소급 여부 확인 필요")
+    assert (result.item_id, result.due, result.status, result.reason) == (
+        item, None, "확인 필요", reason)
 
 
 def test_retro_unknown_item_missing_knowledge_and_non_add(kb):

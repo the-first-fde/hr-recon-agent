@@ -253,15 +253,17 @@ def _retro_state(item: str | None, rule: dict | None, case: Case,
         return None, None, "확인 필요", "케이스 활성 항목에 아직 없음"
     if rule is None:
         return item, None, "확인 필요", "규칙 없음: 적용 범위와 소급 기한 확인 필요"
-    if rule.get("retro_due") is None:
-        return item, None, "확인 필요", "소급 기한 retro_due 없음"
+    due = rule.get("retro_due")
     try:
         retroactive = is_retroactive(kb, case, item, day)
     except KnowledgeError:
-        return item, None, "확인 필요", "첫 양식 지식 판 없음: 소급 여부 확인 필요"
-    if not retroactive:
-        return item, None, "확인 필요", "첫 양식부터 존재한 항목: 소급 여부 확인 필요"
-    due = rule["retro_due"]
+        reason = "첫 양식 지식 판 없음: 소급 여부 확인 필요"
+    else:
+        reason = None if retroactive else "첫 양식부터 존재한 항목: 소급 여부 확인 필요"
+    if reason is not None:
+        if due is None:
+            reason = "소급 기한 retro_due 없음"
+        return item, None, "확인 필요", reason
     return item, date.fromisoformat(due) if isinstance(due, str) else due, "반영됨", None
 
 
