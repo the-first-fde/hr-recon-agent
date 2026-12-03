@@ -248,7 +248,7 @@ def test_live_failure_is_code_only(monkeypatch, fail):
     assert 'SECRET' not in repr(result)
 
 
-def test_report_safe_output_and_paths(out):
+def test_report_safe_output_and_paths(out, symlink_or_skip):
     a = allow()
     result = p.FieldResult('직무', 'different', 'value_mismatch')
     p.write_report(out, mode='fixture', as_of=date(2026, 11, 23),
@@ -262,7 +262,7 @@ def test_report_safe_output_and_paths(out):
     with pytest.raises(ValueError):
         p.write_report(out.parent.parent / 'outside', mode='fixture', as_of=date.today(), observed_at='', results={}, errors={})
     out.joinpath('report.json').unlink()
-    out.joinpath('report.json').symlink_to(out / 'report.md')
+    symlink_or_skip(out / 'report.json', out / 'report.md')
     with pytest.raises(ValueError):
         p.write_report(out, mode='fixture', as_of=date.today(), observed_at='', results={}, errors={})
 
@@ -309,15 +309,15 @@ def test_duplicate_call_is_denied_and_unfinished_session_fails():
         p.ParitySession(allow()).finish()
 
 
-def test_input_links_and_ground_truth_are_rejected(tmp_path, out):
+def test_input_links_and_ground_truth_are_rejected(tmp_path, out, symlink_or_skip):
     source = tmp_path / 'source'
     write_events(source, [event('입사자DB.직무', None)])
     linked = tmp_path / 'linked'
-    linked.symlink_to(source, target_is_directory=True)
-    with pytest.raises(ValueError):
-        p.mock_last_values(linked, '가상하나', date.today())
     with pytest.raises(p.ParityReadError, match='invalid_mock'):
         p.mock_last_values(tmp_path / 'ground_truth', '가상하나', date.today())
+    symlink_or_skip(linked, source, target_is_directory=True)
+    with pytest.raises(ValueError):
+        p.mock_last_values(linked, '가상하나', date.today())
 
 
 @pytest.mark.parametrize(('mismatch', 'expected'), [(False, 0), (True, 1)])
@@ -491,3 +491,74 @@ def test_rv128_empty_multiselect_retains_empty_set_for_value_comparison():
 def test_rv128_multiselect_fallback_compares_both_presences():
     result = p.compare({'신청 시스템': p.NotionValue('합성 값')}, {'신청 시스템': p.MockValue('[]')})[0]
     assert (result.verdict, result.code) == ('different', 'presence_mismatch')
+
+
+@pytest.mark.parametrize('checked', [False, True])
+def test_rv130_missing_check_event_is_unchecked(tmp_path, out, monkeypatch, checked):
+    a = allow()
+    config = tmp_path / 'allow.yaml'
+    config.write_text(json.dumps(a.model_dump()), encoding='utf-8')
+    folders = [tmp_path / 'mock', tmp_path / 'normal']
+    for folder, case in zip(folders, a.cases):
+        # The only checkbox event is after the cutoff and must not count.
+        write_events(folder, [event(f'{case.name}님 온보딩 페이지.규정 읽기', None,
+                                    ts='2026-11-24T00:00:00+09:00')])
+        values = p.mock_last_values(folder, case.name, date(2026, 11, 23))
+        fields = p._mock_fields(values, 'page', case.name)
+        for field in p.CHECKBOX_LABELS:
+            assert fields[field] == p.MockValue(False)
+        assert '첫 주 목표' not in fields
+
+    async def synthetic(_):
+        return p.LiveObservation('ok', {
+            'employees': {c.name: {} for c in a.cases},
+            'requests': {c.name: {} for c in a.cases},
+            **{c.page_id: {'규정 읽기': p.NotionValue(checked)} for c in a.cases},
+        }, {}, '')
+
+    monkeypatch.setattr(p, 'probe_live', synthetic)
+    assert p.main(['--mode', 'live', '--allowlist', str(config),
+                   '--mock', str(folders[0]), '--mock-normal', str(folders[1]),
+                   '--as-of', '2026-11-23', '--out', str(out)]) == int(checked)
+    report = json.loads((out / 'report.json').read_text(encoding='utf-8'))
+    assert {row['verdict'] for rows in report['results'].values() for row in rows} == {
+        'different' if checked else 'equal'}
+
+
+@pytest.mark.parametrize(('mode', 'errors', 'partial', 'status'), [
+    ('live', {}, False, '대조 완료'),
+    ('live', {}, True, '일부 대조'),
+    ('live', {'query': 'session_failed'}, True, '미검증'),
+    ('fixture', {}, True, '합성(실조회 아님)'),
+])
+def test_rv130_report_counts_and_status(out, mode, errors, partial, status):
+    rows = [p.FieldResult('직무', 'equal', 'value_match'),
+            p.FieldResult('소속', 'different', 'value_mismatch'),
+            p.FieldResult('리더', 'allowed_difference', 'demo_field_intentionally_empty')]
+    if partial:
+        rows.append(p.FieldResult('첫 주 목표', 'not_comparable', 'mock_missing'))
+    p.write_report(out, mode=mode, as_of=date(2026, 11, 23), observed_at='',
+                   results={IDS[2]: rows, IDS[3]: [rows[0]]}, errors=errors)
+    report = json.loads((out / 'report.json').read_text(encoding='utf-8'))
+    counts = {'equal': 2, 'different': 1, 'allowed_difference': 1, 'not_comparable': int(partial)}
+    assert report['counts'] == counts
+    assert report['status'] == status
+    markdown = (out / 'report.md').read_text(encoding='utf-8')
+    assert 'counts: ' + json.dumps(counts, ensure_ascii=False) in markdown
+    assert 'status: ' + status in markdown
+
+
+def test_rv130_page_whitespace_and_long_nonmatching_lines():
+    body = page_body().replace('## 7-1.', '  ## 7-1.').replace(
+        '- [x] ' + TOOL_LABELS[0], '\t- [X] ' + TOOL_LABELS[0])
+    body = '\n'.join(line + ' \t' for line in body.splitlines())
+    assert p.extract_page(fetch(body)) == p.extract_page(page())
+    # Long whitespace and malformed markers must not change section matching.
+    body += '\n' + ' ' * 10000 + '!\n' + '#' * 10000 + '\n- [y] ' + ' ' * 10000
+    assert p.extract_page(fetch(body)) == p.extract_page(page())
+
+
+
+def test_rv130_checkbox_label_leading_space_still_does_not_match():
+    body = page_body().replace('- [x] ' + TOOL_LABELS[0], '- [x]  ' + TOOL_LABELS[0])
+    assert p.extract_page(fetch(body))['업무 도구'].code == 'checkbox_unmatched'

@@ -227,9 +227,12 @@ def extract_page(raw_fetch) -> dict[str, NotionValue]:
     section = None
     goal_column = None
     for line in body.splitlines():
-        heading = re.fullmatch(r'\s*#{1,6}\s+(.+?)\s*', line)
+        stripped = line.lstrip()
+        # Match only fixed markers; trim free text outside the regex to avoid
+        # overlapping whitespace/text repetitions on long malformed lines.
+        heading = re.match(r'#{1,6}\s', stripped)
         if heading:
-            title = heading[1]
+            title = stripped[heading.end():].strip()
             # Nested headings stay within their enclosing numbered section.
             numbered = re.match(r'(7-[12])(?:[.\s]|$)', title)
             if numbered:
@@ -239,13 +242,14 @@ def extract_page(raw_fetch) -> dict[str, NotionValue]:
             elif re.match(r'\d+[.\s-]', title):
                 section = None
             goal_column = None
-        match = re.fullmatch(r'\s*- \[([ xX])\] (.+?)\s*', line)
+        match = re.match(r'- \[([ xX])\] ', stripped)
         if match:
+            label_text = stripped[match.end():].rstrip()
             for field, labels in CHECKBOX_LABELS.items():
                 if field == '업무 도구' and section not in {'7-1', '7-2'}:
                     continue
                 for label in labels:
-                    if match[2].startswith(label):
+                    if label_text.startswith(label):
                         checks[label].append(match[1].lower() == 'x')
         if section == 'goals' and line.strip().startswith('|'):
             cells = [cell.strip() for cell in line.strip().strip('|').split('|')]
@@ -472,17 +476,24 @@ def write_report(out, *, mode, as_of, observed_at, results, errors):
     for name in ('report.json', 'report.md'):
         _output(folder / name)
     folder.mkdir(parents=True, exist_ok=True)
+    counts = dict.fromkeys(('equal', 'different', 'allowed_difference', 'not_comparable'), 0)
+    for rows in results.values():
+        for row in rows:
+            counts[row.verdict] += 1
+    status = '일부 대조' if counts['not_comparable'] else '대조 완료'
     report = {
         **runtime_shas(), 'observed_at': observed_at, 'as_of': as_of.isoformat(),
         'mode': mode, 'model_mode': 'none' if mode == 'fixture' else 'tool_calls_only',
         'allowed_differences': ALLOWED_DIFFERENCES,
-        'status': ('합성(실조회 아님)' if mode == 'fixture' else '미검증' if errors else '대조 완료'),
+        'status': ('합성(실조회 아님)' if mode == 'fixture' else '미검증' if errors else status),
+        'counts': counts,
         'results': {_hash(key): [asdict(row) for row in rows] for key, rows in results.items()},
         'errors': {key if key in {'query', 'input'} else _hash(key): code for key, code in errors.items()},
     }
     lines = ['# E8-28 온보딩 상태 대조', '', *[f'{key}: {report[key]}' for key in
              ('base_sha', 'live_sha', 'observed_at', 'as_of', 'mode', 'model_mode', 'status')],
-             '', '허용 차이: ' + json.dumps(ALLOWED_DIFFERENCES, ensure_ascii=False), '',
+             '', 'counts: ' + json.dumps(counts, ensure_ascii=False),
+             '허용 차이: ' + json.dumps(ALLOWED_DIFFERENCES, ensure_ascii=False), '',
              '| 원본 해시 | 칸 | 판정 | 코드 |', '| --- | --- | --- | --- |']
     for identifier, rows in report['results'].items():
         lines.extend(f'| {identifier} | {row["field"]} | {row["verdict"]} | {row["code"]} |' for row in rows)
@@ -497,6 +508,8 @@ def _mock_fields(values, source, name):
     for field, (suffix, mode) in FIELDS[source].items():
         other = values.get(prefix + suffix)
         if other is None:
+            if mode == 'check':
+                result[field] = MockValue(False)
             continue
         if mode == 'presence':
             other = MockValue(None, other.present)
