@@ -33,6 +33,8 @@ class LangChainDraftClient:
                            # omits the SDK option, preserving DEFAULT_TIMEOUT (600/5s).
                            timeout=-1)
             # invoke/generate configure global callbacks, debug output and caches.
+            # This private boundary is verified with pinned langchain-anthropic
+            # 1.7.13; dependency upgrades require rechecking these isolation tests.
             result = chat._generate([SystemMessage(content=system), HumanMessage(content=user)],
                                     stop=None, run_manager=None)
             response = result.generations[0].message
