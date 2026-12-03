@@ -29,8 +29,10 @@ class Receiver:
         self.created = False
         self.runs = []
         self.broken = broken
+        self.send_attempts = 0
 
     def create_run(self, **payload):
+        self.send_attempts += 1
         if self.broken:
             raise RuntimeError('SYNTHETIC TRANSPORT SECRET')
         self.runs.append(payload)
@@ -103,7 +105,13 @@ def _payload_check(runs: list[dict]) -> bool:
             return False
         if run['inputs'] or run['name'] not in STEPS or run['project_name'] != PROJECT_NAME:
             return False
-        if set(run['outputs']) - {'calls', 'elapsed_ms', 'error_code'}:
+        if set(run['outputs']) - {'calls', 'completion_attempts', 'anthropic_requests',
+                                  'elapsed_ms', 'error_code'}:
+            return False
+        for name in ('calls', 'completion_attempts', 'anthropic_requests'):
+            if type(run['outputs'].get(name)) is not int or run['outputs'][name] < 0:
+                return False
+        if run['outputs']['calls'] != run['outputs']['completion_attempts']:
             return False
     return not any(secret in json.dumps(runs, default=str) for secret in
                    ('Synthetic policy', 'Synthetic safer setup', 'synthetic-key',
@@ -122,6 +130,36 @@ def _invoke_mode(mock: Path, snapshots: Path, runs: Path, case: str, mode: str,
     return _files(runs), stdout.getvalue(), stderr.getvalue(), code
 
 
+def _received_tree_valid(receiver: Receiver, case: str, mode: str) -> bool:
+    if mode in ('off', 'no_key'):
+        return not receiver.created and not receiver.runs and receiver.send_attempts == 0
+    if not receiver.created or not receiver.closed:
+        return False
+    if mode == 'send_failure':
+        return not receiver.runs and receiver.send_attempts == 1
+    if len(receiver.runs) != 2:
+        return False
+    by_name = {run['name']: run for run in receiver.runs}
+    if set(by_name) != {'run', 'freshness'}:
+        return False
+    root, child = by_name['run'], by_name['freshness']
+    if (root['parent_run_id'] is not None or root['trace_id'] != root['id']
+            or root['id'] == child['id'] or child['parent_run_id'] != root['id']
+            or child['trace_id'] != root['id']):
+        return False
+    if (not child['dotted_order'].startswith(root['dotted_order'] + '.')
+            or not root['start_time'] <= child['start_time'] <= child['end_time'] <= root['end_time']):
+        return False
+    for run in receiver.runs:
+        expected_error = None if case == 'success' else 'draft_incomplete'
+        if (run['outputs']['completion_attempts'] != (1 if case == 'success' else 0)
+                or run['outputs']['anthropic_requests'] != 0
+                or run['error'] != expected_error
+                or run['outputs'].get('error_code') != expected_error):
+            return False
+    return True
+
+
 def _mode_valid(current: tuple, preserved: dict, receiver: Receiver,
                 case: str, mode: str) -> bool:
     files, stdout, stderr, code = current
@@ -131,17 +169,18 @@ def _mode_valid(current: tuple, preserved: dict, receiver: Receiver,
         return False
     if case == 'draft_incomplete' and not stderr.endswith('sample-policy: draft_incomplete\n'):
         return False
-    if mode in ('off', 'no_key') and receiver.created:
+    if not _received_tree_valid(receiver, case, mode):
         return False
     return all(files.get(name) == data for name, data in preserved.items())
 
 
-def _mode_report(mode: str, current: tuple, equal: bool, receiver: Receiver) -> dict:
+def _mode_report(mode: str, current: tuple, equal: bool, receiver: Receiver, valid: bool) -> dict:
     files, stdout, stderr, code = current
     return {'mode': mode, 'equal': equal, 'exit_code': code,
             'files': {name: text_hash(data.decode('utf-8')) for name, data in files.items()},
             'stdout': text_hash(stdout), 'stderr': text_hash(stderr),
             'client_created': receiver.created,
+            'trace_valid': valid, 'received_runs': len(receiver.runs),
             'trace_outputs': [{'step': run['name'], **run['outputs']} for run in receiver.runs]}
 
 
@@ -158,10 +197,11 @@ def _compare_case(root: Path, mock: Path, snapshots: Path, case: str,
         if reference is None:
             reference = current
         equal = current == reference
-        valid &= (equal and _mode_valid(current, preserved, receiver, case, mode)
+        mode_valid = _mode_valid(current, preserved, receiver, case, mode)
+        valid &= (equal and mode_valid
                   and _files(root / 'inputs') == inputs_before)
         payloads += len(receiver.runs)
-        modes.append(_mode_report(mode, current, equal, receiver))
+        modes.append(_mode_report(mode, current, equal, receiver, mode_valid))
         shutil.copytree(runs, root / case / mode)
     return {'case': case, 'modes': modes}, payloads, valid
 
@@ -171,7 +211,11 @@ def compare_trace(root: Path, *, loopback: bool = True) -> dict:
     root.mkdir(parents=True, exist_ok=True)
     mock, snapshots = synthetic_inputs(root / 'inputs')
     report = {'status': 'equal', 'network_calls': 0, 'payloads': 0, 'cases': [],
-              'real_langsmith': 'not_run', 'page_rendering': 'not_run'}
+              'real_langsmith': 'not_run', 'page_rendering': 'not_run',
+              'transport_scope': 'synthetic_receiver_and_optional_localhost',
+              'counter_semantics': {'calls': 'legacy_alias_of_completion_attempts',
+                  'completion_attempts': 'complete_calls_outside_cache_including_failures',
+                  'anthropic_requests': 'sdk_messages_create_attempts_including_failures'}}
     inputs_before = _files(root / 'inputs')
     report['inputs'] = {name: text_hash(data.decode('utf-8')) for name, data in inputs_before.items()}
     for case in ('success', 'draft_incomplete'):
@@ -207,7 +251,7 @@ def loopback_check() -> dict:
     tracer.close()
     failed = constructed and isinstance(tracer, LangSmithTracer) and tracer.send_failed
     return {'status': 'send_failed' if failed else 'unexpected_success',
-            'external_network_calls': 0}
+            'external_network_calls': 0, 'scope': 'localhost_only', 'hosted_langsmith': 'not_run'}
 
 
 def main(args) -> int:

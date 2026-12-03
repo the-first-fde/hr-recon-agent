@@ -39,6 +39,8 @@ def test_four_modes_success_and_failure(checkout_out, monkeypatch, fallback_logg
     for case in report['cases']:
         assert len(case['modes']) == 4
         assert all(mode['equal'] for mode in case['modes'])
+        assert all(mode['trace_valid'] for mode in case['modes'])
+        assert [mode['received_runs'] for mode in case['modes']] == [0, 2, 0, 0]
         assert case['modes'][0]['exit_code'] == (0 if case['case'] == 'success' else 1)
     assert report['payloads'] == 4
     for case in report['cases']:
@@ -46,6 +48,8 @@ def test_four_modes_success_and_failure(checkout_out, monkeypatch, fallback_logg
         assert {run['step'] for run in on['trace_outputs']} == {'run', 'freshness'}
         for run in on['trace_outputs']:
             assert run['calls'] == (1 if case['case'] == 'success' else 0)
+            assert run['completion_attempts'] == run['calls']
+            assert run['anthropic_requests'] == 0
             if case['case'] == 'draft_incomplete':
                 assert run['error_code'] == 'draft_incomplete'
     assert report['inputs']
@@ -72,3 +76,43 @@ def test_checkout_fixture_preserves_input_boundary(checkout_out, tmp_path):
     outside.mkdir()
     with pytest.raises(ValueError, match='^invalid_path$'):
         eq.input_path(outside)
+
+
+@pytest.mark.parametrize('damage', ['empty', 'missing_child', 'wrong_parent', 'wrong_trace',
+                                    'duplicate', 'bad_count', 'off_received', 'no_key_received'])
+def test_mode_validation_requires_received_tree(damage):
+    receiver = trace.Receiver()
+    tracer = trace.make_tracer('langsmith', client_factory=receiver.factory,
+                              environ={'LANGSMITH_API_KEY': 'synthetic-key'})
+    with tracer.span('freshness'):
+        tracer.count_call()
+    tracer.close()
+    assert trace._mode_valid(({}, '', '', 0), {}, receiver, 'success', 'on')
+    mode = 'on'
+    if damage == 'empty':
+        receiver.runs.clear()
+    elif damage == 'missing_child':
+        receiver.runs.pop()
+    elif damage == 'wrong_parent':
+        receiver.runs[1]['parent_run_id'] = 'unrelated'
+    elif damage == 'wrong_trace':
+        receiver.runs[1]['trace_id'] = 'unrelated'
+    elif damage == 'duplicate':
+        receiver.runs[1] = receiver.runs[0]
+    elif damage == 'bad_count':
+        receiver.runs[1]['outputs']['calls'] = 999
+    else:
+        mode = 'off' if damage == 'off_received' else 'no_key'
+        receiver.created = False
+    assert not trace._mode_valid(({}, '', '', 0), {}, receiver, 'success', mode)
+
+
+def test_silent_receiver_cannot_pass_on_mode(checkout_out, monkeypatch):
+    class Silent(trace.Receiver):
+        def create_run(self, **payload):
+            if self.broken:
+                return super().create_run(**payload)
+    monkeypatch.setattr(trace, 'Receiver', Silent)
+    report = trace.compare_trace(checkout_out / 'silent', loopback=False)
+    assert report['status'] == 'different'
+    assert report['real_langsmith'] == 'not_run'

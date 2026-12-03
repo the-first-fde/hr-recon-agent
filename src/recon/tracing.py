@@ -22,6 +22,7 @@ ERRORS = frozenset({'invalid_path', 'invalid_snapshot', 'version_conflict',
 class Tracer(Protocol):
     def span(self, step: str) -> ContextManager: ...
     def count_call(self) -> None: ...
+    def count_api_request(self) -> None: ...
     def fail(self, code: str) -> None: ...
     def close(self) -> None: ...
 
@@ -32,6 +33,9 @@ class NullTracer:
         yield
 
     def count_call(self) -> None:
+        pass
+
+    def count_api_request(self) -> None:
         pass
 
     def fail(self, code: str) -> None:
@@ -52,6 +56,7 @@ class _Span:
     parent: str | None
     start: float
     calls: int
+    anthropic_requests: int
     started_at: datetime
     dotted_order: str
     error_code: str | None = None
@@ -61,6 +66,7 @@ class LangSmithTracer:
     def __init__(self, client_factory, **client_options):
         self.client = client_factory(**client_options)
         self.calls = 0
+        self.anthropic_requests = 0
         self.root = self._new_span('run', None)
         self.stack = [self.root]
         self.records: list[dict] = []
@@ -74,10 +80,13 @@ class LangSmithTracer:
         if parent is not None:
             order = parent.dotted_order + '.' + order
         return _Span(step, run_id, parent.id if parent else None, perf_counter(),
-                     self.calls, started_at, order)
+                     self.calls, self.anthropic_requests, started_at, order)
 
     def count_call(self) -> None:
         self.calls += 1
+
+    def count_api_request(self) -> None:
+        self.anthropic_requests += 1
 
     def fail(self, code: str) -> None:
         if code in ERRORS:
@@ -86,7 +95,9 @@ class LangSmithTracer:
 
     def _record(self, span: _Span) -> None:
         outputs = {'elapsed_ms': max(0, round((perf_counter() - span.start) * 1000)),
-                   'calls': self.calls - span.calls}
+                   'calls': self.calls - span.calls,
+                   'completion_attempts': self.calls - span.calls,
+                   'anthropic_requests': self.anthropic_requests - span.anthropic_requests}
         if span.error_code is not None:
             outputs['error_code'] = span.error_code
         self.records.append(dict(id=span.id, name=span.step, run_type='chain', inputs={},

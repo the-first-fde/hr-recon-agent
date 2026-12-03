@@ -40,7 +40,8 @@ def main(argv: Sequence[str] | None = None, *, client_factory: Callable | None =
         rules = yaml.safe_load((ROOT / 'rules/evidence_rules.yaml').read_text(encoding='utf-8'))
         drafter = None
         if args.drafter != 'none':
-            inner = AnthropicDraftClient() if args.drafter == 'anthropic' else None
+            inner = (AnthropicDraftClient(request_observer=tracer.count_api_request)
+                     if args.drafter == 'anthropic' else None)
             drafter = Drafter(CountingClient(CachedClient(inner, args.mock / 'llm_cache'), tracer))
         with tracer.span('freshness'):
             try:

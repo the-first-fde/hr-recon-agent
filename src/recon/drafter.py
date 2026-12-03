@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -84,11 +84,19 @@ class AnthropicDraftClient:
     """초안 전용 응답 한도. SDK와 인증은 명시적인 complete 호출 때만 읽는다."""
 
     model: str = field(default_factory=_draft_model)
+    request_observer: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
     def complete(self, system: str, user: str) -> str:
         from anthropic import Anthropic
 
         with Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"), max_retries=0) as client:
+            # Count SDK request attempts, including failed create calls, but not
+            # cache hits or failures to construct/enter the SDK client.
+            if self.request_observer is not None:
+                try:
+                    self.request_observer()
+                except Exception as error:
+                    _LOG.debug("draft_request_counter_failed %s", type(error).__name__)
             message = client.messages.create(
                 model=self.model, max_tokens=DRAFT_MAX_TOKENS, system=system,
                 messages=[{"role": "user", "content": user}],

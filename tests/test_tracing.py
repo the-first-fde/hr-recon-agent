@@ -41,7 +41,10 @@ def test_tree_filters_steps_errors_and_metadata(monkeypatch, caplog):
     for run in client.runs:
         assert set(run) == {'id', 'name', 'run_type', 'inputs', 'outputs', 'parent_run_id', 'trace_id', 'project_name', 'start_time', 'end_time', 'dotted_order', 'error'}
         assert run['inputs'] == {}
-        assert set(run['outputs']) <= {'elapsed_ms', 'calls', 'error_code'}
+        assert set(run['outputs']) <= {'elapsed_ms', 'calls', 'completion_attempts',
+                                       'anthropic_requests', 'error_code'}
+        assert run['outputs']['calls'] == run['outputs']['completion_attempts']
+        assert run['outputs']['anthropic_requests'] == 0
         assert run['trace_id'] == root['id']
     payload = json.dumps(client.runs, default=str) + caplog.text
     for secret in ('PRIVATE PROMPT', 'PRIVATE ERROR', 'synthetic-key'):
@@ -233,6 +236,113 @@ def test_actual_client_wire_payload_and_headers(monkeypatch, tmp_path, status):
         assert payload['session_name'] == 'e825'
         assert payload['inputs'] == {}
         assert payload['error'] == 'draft_incomplete'
-        assert set(payload['outputs']) == {'elapsed_ms', 'calls', 'error_code'}
+        assert set(payload['outputs']) == {'elapsed_ms', 'calls', 'completion_attempts',
+                                          'anthropic_requests', 'error_code'}
+        assert payload['outputs']['completion_attempts'] == payload['outputs']['anthropic_requests'] == 0
         assert 'synthetic-workspace' not in json.dumps(payload)
     assert not (tmp_path / 'failed').exists()
+
+
+@pytest.mark.parametrize('mode,expected_requests', [
+    ('cached', 0), ('success', 1), ('request_failure', 2), ('construction_failure', 0)])
+def test_completion_attempts_and_sdk_requests_are_distinct(tmp_path, monkeypatch, mode, expected_requests):
+    import hashlib
+    from types import SimpleNamespace
+    import anthropic
+    from recon.drafter import AnthropicDraftClient, CachedClient, DRAFT_MODEL, PROMPT_VERSION
+    response = '{"drafts": []}'
+    class SDK:
+        def __init__(self, **kwargs):
+            if mode == 'construction_failure':
+                raise RuntimeError('PRIVATE CONSTRUCTION')
+            self.messages = self
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def create(self, **kwargs):
+            if mode == 'request_failure':
+                raise RuntimeError('PRIVATE REQUEST')
+            return SimpleNamespace(stop_reason='end_turn',
+                content=[SimpleNamespace(type='text', text=response)])
+    monkeypatch.setattr(anthropic, 'Anthropic', SDK)
+    receiver = Receiver()
+    tracer = LangSmithTracer(lambda: receiver)
+    cache = tmp_path / 'data/mock/llm_cache'
+    cache.mkdir(parents=True)
+    if mode == 'cached':
+        key = hashlib.sha256(json.dumps([DRAFT_MODEL, PROMPT_VERSION, 'PRIVATE PROMPT', 'PRIVATE BODY'],
+                                       ensure_ascii=False).encode('utf-8')).hexdigest()
+        (cache / f'{key}.json').write_text(json.dumps(dict(model=DRAFT_MODEL,
+            prompt_version=PROMPT_VERSION, response=response)), encoding='utf-8')
+    provider = AnthropicDraftClient(request_observer=tracer.count_api_request)
+    client = CountingClient(CachedClient(provider, cache), tracer)
+    with tracer.span('freshness'):
+        for _ in range(2):
+            if mode.endswith('failure'):
+                with pytest.raises(RuntimeError):
+                    client.complete('PRIVATE PROMPT', 'PRIVATE BODY')
+            else:
+                assert client.complete('PRIVATE PROMPT', 'PRIVATE BODY') == response
+    tracer.close()
+    assert tracer.calls == 2 and tracer.anthropic_requests == expected_requests
+    for run in receiver.runs:
+        assert run['outputs']['completion_attempts'] == run['outputs']['calls'] == 2
+        assert run['outputs']['anthropic_requests'] == expected_requests
+    assert 'PRIVATE' not in json.dumps(receiver.runs, default=str)
+
+
+def test_script_wires_sdk_request_counter(tmp_path, monkeypatch):
+    import anthropic
+    from types import SimpleNamespace
+    from scripts import run_notion_freshness as script
+    class SDK:
+        def __init__(self, **kwargs):
+            self.messages = self
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def create(self, **kwargs):
+            return SimpleNamespace(stop_reason='end_turn', content=[
+                SimpleNamespace(type='text', text='{"drafts": []}')])
+    monkeypatch.setattr(anthropic, 'Anthropic', SDK)
+    monkeypatch.setattr(script, 'MockCollector', lambda *args: object())
+    def run(*args, **kwargs):
+        assert args[4].client.complete('PRIVATE PROMPT', 'PRIVATE BODY') == '{"drafts": []}'
+        return None
+    monkeypatch.setattr(script, 'run_live', run)
+    receiver = Receiver()
+    assert script.main(['--mock', str(tmp_path / 'data/mock'), '--drafter', 'anthropic',
+                        '--trace', 'langsmith'], client_factory=receiver.factory,
+                       tracing_env={'LANGSMITH_API_KEY': 'synthetic-key'}) == 0
+    assert len(receiver.runs) == 2
+    for run in receiver.runs:
+        assert run['outputs']['completion_attempts'] == run['outputs']['anthropic_requests'] == 1
+    assert 'PRIVATE' not in json.dumps(receiver.runs, default=str)
+
+
+def test_request_observer_failure_does_not_replace_sdk_result(monkeypatch, caplog):
+    import anthropic
+    from types import SimpleNamespace
+    from recon.drafter import AnthropicDraftClient
+    called = []
+    class SDK:
+        def __init__(self, **kwargs):
+            self.messages = self
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def create(self, **kwargs):
+            called.append(True)
+            return SimpleNamespace(stop_reason='end_turn', content=[
+                SimpleNamespace(type='text', text='synthetic result')])
+    def broken():
+        raise RuntimeError('PRIVATE OBSERVER')
+    monkeypatch.setattr(anthropic, 'Anthropic', SDK)
+    caplog.set_level('DEBUG', logger='recon.drafter')
+    assert AnthropicDraftClient(request_observer=broken).complete('PRIVATE PROMPT', 'PRIVATE BODY') == 'synthetic result'
+    assert called == [True]
+    assert 'draft_request_counter_failed RuntimeError' in caplog.text
+    assert 'PRIVATE' not in caplog.text
