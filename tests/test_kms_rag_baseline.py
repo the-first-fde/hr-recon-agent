@@ -254,7 +254,9 @@ def test_cli_label_change_is_input_failure(out, tmp_path, monkeypatch):
     assert b.main(["--side", "syn", "--knowledge", str(knowledge), "--labels", str(labels), "--out", str(out / "changed")]) == 2
 
 
-def test_source_must_resolve_not_just_look_like_a_data_path(out, tmp_path):
+def test_source_must_resolve_not_just_look_like_a_data_path(out, tmp_path, monkeypatch):
+    monkeypatch.setattr(b, 'DATA_ROOT', tmp_path / 'data')
+    b.DATA_ROOT.mkdir()
     file = tmp_path / 'doc.md'
     file.write_text('synthetic', encoding='utf-8')
     assert pair(doc(path=file, source='data/missing-e826.md'))['status'] == 'different'
@@ -452,7 +454,7 @@ def test_synthetic_records_link_loss_evidence(out):
     assert losses == {f'{doc().id}@{doc().version}': 1}
 
 
-@pytest.mark.parametrize('flag', ['--knowledge', '--labels', '--snapshots'])
+@pytest.mark.parametrize('flag', ['--knowledge', '--labels', '--snapshots', '--data-root', '--live-checkout'])
 def test_cli_input_outside_checkout_rejected_before_read(out, tmp_path, monkeypatch, flag):
     knowledge, labels = inputs(out, tmp_path)
     outside = tmp_path.parent / (tmp_path.name + '-outside')
@@ -774,3 +776,72 @@ def test_rv126f_diagnostic_stdout_explains_result_and_exit(out, tmp_path, capsys
     report = json.loads((out / 'diagnostic/report.json').read_text(encoding='utf-8'))
     assert report['exit_code'] == 1
     assert 'comparison' in report['exit_code_meaning']
+
+
+def test_rv126w_default_data_root_is_checkout_relative():
+    assert b.DATA_ROOT == b.ROOT / 'data'
+
+
+def test_rv126w_sha_none_never_runs_git(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail('absent live checkout must not invoke git')
+    monkeypatch.setattr(b.subprocess, 'run', forbidden)
+    assert b._sha(None) is None
+
+
+def test_rv126w_cli_without_live_checkout_records_null(out, tmp_path):
+    knowledge, labels = inputs(out, tmp_path)
+    assert b.main(['--side', 'syn', '--knowledge', str(knowledge), '--labels', str(labels),
+                   '--out', str(out / 'no-live')]) == 1
+    report = json.loads((out / 'no-live/report.json').read_text(encoding='utf-8'))
+    assert report['header']['live_sha'] is None
+    assert report['kms']['status'] == 'equal'
+
+
+def test_rv126w_cli_uses_selected_roots(out, tmp_path, monkeypatch):
+    knowledge, labels = inputs(out, tmp_path)
+    data = tmp_path / 'selected-data'
+    data.mkdir()
+    source = data / 'source.md'
+    source.write_text('synthetic source', encoding='utf-8')
+    file = knowledge / 'doc.md'
+    file.write_text(file.read_text(encoding='utf-8').replace('notion:onboarding-checklist',
+                                                         'data/source.md'), encoding='utf-8')
+    live = tmp_path / 'selected-live'
+    live.mkdir()
+    data_arg, live_arg = tmp_path / 'data-argument', tmp_path / 'live-argument'
+    original = b._select_input
+    selected = []
+    def select(path, *, missing_ok=False):
+        if path in (data_arg, live_arg):
+            selected.append(path)
+            return data if path == data_arg else live
+        return original(path, missing_ok=missing_ok)
+    monkeypatch.setattr(b, '_select_input', select)
+    original_sha = b._sha
+    def sha(root):
+        if root == live:
+            return 'a' * 40
+        assert root != live_arg
+        return original_sha(root)
+    monkeypatch.setattr(b, '_sha', sha)
+    assert b.main(['--side', 'syn', '--knowledge', str(knowledge), '--labels', str(labels),
+                   '--data-root', str(data_arg), '--live-checkout', str(live_arg),
+                   '--out', str(out / 'selected-roots')]) == 1
+    report = json.loads((out / 'selected-roots/report.json').read_text(encoding='utf-8'))
+    assert selected == [data_arg, live_arg]
+    assert report['header']['live_sha'] == 'a' * 40
+    assert report['kms']['status'] == 'equal'
+    assert report['kms']['documents'][0]['source_traceable'] == [True, True]
+    assert b.DATA_ROOT == b.ROOT / 'data'
+
+
+@pytest.mark.parametrize('flag', ['--data-root', '--live-checkout'])
+def test_rv126w_cli_roots_reject_links(out, tmp_path, flag, symlink_or_skip):
+    knowledge, labels = inputs(out, tmp_path)
+    target = tmp_path / 'root'
+    target.mkdir()
+    link = tmp_path / 'root-link'
+    symlink_or_skip(link, target, target_is_directory=True)
+    assert b.main(['--side', 'syn', '--knowledge', str(knowledge), '--labels', str(labels),
+                   flag, str(link), '--out', str(out / 'linked-root')]) == 2
