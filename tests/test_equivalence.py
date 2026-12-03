@@ -17,6 +17,171 @@ from recon.judge import KST
 from recon.output import FreshnessFile, FreshnessSummary
 
 
+@pytest.fixture
+def langchain_runtime():
+    pytest.importorskip("langchain_core")
+    pytest.importorskip("langsmith")
+
+
+@pytest.mark.usefixtures("langchain_runtime")
+def test_client_fixed_responses(inputs, monkeypatch):
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "synthetic-key")
+    mock, knowledge, rules, out = inputs
+    before = {p.name: p.read_bytes() for p in (mock / "llm_cache").iterdir()}
+    report = eq.compare_clients(mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                                out_root=out / "client", schedule=[instant()])
+    assert report.status == "equal"
+    assert report.boundaries == {b: {"status": "equal"} for b in ("B4", "B5", "B7")}
+    assert report.steps[0]["calls"] == [1, 1]
+    assert report.steps[0]["outcomes"] == [1, 1]
+    assert before == {p.name: p.read_bytes() for p in (mock / "llm_cache").iterdir()}
+    assert "safer setup" not in json.dumps(report.to_dict())
+
+
+@pytest.mark.usefixtures("langchain_runtime")
+def test_client_first_boundary_kept(inputs, monkeypatch):
+    from recon.llm_langchain import LangChainDraftClient
+    mock, knowledge, rules, out = inputs
+    monkeypatch.setattr(LangChainDraftClient, "complete", lambda *args: '{"drafts": []}')
+    report = eq.compare_clients(mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                                out_root=out / "client", schedule=[instant()])
+    assert report.status == "different"
+    assert report.first["boundary"] == "B4"
+    assert report.boundaries["B5"]["status"] == "not_run"
+    assert report.boundaries["B7"]["status"] == "not_run"
+
+
+@pytest.mark.usefixtures("langchain_runtime")
+def test_client_cli(inputs):
+    mock, knowledge, rules, out = inputs
+    assert eq.main(["--step", "client", "--mock", str(mock), "--knowledge", str(knowledge),
+                    "--rules", str(rules), "--out", str(out / "client")]) == 0
+    payload = json.loads((out / "client/report.json").read_text(encoding="utf-8"))
+    assert payload["network_calls"] == 0
+    assert payload["mode"] == "fixed"
+
+
+def test_live_budget_and_semantics(inputs):
+    mock, knowledge, rules, out = inputs
+    calls = []
+    class Client:
+        model = DRAFT_MODEL
+        def complete(self, system, user):
+            calls.append((system, user))
+            return '{"drafts": []}'
+    pairs = [(document(id="sample-policy", kind="policy"), document())] * 2
+    with pytest.raises(ValueError, match="call_budget"):
+        eq.compare_live_clients(pairs, clients=[Client(), Client()], max_calls=3)
+    assert calls == []
+    report = eq.compare_live_clients(pairs, clients=[Client(), Client()], max_calls=4)
+    assert report["status"] == "equal"
+    assert report["calls"] == 4
+    assert calls[0] == calls[1] == calls[2] == calls[3]
+    assert "Synthetic section" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("response", ['{}', '{"drafts": [{"op": "invalid"}]}',
+                                     RuntimeError("PRIVATE ERROR BODY")])
+def test_live_errors_are_failures_and_do_not_leak(response):
+    class Client:
+        model = DRAFT_MODEL
+        def complete(self, *args):
+            if isinstance(response, Exception):
+                raise response
+            return response
+    pairs = [(document(id="sample-policy", kind="policy"), document())] * 2
+    report = eq.compare_live_clients(pairs, clients=[Client(), Client()])
+    if isinstance(response, Exception):
+        assert report["status"] == "incomplete" and report["first"] is None
+        assert len(report["execution_errors"]) == 4
+    else:
+        assert report["status"] == "different"
+        assert report["first"]["boundary"] == "B4"
+    assert report["calls"] == 4
+    assert "PRIVATE ERROR BODY" not in json.dumps(report)
+
+
+def test_live_semantic_difference_and_same_context_per_pair(inputs):
+    mock, knowledge, _, _ = inputs
+    response = json.loads(next((mock / "llm_cache").glob("*.json")).read_text(encoding="utf-8"))["response"]
+    contexts = []
+    class Client:
+        model = DRAFT_MODEL
+        def __init__(self, response):
+            self.response = response
+        def complete(self, *context):
+            contexts.append(context)
+            return self.response
+    kb = eq.load_knowledge(knowledge)
+    pairs = [(kb.get("sample-policy")[0], template) for template in kb.get("onboarding-checklist")]
+    report = eq.compare_live_clients(pairs, clients=[Client(response), Client('{"drafts": []}')])
+    assert contexts[0] == contexts[1]
+    assert contexts[2] == contexts[3]
+    assert contexts[0] != contexts[2]
+    assert report["status"] == "different"
+    assert report["first"] == {"boundary": "B4", "pair": 0, "path": "$.checks[0]"}
+    assert "safer setup" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("boundary", ["B5", "B7"])
+@pytest.mark.usefixtures("langchain_runtime")
+def test_client_downstream_difference(inputs, monkeypatch, boundary):
+    mock, knowledge, rules, out = inputs
+    name = "business_view" if boundary == "B5" else "screen_view"
+    original = getattr(eq, name)
+    calls = []
+    def changed(value):
+        view = original(value)
+        calls.append(1)
+        if len(calls) % 2 == 0:
+            view = dict(view or {}, synthetic_difference=True)
+        return view
+    monkeypatch.setattr(eq, name, changed)
+    report = eq.compare_clients(mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                                out_root=out / "client", schedule=[instant()])
+    assert report.first["boundary"] == boundary
+    assert report.boundaries["B4"]["status"] == "equal"
+    assert report.boundaries["B7"]["status"] == ("equal" if boundary == "B5" else "different")
+
+
+@pytest.mark.usefixtures("langchain_runtime")
+def test_client_missing_cache_preserves_failure(inputs):
+    mock, knowledge, rules, out = inputs
+    for path in (mock / "llm_cache").glob("*.json"):
+        path.unlink()
+    report = eq.compare_clients(mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                                out_root=out / "client", schedule=[instant()])
+    assert report.status == "different"
+    assert report.first["boundary"] == "B5"
+    assert report.boundaries["B5"]["status"] == "not_run"
+    assert list((mock / "llm_cache").iterdir()) == []
+
+
+def test_live_report_only_contains_template_item_ids(inputs):
+    mock, knowledge, _, _ = inputs
+    raw = json.loads(next((mock / "llm_cache").glob("*.json")).read_text(encoding="utf-8"))["response"]
+    payload = json.loads(raw)
+    valid = payload["drafts"][0]
+    arbitrary = ["PRIVATE ITEM SENTINEL", "ON-99", "arbitrary/not-an-item"]
+    payload["drafts"] += [valid | {"item_id": value} for value in arbitrary]
+    # Null is legitimate for additions and must not count as an unknown ID.
+    payload["drafts"].append(valid | {"item_id": None})
+    class Client:
+        model = DRAFT_MODEL
+        def complete(self, *context):
+            return json.dumps(payload)
+    kb = eq.load_knowledge(knowledge)
+    pairs = [(kb.get("sample-policy")[0], template) for template in kb.get("onboarding-checklist")]
+    report = eq.compare_live_clients(pairs, clients=[Client(), Client()])
+    for pair in report["pairs"]:
+        for result in pair["results"]:
+            assert result["items"] == ["ON-01"]
+            assert result["unknown_item"] == 3
+    assert all(value not in json.dumps(report) for value in arbitrary)
+
+
 @pytest.fixture(autouse=True)
 def offline(no_external_network):
     """Apply the shared network guard to equivalence tests."""
@@ -597,6 +762,62 @@ def test_cli_rejects_outside_input_before_comparison(inputs, tmp_path, monkeypat
     assert capsys.readouterr().err.strip() == "invalid_path"
 
 
+def unsafe_client_path(tmp_path, kind, symlink_or_skip):
+    if kind == "outside":
+        return tmp_path.parent / "outside-client-checkout"
+    if kind == "parent":
+        return tmp_path / "data" / ".." / "mock"
+    link = tmp_path / "client-input-link"
+    symlink_or_skip(link, tmp_path / "data", target_is_directory=True)
+    return link
+
+
+@pytest.mark.parametrize("argument", ["mock_dir", "knowledge_dir", "rules_path"])
+@pytest.mark.parametrize("kind", ["outside", "parent", "link"])
+def test_compare_clients_rejects_inputs_before_reading(inputs, tmp_path, monkeypatch,
+                                                       argument, kind, symlink_or_skip):
+    mock, knowledge, rules, out = inputs
+    kwargs = dict(mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                  out_root=out / "client", schedule=[instant()])
+    kwargs[argument] = unsafe_client_path(tmp_path, kind, symlink_or_skip)
+    monkeypatch.setattr(eq, "input_fingerprints",
+                        lambda *a: pytest.fail("must reject before any input reads"))
+    with pytest.raises(ValueError, match="^invalid_path$"):
+        eq.compare_clients(**kwargs)
+
+
+@pytest.mark.parametrize("flag", ["--mock", "--knowledge", "--rules"])
+@pytest.mark.parametrize("kind", ["outside", "parent", "link"])
+def test_client_cli_rejects_inputs_before_comparison(inputs, tmp_path, monkeypatch,
+                                                     capsys, flag, kind, symlink_or_skip):
+    mock, knowledge, rules, out = inputs
+    monkeypatch.setattr(eq, "compare_clients",
+                        lambda **kwargs: pytest.fail("must reject before comparison"))
+    destination = out / "client-reports"
+    destination.mkdir()
+    report = destination / "report.json"
+    report.write_text("previous", encoding="utf-8", newline="\n")
+    argv = ["--step", "client", "--mock", str(mock), "--knowledge", str(knowledge),
+            "--rules", str(rules), "--out", str(destination),
+            flag, str(unsafe_client_path(tmp_path, kind, symlink_or_skip))]
+    assert eq.main(argv) == 2
+    assert report.read_text(encoding="utf-8") == "previous"
+    assert capsys.readouterr().out.strip() == "equivalence: comparison_failed"
+
+
+@pytest.mark.parametrize("kind", ["outside", "parent", "link"])
+def test_live_client_cli_rejects_knowledge_before_reading(inputs, tmp_path, monkeypatch,
+                                                        capsys, kind, symlink_or_skip):
+    _, _, _, out = inputs
+    monkeypatch.setattr(eq, "load_knowledge",
+                        lambda *a: pytest.fail("must reject before knowledge reads"))
+    monkeypatch.setattr(eq, "compare_live_clients",
+                        lambda *a, **k: pytest.fail("must reject before model calls"))
+    assert eq.main(["--step", "client", "--live", "--knowledge",
+                    str(unsafe_client_path(tmp_path, kind, symlink_or_skip)), "--out", str(out / "live")]) == 2
+    assert capsys.readouterr().out.strip() == "equivalence: comparison_failed"
+
+
 @pytest.mark.parametrize("missing_ok", [False, True])
 @pytest.mark.parametrize("suffix", ["absent", "absent/file"])
 def test_input_path_missing_only_final_component(tmp_path, monkeypatch, missing_ok, suffix):
@@ -726,6 +947,77 @@ def test_main_passes_only_selected_inputs(inputs, tmp_path, monkeypatch):
                     "--snapshots", str(requested / "snapshots"),
                     "--out", str(out / "selected")]) == 0
     assert len(calls) == 1
+
+
+@pytest.mark.usefixtures("langchain_runtime")
+@pytest.mark.parametrize("has_decisions", [False, True])
+def test_compare_clients_reads_selected_paths(inputs, tmp_path, monkeypatch, has_decisions):
+    mock, knowledge, rules, out = inputs
+    requested = tmp_path / "unselected-client"
+    decision_path = mock / "selected-decisions.jsonl"
+    if has_decisions:
+        decision_path.write_text("", encoding="utf-8", newline="\n")
+    redirects = {requested / "mock": mock, requested / "knowledge": knowledge,
+                 requested / "rules": rules, mock / "decisions.jsonl": decision_path}
+    select, load = eq.input_path, eq.load_decisions
+
+    def selected(path, *, missing_ok=False):
+        return select(redirects.get(path, path), missing_ok=missing_ok)
+
+    reads = []
+    def load_selected(path, at):
+        assert has_decisions and path == decision_path
+        reads.append(path)
+        return load(path, at)
+
+    monkeypatch.setattr(eq, "input_path", selected)
+    monkeypatch.setattr(eq, "load_decisions", load_selected)
+    report = eq.compare_clients(mock_dir=requested / "mock", knowledge_dir=requested / "knowledge",
+                                rules_path=requested / "rules", out_root=out / "selected-client",
+                                schedule=[instant()])
+    assert report.status == "equal"
+    assert len(reads) == (2 if has_decisions else 0)
+
+
+def test_client_main_passes_selected_paths(inputs, tmp_path, monkeypatch):
+    mock, knowledge, rules, out = inputs
+    requested = tmp_path / "unselected-client"
+    redirects = {requested / "mock": mock, requested / "knowledge": knowledge,
+                 requested / "rules": rules}
+    select = eq.input_path
+    monkeypatch.setattr(eq, "input_path", lambda path: select(redirects.get(path, path)))
+    calls = []
+    def compare(**kwargs):
+        assert kwargs["mock_dir"] == mock
+        assert kwargs["knowledge_dir"] == knowledge
+        assert kwargs["rules_path"] == rules
+        calls.append(kwargs)
+        return eq.CaseReport("S1-client")
+    monkeypatch.setattr(eq, "compare_clients", compare)
+    assert eq.main(["--step", "client", "--mock", str(requested / "mock"),
+                    "--knowledge", str(requested / "knowledge"),
+                    "--rules", str(requested / "rules"), "--out", str(out / "selected-client")]) == 0
+    assert len(calls) == 1
+
+
+def test_live_client_main_loads_selected_knowledge(inputs, tmp_path, monkeypatch):
+    _, knowledge, _, out = inputs
+    requested = tmp_path / "unselected-client-knowledge"
+    select = eq.input_path
+    monkeypatch.setattr(eq, "input_path", lambda path: select(knowledge if path == requested else path))
+    reads = []
+    def load_selected(path):
+        assert path == knowledge
+        reads.append(path)
+        return KnowledgeBase((document(id="ga-procedure", kind="policy"),
+                              document(id="ai-security-guide", kind="policy"),
+                              document(version="v3"), document(version="v3.1")))
+    monkeypatch.setattr(eq, "load_knowledge", load_selected)
+    monkeypatch.setattr(eq, "compare_live_clients",
+                        lambda pairs, **kwargs: {"status": "equal", "calls": 4})
+    assert eq.main(["--step", "client", "--live", "--knowledge", str(requested),
+                    "--out", str(out / "selected-live")]) == 0
+    assert reads == [knowledge]
 
 
 @pytest.mark.parametrize("different,expected_status,expected_exit", [
@@ -912,3 +1204,232 @@ def test_apptest_compares_actual_source_runs(inputs, monkeypatch, record_propert
                              "headlines": [value.value for value in app.subheader]})
         assert rendered[0] == rendered[1]
         record_property("rendering_attempt", "AppTest two sources: equal")
+
+
+@pytest.mark.parametrize("field", ["proposed", "check.fields", "quote", "section"])
+def test_live_compares_validated_content_without_disclosing_it(inputs, field):
+    mock, knowledge, _, _ = inputs
+    raw = json.loads(next((mock / "llm_cache").glob("*.json")).read_text(encoding="utf-8"))["response"]
+    changed = json.loads(raw)
+    item = changed["drafts"][0]
+    if field == "proposed":
+        item["proposed"] += " PRIVATE DIFFERENT PHRASE"
+    elif field == "check.fields":
+        item["check"]["fields"]["항목"] = "setup"
+    elif field == "quote":
+        item["quote"] = "policy."
+    else:
+        item["section"] = "Synthetic section"
+    class Client:
+        model = DRAFT_MODEL
+        def __init__(self, value):
+            self.value = value
+        def complete(self, *args):
+            return self.value
+    kb = eq.load_knowledge(knowledge)
+    pairs = [(kb.get("sample-policy")[0], template) for template in kb.get("onboarding-checklist")]
+    report = eq.compare_live_clients(pairs, clients=[Client(raw), Client(json.dumps(changed))])
+    assert report["status"] == "different"
+    assert report["first"]["path"].endswith(field)
+    assert report["calls"] == 4
+    assert report["adapter_transition"] == "not_justified_by_current_live_samples"
+    encoded = json.dumps(report)
+    assert "PRIVATE DIFFERENT PHRASE" not in encoded and "safer setup" not in encoded
+    assert "Synthetic section" not in encoded and "Synthetic policy." not in encoded
+
+
+def test_live_uses_drafter_business_validation_and_rejection_codes(inputs):
+    mock, knowledge, _, _ = inputs
+    raw = json.loads(next((mock / "llm_cache").glob("*.json")).read_text(encoding="utf-8"))["response"]
+    value = json.loads(raw)
+    value["drafts"].append(value["drafts"][0] | {"quote": "PRIVATE UNSUPPORTED QUOTE"})
+    class Client:
+        model = DRAFT_MODEL
+        def complete(self, *args):
+            return json.dumps(value)
+    kb = eq.load_knowledge(knowledge)
+    pairs = [(kb.get("sample-policy")[0], template) for template in kb.get("onboarding-checklist")]
+    report = eq.compare_live_clients(pairs, clients=[Client(), Client()])
+    assert report["status"] == "different"
+    from recon.drafter import Drafter
+    for pair, context in zip(report["pairs"], pairs):
+        outcome = Drafter(Client(), max_attempts=1).draft(
+            *context, as_of=max(doc.effective_from for doc in context))
+        for result in pair["results"]:
+            assert result["count"] == len(outcome.drafts) == 1
+            assert result["rejected"] == [list(reason) for reason in outcome.rejected] == [[2, "quote_not_in_source"]]
+    assert "PRIVATE UNSUPPORTED QUOTE" not in json.dumps(report)
+
+
+@pytest.mark.usefixtures("langchain_runtime")
+@pytest.mark.parametrize("side", [0, 1])
+@pytest.mark.parametrize("unexpected", [False, True])
+def test_fixed_client_failures_keep_side_and_safe_code(inputs, monkeypatch, side, unexpected):
+    mock, knowledge, rules, out = inputs
+    calls = []
+    def build(*args, **kwargs):
+        index = len(calls)
+        calls.append(index)
+        if index == side:
+            if unexpected:
+                raise RuntimeError("PRIVATE UNEXPECTED MESSAGE")
+            raise eq.LiveRunError("invalid_snapshot")
+        return None
+    monkeypatch.setattr(eq, "build_freshness", build)
+    monkeypatch.setattr(eq, "_unlinked_attempts", lambda *args: set())
+    report = eq.compare_clients(mock_dir=mock, knowledge_dir=knowledge, rules_path=rules,
+                                out_root=out / "errors", schedule=[instant()])
+    code = "unexpected_error" if unexpected else "invalid_snapshot"
+    label = "baseline" if side == 0 else "adapter"
+    assert report.status == "different" and report.first["code"] == code
+    assert report.steps[0]["execution_errors"] == [{"side": label, "code": code}]
+    assert report.boundaries["B5"]["reason"] == f"execution_failed:{label}:{code}"
+    assert "PRIVATE UNEXPECTED MESSAGE" not in json.dumps(report.to_dict())
+
+
+def test_live_compares_business_rejection_reasons(inputs):
+    mock, knowledge, _, _ = inputs
+    raw = json.loads(next((mock / "llm_cache").glob("*.json")).read_text(encoding="utf-8"))["response"]
+    quote = json.loads(raw)
+    quote["drafts"][0]["quote"] = "PRIVATE UNKNOWN QUOTE"
+    check = json.loads(raw)
+    check["drafts"][0]["check"]["fields"]["항목"] = "PRIVATE UNMATCHED CHECK"
+    class Client:
+        model = DRAFT_MODEL
+        def __init__(self, value):
+            self.value = value
+        def complete(self, *args):
+            return json.dumps(self.value)
+    kb = eq.load_knowledge(knowledge)
+    pairs = [(kb.get("sample-policy")[0], template) for template in kb.get("onboarding-checklist")]
+    report = eq.compare_live_clients(pairs, clients=[Client(quote), Client(check)])
+    assert report["status"] == "different"
+    assert report["first"]["path"].startswith("$.rejected")
+    assert [result["rejected"] for result in report["pairs"][0]["results"]] == [
+        [[1, "quote_not_in_source"]], [[1, "check_not_in_proposed"]]]
+    assert "PRIVATE UNKNOWN QUOTE" not in json.dumps(report)
+    assert "PRIVATE UNMATCHED CHECK" not in json.dumps(report)
+
+
+@pytest.mark.parametrize('failed_sides', [{0}, {1}, {0, 1}])
+def test_live_call_failures_are_incomplete_with_safe_execution_errors(failed_sides):
+    class Client:
+        model = DRAFT_MODEL
+        def __init__(self, side):
+            self.side = side
+        def complete(self, *args):
+            if self.side in failed_sides:
+                raise RuntimeError('PRIVATE LIVE FAILURE')
+            return '{"drafts": []}'
+    pairs = [(document(id='sample-policy', kind='policy'), document())] * 2
+    report = eq.compare_live_clients(pairs, clients=[Client(0), Client(1)])
+    assert report['status'] == 'incomplete' and report['first'] is None
+    assert report['calls'] == 4
+    assert report['execution_errors'] == [
+        {'pair': pair, 'side': 'baseline' if side == 0 else 'adapter', 'code': 'client_failed'}
+        for pair in range(2) for side in sorted(failed_sides)]
+    assert all(pair['status'] == 'not_run' and pair['path'] is None for pair in report['pairs'])
+    assert 'PRIVATE LIVE FAILURE' not in json.dumps(report)
+
+
+@pytest.mark.parametrize('failure', [None, ImportError, RuntimeError])
+def test_fixed_cli_cleans_temporary_work_and_handles_unexpected_errors(inputs, monkeypatch, capsys, failure):
+    mock, knowledge, rules, out = inputs
+    destination = out / 'cleanup'
+    destination.mkdir()
+    previous = destination / 'report.json'
+    previous.write_text('previous', encoding='utf-8')
+    work_dirs = []
+    def compare(**kwargs):
+        work = kwargs['out_root']
+        assert work.is_dir()
+        work_dirs.append(work)
+        (work / 'synthetic.txt').write_text('synthetic', encoding='utf-8')
+        if failure:
+            raise failure('PRIVATE COMPARISON FAILURE')
+        return eq.CaseReport('S1-client')
+    monkeypatch.setattr(eq, 'compare_clients', compare)
+    result = eq.main(['--step', 'client', '--mock', str(mock), '--knowledge', str(knowledge),
+                      '--rules', str(rules), '--out', str(destination)])
+    assert result == (2 if failure else 0)
+    assert work_dirs and all(not work.exists() for work in work_dirs)
+    assert list(destination.glob('execution-*')) == []
+    output = capsys.readouterr()
+    assert not output.err and 'PRIVATE' not in output.out
+    if failure:
+        assert output.out.strip() == 'equivalence: comparison_failed'
+        assert previous.read_text(encoding='utf-8') == 'previous'
+
+
+def test_live_cli_maps_incomplete_to_exit_three(inputs, monkeypatch, capsys):
+    _, knowledge, _, out = inputs
+    monkeypatch.setattr(eq, 'load_knowledge', lambda *args: KnowledgeBase((
+        document(id='ga-procedure', kind='policy'), document(id='ai-security-guide', kind='policy'),
+        document(version='v3'), document(version='v3.1'))))
+    monkeypatch.setattr(eq, 'compare_live_clients', lambda *a, **k: {
+        'status': 'incomplete', 'calls': 4, 'execution_errors': [
+            {'pair': 0, 'side': 'adapter', 'code': 'client_failed'}]})
+    assert eq.main(['--step', 'client', '--live', '--knowledge', str(knowledge),
+                    '--out', str(out / 'incomplete')]) == 3
+    assert capsys.readouterr().out.strip() == 'equivalence: incomplete'
+    payload = json.loads((out / 'incomplete/report.json').read_text(encoding='utf-8'))
+    assert payload['cases'][0]['status'] == 'incomplete'
+
+
+def test_unknown_item_is_nonexclusive_with_rejected_candidate(inputs):
+    mock, knowledge, _, _ = inputs
+    raw = json.loads(next((mock / 'llm_cache').glob('*.json')).read_text(encoding='utf-8'))['response']
+    value = json.loads(raw)
+    value['drafts'][0]['item_id'] = 'PRIVATE UNKNOWN ID'
+    kb = eq.load_knowledge(knowledge)
+    result = eq._validated_response(json.dumps(value), kb.get('sample-policy')[0],
+                                    kb.get('onboarding-checklist')[0])
+    assert result['count'] == 0 and result['unknown_item'] == 1
+    assert result['rejected'] == [[1, 'item_not_in_template']]
+    assert 'PRIVATE UNKNOWN ID' not in json.dumps(result)
+
+
+@pytest.mark.parametrize('failed_pair', [0, 1])
+def test_live_execution_failure_takes_precedence_over_other_pair_difference(inputs, failed_pair):
+    mock, knowledge, _, _ = inputs
+    raw = json.loads(next((mock / 'llm_cache').glob('*.json')).read_text(encoding='utf-8'))['response']
+    changed = json.loads(raw)
+    changed['drafts'][0]['proposed'] += ' synthetic difference'
+    class Client:
+        model = DRAFT_MODEL
+        def __init__(self, adapter):
+            self.adapter, self.calls = adapter, 0
+        def complete(self, *args):
+            pair = self.calls
+            self.calls += 1
+            if self.adapter and pair == failed_pair:
+                raise RuntimeError('PRIVATE FAILURE')
+            return json.dumps(changed) if self.adapter else raw
+    kb = eq.load_knowledge(knowledge)
+    pairs = [(kb.get('sample-policy')[0], template) for template in kb.get('onboarding-checklist')]
+    report = eq.compare_live_clients(pairs, clients=[Client(False), Client(True)])
+    assert report['status'] == 'incomplete' and report['calls'] == 4
+    assert report['first']['pair'] == 1 - failed_pair
+    assert report['first']['path'].endswith('proposed')
+    assert report['execution_errors'] == [
+        {'pair': failed_pair, 'side': 'adapter', 'code': 'client_failed'}]
+    assert report['pairs'][failed_pair]['status'] == 'not_run'
+
+
+def test_live_cli_import_error_is_safe_and_preserves_previous_report(inputs, monkeypatch, capsys):
+    _, knowledge, _, out = inputs
+    monkeypatch.setattr(eq, 'load_knowledge', lambda *args: KnowledgeBase((
+        document(id='ga-procedure', kind='policy'), document(id='ai-security-guide', kind='policy'),
+        document(version='v3'), document(version='v3.1'))))
+    def fail(*args, **kwargs):
+        raise ImportError('PRIVATE IMPORT DETAILS')
+    monkeypatch.setattr(eq, 'compare_live_clients', fail)
+    destination = out / 'import-error'
+    destination.mkdir()
+    report = destination / 'report.json'
+    report.write_text('previous', encoding='utf-8')
+    assert eq.main(['--step', 'client', '--live', '--knowledge', str(knowledge),
+                    '--out', str(destination)]) == 2
+    output = capsys.readouterr()
+    assert output.out.strip() == 'equivalence: comparison_failed' and not output.err
+    assert report.read_text(encoding='utf-8') == 'previous'

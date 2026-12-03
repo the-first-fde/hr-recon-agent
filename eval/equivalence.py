@@ -3,6 +3,9 @@
 Exit codes: 0 = selected primary source comparisons equal (rendering unverified),
 1 = comparison difference, 2 = invalid inputs, 3 = incomplete evidence or an
 equal auxiliary snapshot diagnostic. Differences take precedence over incompleteness.
+For live client comparisons, any client invocation failure means incomplete (3),
+even if another pair differs. Invalid responses differ (1); setup/unexpected CLI
+errors are comparison_failed (2). No automatic retries are added.
 """
 from __future__ import annotations
 
@@ -580,6 +583,249 @@ def _atomic_text(path: Path, content: str):
         temp.unlink(missing_ok=True)
 
 
+def _cached_chat_factory(reader):
+    """A real LangChain model interface backed solely by read-only cache access."""
+    from langchain_core.language_models.chat_models import BaseChatModel
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+
+    class CacheChat(BaseChatModel):
+        @property
+        def _llm_type(self):
+            return "e825-fixed-cache"
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            raw = reader.complete(messages[0].content, messages[1].content)
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(
+                content=raw, response_metadata={"stop_reason": "end_turn"}))])
+
+    return lambda **kwargs: CacheChat(cache=False)
+
+
+class _OutcomeDrafter(Drafter):
+    def __init__(self, client):
+        super().__init__(client)
+        self.outcomes = []
+
+    def draft(self, *args, **kwargs):
+        outcome = super().draft(*args, **kwargs)
+        self.outcomes.append(asdict(outcome))
+        return outcome
+
+
+class _ResponseClient(RecordingClient):
+    def complete(self, system, user):
+        call = {"system": text_hash(system), "user": text_hash(user)}
+        self.calls.append(call)
+        try:
+            raw = self.inner.complete(system, user)
+        except Exception as error:
+            # No exception messages or input/output values in comparison reports.
+            call["error"] = type(error).__name__
+            raise
+        call["response"] = text_hash(raw)
+        return raw
+
+
+def compare_clients(*, mock_dir: Path, knowledge_dir: Path, out_root: Path,
+                    rules_path: Path = ROOT / "rules/evidence_rules.yaml",
+                    schedule: Sequence[datetime] | None = None) -> CaseReport:
+    from recon.llm_langchain import LangChainDraftClient
+
+    out_root = output_path(out_root)
+    mock_dir = input_path(mock_dir)
+    knowledge_dir = input_path(knowledge_dir)
+    rules_path = input_path(rules_path)
+    cache = mock_dir / "llm_cache"
+    decisions = input_path(mock_dir / "decisions.jsonl", missing_ok=True)
+    inputs = input_fingerprints(mock_dir, rules_path, cache, decisions)
+    inputs["knowledge"] = _digest(kms_view(load_knowledge(knowledge_dir)))[:12]
+    report = CaseReport("S1-client", inputs=inputs,
+                        boundaries={b: {"status": "not_run", "reason": "not_reached"}
+                                    for b in ("B4", "B5", "B7")})
+    kb = load_knowledge(knowledge_dir)
+    collector = MockCollector(mock_dir)
+    rules = yaml.safe_load(rules_path.read_text(encoding="utf-8"))
+    rules_version = f"evidence_rules v{rules['version']} · template {rules['template']}"
+    readers = [CachedClient(None, cache, model=DRAFT_MODEL) for _ in range(2)]
+    clients = [_ResponseClient(readers[0]), _ResponseClient(LangChainDraftClient(
+        model=DRAFT_MODEL, chat_factory=_cached_chat_factory(readers[1])))]
+    drafters = [_OutcomeDrafter(client) for client in clients]
+    previous = [None, None]
+    last_run = None
+    folders = [out_root / name for name in ("cached", "langchain")]
+    dates = list(schedule) if schedule is not None else _schedule("S1")
+    for at in dates:
+        step = {"date": at.isoformat(), "boundaries": {
+            b: {"status": "not_run", "reason": "not_reached"} for b in report.boundaries}}
+        report.steps.append(step)
+        docs, errors = [], []
+        offsets = [(len(c.calls), len(d.outcomes)) for c, d in zip(clients, drafters)]
+        for index, drafter in enumerate(drafters):
+            try:
+                doc = build_freshness(collector, rules, kb, at, prev=previous[index],
+                    drafter=drafter, runner="pipeline", rules_version=rules_version,
+                    decisions=load_decisions(decisions, at) if decisions is not None else {},
+                    last_run=last_run)
+                expected = _unlinked_attempts(collector, kb, at, previous[index], last_run)
+                if doc:
+                    expected.update((s.knowledge.doc_id, s.knowledge.version) for s in doc.signals
+                                    if s.judgement == "확정" and s.knowledge)
+                if (drafter.cache_misses or drafter.failures or expected - (
+                    {(p.source.doc_id, p.source.version) for p in doc.proposals} if doc else set())):
+                    raise LiveRunError("draft_incomplete")
+                docs.append(doc)
+                errors.append(None)
+            except LiveRunError as error:
+                docs.append(None)
+                errors.append({"side": "baseline" if index == 0 else "adapter", "code": error.code})
+            except Exception:
+                docs.append(None)
+                errors.append({"side": "baseline" if index == 0 else "adapter", "code": "unexpected_error"})
+        calls = [c.calls[start:] for c, (start, _) in zip(clients, offsets)]
+        outcomes = [d.outcomes[start:] for d, (_, start) in zip(drafters, offsets)]
+        step["calls"] = [len(c) for c in calls]
+        step["outcomes"] = [len(o) for o in outcomes]
+        report.compare("B4", at, {"calls": calls[0], "outcomes": outcomes[0]},
+                       {"calls": calls[1], "outcomes": outcomes[1]}, step=step)
+        if any(errors):
+            step["execution_errors"] = [error for error in errors if error is not None]
+            report.difference("B5", at, "$", code=step["execution_errors"][0]["code"])
+            reason = "execution_failed:" + ",".join(
+                f"{error['side']}:{error['code']}" for error in step["execution_errors"])
+            report.unavailable(("B5", "B7"), reason, step=step)
+            break
+        report.compare("B5", at, business_view(docs[0]), business_view(docs[1]), step=step)
+        for folder, doc in zip(folders, docs):
+            folder.mkdir(parents=True, exist_ok=True)
+            if doc is not None:
+                write_json(doc, freshness_path(at.date(), folder))
+        screens = [screen_view(folder) if any(folder.glob("*/freshness.json")) else None
+                   for folder in folders]
+        report.compare("B7", at, *screens, step=step)
+        previous = docs
+        last_run = at.date()
+    after = input_fingerprints(mock_dir, rules_path, cache, decisions)
+    if first_difference(inputs | {"knowledge": None}, after | {"knowledge": None}):
+        report.status = "input_mismatch"
+    return report
+
+
+def _validated_response(raw, source, template) -> dict:
+    """Use Drafter's per-candidate validation; publish only codes and fingerprints."""
+    from recon.drafter import _parse_envelope, _validate_items
+
+    try:
+        envelope = _parse_envelope(raw)
+    except ValueError:
+        return {"schema": False, "error": "schema_failed"}
+    drafts, rejected = _validate_items(envelope.drafts, source, template)
+    validated = []
+    for item in drafts:
+        check = item.check.model_dump(mode="json")
+        validated.append({"item_id": item.item_id, "section": _digest(item.section),
+            "op": item.op, "proposed": _digest(item.proposed), "quote": _digest(item.quote),
+            "check": {key: value if key in {"method", "item_id", "expect_present"} else _digest(value)
+                      for key, value in check.items()}})
+    allowed = set(template.item_ids)
+    # Nonexclusive diagnostic: an unknown raw ID is also a rejected candidate.
+    # Count occurrences, not unique IDs; do not add this to rejected totals.
+    unknown = sum(isinstance(item, dict) and item.get("item_id") is not None
+                  and (not isinstance(item["item_id"], str) or item["item_id"] not in allowed)
+                  for item in envelope.drafts)
+    return {"schema": not any(reason == "item_schema" for _, reason in rejected),
+            "count": len(drafts), "operations": sorted({item.op for item in drafts}),
+            "items": sorted({item.item_id for item in drafts if item.item_id in allowed}),
+            "unknown_item": unknown, "checks": sorted({item.check.method for item in drafts}),
+            "target": _digest(template.id), "validated": validated,
+            # Deliberately retain 1-based candidate positions for matching a
+            # rejection to the local response, without publishing its contents.
+            "rejected": [list(reason) for reason in rejected]}
+
+
+def compare_live_clients(pairs, *, clients=None, max_calls=4) -> dict:
+    """Explicit live mode only. Exactly one completion per client and context."""
+    from recon.drafter import AnthropicDraftClient, build_draft_context
+    from recon.llm_langchain import LangChainDraftClient
+
+    if len(pairs) != 2 or max_calls < 4:
+        raise ValueError("call_budget")
+    clients = clients if clients is not None else [AnthropicDraftClient(), LangChainDraftClient()]
+    if len(clients) != 2 or clients[0].model != clients[1].model:
+        raise ValueError("input_mismatch")
+    # Validate both contexts before any model call.
+    contexts = [build_draft_context(source, template,
+                as_of=max(source.effective_from, template.effective_from)) for source, template in pairs]
+    result = {"status": "equal", "calls": 0, "first": None, "pairs": [],
+              "execution_errors": [],
+              "adapter_transition": "not_justified_by_current_live_samples"}
+    for index, (system, user) in enumerate(contexts):
+        summaries = []
+        execution_errors = []
+        for side, client in enumerate(clients):
+            result["calls"] += 1
+            try:
+                raw = client.complete(system, user)
+            except Exception:
+                execution_errors.append({"pair": index,
+                    "side": "baseline" if side == 0 else "adapter", "code": "client_failed"})
+                summaries.append({"schema": False, "error": "client_failed"})
+                continue
+            summaries.append(_validated_response(raw, *pairs[index]))
+        diff = None if execution_errors else first_difference(*summaries)
+        result["pairs"].append({"system": text_hash(system), "user": text_hash(user),
+                                "results": summaries, "path": diff,
+                                "status": "not_run" if execution_errors else (
+                                    "different" if diff or not all(
+                                        s["schema"] and not s.get("rejected") for s in summaries) else "equal")})
+        if execution_errors:
+            result["execution_errors"].extend(execution_errors)
+            result["status"] = "incomplete"
+            continue
+        if diff is not None or not all(s["schema"] and not s.get("rejected") for s in summaries):
+            if result["status"] != "incomplete":
+                result["status"] = "different"
+            if result["first"] is None:
+                result["first"] = {"boundary": "B4", "pair": index, "path": diff or "$.schema"}
+    return result
+
+
+def _client_main(args):
+    try:
+        knowledge_dir = input_path(args.knowledge)
+        if not args.live:
+            mock_dir = input_path(args.mock)
+            rules_path = input_path(args.rules)
+        destination = output_path(args.out or ROOT / "out/e825/client")
+        destination.mkdir(parents=True, exist_ok=True)
+        if args.live:
+            kb = load_knowledge(knowledge_dir)
+            pairs = []
+            for source_id, version in (("ga-procedure", "v3"), ("ai-security-guide", "v3.1")):
+                source = kb.get(source_id)[0]
+                template = next(d for d in kb.get("onboarding-checklist") if d.version == version)
+                pairs.append((source, template))
+            report = compare_live_clients(pairs, max_calls=args.max_calls)
+            payload = {"mode": "live", "cases": [report], "network_calls": report["calls"]}
+        else:
+            # Only fixed comparison scratch outputs are temporary. Persistent
+            # reports are written after cleanup; previous reports survive errors.
+            with tempfile.TemporaryDirectory(prefix="execution-", dir=destination) as folder:
+                work = output_path(Path(folder))
+                report = compare_clients(mock_dir=mock_dir, knowledge_dir=knowledge_dir,
+                                         rules_path=rules_path, out_root=work).to_dict()
+            payload = {"mode": "fixed", "cases": [report], "network_calls": 0}
+        payload["adapter_transition"] = "not_justified_by_current_live_samples"
+        _atomic_text(destination / "report.json", json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        _atomic_text(destination / "report.md", "# E8-25 모델 호출부 비교\n\n```json\n" +
+                     json.dumps(payload, ensure_ascii=False, indent=2) + "\n```\n")
+    except Exception:
+        print("equivalence: comparison_failed")
+        return 2
+    print(f"equivalence: {report['status']}")
+    return {"equal": 0, "different": 1, "incomplete": 3}.get(report["status"], 2)
+
+
 def _snapshot_sources(path: Path) -> tuple[list[Path], str | None]:
     try:
         source = input_path(path)
@@ -610,13 +856,25 @@ def _comparison_status(reports: list[dict], via: str) -> tuple[str, int]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--step", choices=["source", "client", "trace"], default="source")
+    parser.add_argument("--live", action="store_true")
+    parser.add_argument("--max-calls", type=int, default=4)
+    parser.add_argument("--rules", type=Path, default=ROOT / "rules/evidence_rules.yaml")
     parser.add_argument("--case", choices=["all", "S1", "S2", "S3", "S4", "S5", "S6"], default="all")
     parser.add_argument("--mock", type=Path, default=ROOT / "data/mock")
     parser.add_argument("--knowledge", type=Path, default=ROOT / "data/knowledge")
     parser.add_argument("--snapshots", type=Path, default=ROOT / "out/e825/source-snapshots")
-    parser.add_argument("--out", type=Path, default=ROOT / "out/e825/source")
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--via", choices=["mcp", "snapshot"], default="mcp")
     args = parser.parse_args(argv)
+    if args.step == "trace":
+        from eval.equivalence_trace import main as trace_main
+        return trace_main(args)
+    if args.step == "client":
+        return _client_main(args)
+    if args.live:
+        parser.error("--live requires --step client")
+    args.out = args.out or ROOT / "out/e825/source"
     try:
         mock_dir = input_path(args.mock)
         knowledge_dir = input_path(args.knowledge)

@@ -13,6 +13,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+observe = ["langsmith==0.16.5"]
+langchain = ["langchain-anthropic==1.7.13"]
 notion = ["claude-agent-sdk==0.2.189"]
 dev = ["pytest>=8"]
 llm = ["anthropic"]
@@ -23,5 +25,6 @@ where = ["src", "."]
 include = ["recon*", "eval*"]
 
 [tool.pytest.ini_options]
+addopts = "-p no:langsmith_plugin"
 testpaths = ["tests"]
 pythonpath = ["src", "."]
