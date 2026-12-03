@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -16,6 +17,16 @@ from recon import notion_normalize as normal
 from recon.judge import KST
 from recon.notion import AllowEntry, Allowlist
 from recon.notion_live import Observation
+
+
+def _e824_source():
+    checkout = os.environ.get('E824_CHECKOUT')
+    if not checkout:
+        pytest.skip('#118 source checkout is unavailable')
+    source = Path(checkout) / 'src'
+    if not (source / 'recon/notion.py').is_file():
+        pytest.skip('#118 source checkout is unavailable')
+    return source
 
 
 @pytest.fixture
@@ -439,10 +450,8 @@ def test_live_rejects_unexpected_tool_exposure(monkeypatch, exposed):
 def test_real_e824_read_session_and_exposure_protocol(monkeypatch, attack):
     import importlib.util
     import recon.notion as notion
-    source = Path('/Users/sleepyowl/Projects/hr-wt/E8-24-notion-read-session/src')
+    source = _e824_source()
     file = source / 'recon/notion.py'
-    if not file.is_file():
-        pytest.skip('#118 source checkout is unavailable')
     monkeypatch.syspath_prepend(str(source))
     spec = importlib.util.spec_from_file_location('recon._e827_review_notion', file)
     real = importlib.util.module_from_spec(spec)
@@ -486,11 +495,8 @@ def test_legacy_parent_cannot_allow_query_before_exposure(monkeypatch):
 
 
 def test_cross_worktree_main_with_actual_recon_import(tmp_path):
-    import os
     import subprocess
-    source = Path('/Users/sleepyowl/Projects/hr-wt/E8-24-notion-read-session/src')
-    if not (source / 'recon/notion.py').is_file():
-        pytest.skip('#118 source checkout is unavailable')
+    source = _e824_source()
     code = '''
 import json
 from pathlib import Path
