@@ -3,6 +3,9 @@
 Exit codes: 0 = selected primary source comparisons equal (rendering unverified),
 1 = comparison difference, 2 = invalid inputs, 3 = incomplete evidence or an
 equal auxiliary snapshot diagnostic. Differences take precedence over incompleteness.
+For live client comparisons, any client invocation failure means incomplete (3),
+even if another pair differs. Invalid responses differ (1); setup/unexpected CLI
+errors are comparison_failed (2). No automatic retries are added.
 """
 from __future__ import annotations
 
@@ -725,6 +728,8 @@ def _validated_response(raw, source, template) -> dict:
             "check": {key: value if key in {"method", "item_id", "expect_present"} else _digest(value)
                       for key, value in check.items()}})
     allowed = set(template.item_ids)
+    # Nonexclusive diagnostic: an unknown raw ID is also a rejected candidate.
+    # Count occurrences, not unique IDs; do not add this to rejected totals.
     unknown = sum(isinstance(item, dict) and item.get("item_id") is not None
                   and (not isinstance(item["item_id"], str) or item["item_id"] not in allowed)
                   for item in envelope.drafts)
@@ -733,6 +738,8 @@ def _validated_response(raw, source, template) -> dict:
             "items": sorted({item.item_id for item in drafts if item.item_id in allowed}),
             "unknown_item": unknown, "checks": sorted({item.check.method for item in drafts}),
             "target": _digest(template.id), "validated": validated,
+            # Deliberately retain 1-based candidate positions for matching a
+            # rejection to the local response, without publishing its contents.
             "rejected": [list(reason) for reason in rejected]}
 
 
@@ -750,22 +757,34 @@ def compare_live_clients(pairs, *, clients=None, max_calls=4) -> dict:
     contexts = [build_draft_context(source, template,
                 as_of=max(source.effective_from, template.effective_from)) for source, template in pairs]
     result = {"status": "equal", "calls": 0, "first": None, "pairs": [],
+              "execution_errors": [],
               "adapter_transition": "not_justified_by_current_live_samples"}
     for index, (system, user) in enumerate(contexts):
         summaries = []
-        for client in clients:
+        execution_errors = []
+        for side, client in enumerate(clients):
             result["calls"] += 1
             try:
                 raw = client.complete(system, user)
             except Exception:
+                execution_errors.append({"pair": index,
+                    "side": "baseline" if side == 0 else "adapter", "code": "client_failed"})
                 summaries.append({"schema": False, "error": "client_failed"})
                 continue
             summaries.append(_validated_response(raw, *pairs[index]))
-        diff = first_difference(*summaries)
+        diff = None if execution_errors else first_difference(*summaries)
         result["pairs"].append({"system": text_hash(system), "user": text_hash(user),
-                                "results": summaries, "path": diff})
+                                "results": summaries, "path": diff,
+                                "status": "not_run" if execution_errors else (
+                                    "different" if diff or not all(
+                                        s["schema"] and not s.get("rejected") for s in summaries) else "equal")})
+        if execution_errors:
+            result["execution_errors"].extend(execution_errors)
+            result["status"] = "incomplete"
+            continue
         if diff is not None or not all(s["schema"] and not s.get("rejected") for s in summaries):
-            result["status"] = "different"
+            if result["status"] != "incomplete":
+                result["status"] = "different"
             if result["first"] is None:
                 result["first"] = {"boundary": "B4", "pair": index, "path": diff or "$.schema"}
     return result
@@ -789,19 +808,22 @@ def _client_main(args):
             report = compare_live_clients(pairs, max_calls=args.max_calls)
             payload = {"mode": "live", "cases": [report], "network_calls": report["calls"]}
         else:
-            work = Path(tempfile.mkdtemp(prefix="execution-", dir=destination))
-            report = compare_clients(mock_dir=mock_dir, knowledge_dir=knowledge_dir,
-                                     rules_path=rules_path, out_root=work).to_dict()
+            # Only fixed comparison scratch outputs are temporary. Persistent
+            # reports are written after cleanup; previous reports survive errors.
+            with tempfile.TemporaryDirectory(prefix="execution-", dir=destination) as folder:
+                work = output_path(Path(folder))
+                report = compare_clients(mock_dir=mock_dir, knowledge_dir=knowledge_dir,
+                                         rules_path=rules_path, out_root=work).to_dict()
             payload = {"mode": "fixed", "cases": [report], "network_calls": 0}
         payload["adapter_transition"] = "not_justified_by_current_live_samples"
         _atomic_text(destination / "report.json", json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
         _atomic_text(destination / "report.md", "# E8-25 모델 호출부 비교\n\n```json\n" +
                      json.dumps(payload, ensure_ascii=False, indent=2) + "\n```\n")
-    except (ValueError, OSError, TypeError, KeyError, IndexError, StopIteration):
+    except Exception:
         print("equivalence: comparison_failed")
         return 2
     print(f"equivalence: {report['status']}")
-    return {"equal": 0, "different": 1}.get(report["status"], 2)
+    return {"equal": 0, "different": 1, "incomplete": 3}.get(report["status"], 2)
 
 
 def _snapshot_sources(path: Path) -> tuple[list[Path], str | None]:
