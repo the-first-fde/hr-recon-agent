@@ -13,6 +13,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+langchain = ["langchain-anthropic==1.7.13"]
 notion = ["claude-agent-sdk==0.2.189"]
 dev = ["pytest>=8"]
 llm = ["anthropic"]
