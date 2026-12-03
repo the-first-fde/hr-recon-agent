@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import sys
+from types import SimpleNamespace
 from datetime import datetime, timezone
 
 import pytest
@@ -29,6 +30,35 @@ PROPS = {
     "업데이트": "2026-01-02",
 }
 BODY = "판 v1 · 2026-01-01\n## 1. 설명\n설명만\n## 4. 체크리스트\n### 준비\n| ID | 항목 | 기준일 | 담당 (함께) | 완료 기준 | 비고 |\n| --- | --- | --- | --- | --- | --- |\n| ON-01 | 합성 항목 | D-1 | 가상팀 | 확인 | <callout><p>원문 그대로</p></callout><mention-user>PRIVATE</mention-user> |\n## 5. 기타\n<toggle>변경 기록</toggle>"
+
+
+@pytest.fixture(autouse=True)
+def synthetic_sdk(monkeypatch, request):
+    if request.node.name == "test_real_sdk_options_only":
+        return  # R5만 실제 SDK의 옵션 자료형을 검사한다.
+    # 실제 SDK를 가져오거나 프로세스를 실행하지 않는다.
+    class Options(SimpleNamespace):
+        pass
+    class Result(SimpleNamespace):
+        pass
+    class System(SimpleNamespace):
+        pass
+    class UnpatchedClient:
+        def __init__(self, **kwargs):
+            pytest.fail("a synthetic client must be installed")
+    sdk = SimpleNamespace(ClaudeAgentOptions=Options, HookMatcher=Options,
+                          ResultMessage=Result, SystemMessage=System,
+                          ClaudeSDKClient=UnpatchedClient)
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", sdk)
+    return sdk
+
+
+def server_tools(*extra):
+    return [{"name": name.removeprefix("mcp__notion__")} for name in (QUERY, FETCH, *extra)]
+
+
+def init_message(sdk, tools=None):
+    return sdk.SystemMessage(subtype="init", data={"tools": [QUERY, FETCH] if tools is None else tools})
 
 
 @pytest.fixture(autouse=True)
@@ -372,6 +402,7 @@ def test_options_and_fail_closed_guard():
     assert options.permission_mode == "dontAsk"
     assert options.setting_sources == [] and set(options.allowed_tools) == {QUERY, FETCH}
     assert set(options.mcp_servers) == {"notion"}
+    assert {"Bash", "Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "Task"} <= set(options.disallowed_tools)
     for tool, args in [("Bash", {}), ("mcp__notion__notion-update-page", {"id": PAGE}), (FETCH, {"id": PAGE}), (QUERY, {"data": {"mode": "sql", "query": "SELECT *"}}), (QUERY, {"data": {"mode": "rows", "data_source_url": "collection://other"}})]:
         isolated = ReadSession(ALLOW)
         assert pre(isolated, tool, args)["hookSpecificOutput"]["permissionDecision"] == "deny"
@@ -587,12 +618,13 @@ def test_failed_sessions_are_sanitized(monkeypatch, outcome, capsys, caplog):
         async def __aexit__(self, *args):
             pass
         async def get_mcp_status(self):
-            return {"mcpServers": [{"name": "notion", "status": "connected"}]}
+            return {"mcpServers": [{"name": "notion", "status": "connected", "tools": server_tools()}]}
         async def query(self, prompt):
             logging.getLogger("claude_agent_sdk._internal.query").error("PRIVATE credential body")
             if outcome == "exception":
                 raise RuntimeError("PRIVATE credential body")
         async def receive_response(self):
+            yield init_message(claude_agent_sdk)
             if outcome == "incomplete":
                 return
             yield claude_agent_sdk.ResultMessage(subtype="success", duration_ms=0, duration_api_ms=0, is_error=outcome == "error", num_turns=1, session_id="synthetic", result="PRIVATE")
@@ -637,42 +669,66 @@ def test_fake_session_only(monkeypatch, extra_page, pending_count, mcp_clock):
         entries += (AllowEntry(doc_id="synthetic-policy", page_id="33333333-3333-4333-8333-333333333333", kind="policy"),)
     allow = Allowlist(data_source_id=SOURCE, entries=entries)
     expected_raw = {entry.doc_id: raw(props=PROPS | {"문서 ID": entry.doc_id}) for entry in entries}
+    clients = []
+    events = []
+    extras = ("mcp__notion__notion-update-page", "mcp__notion__future-tool")
     class FakeClient:
         def __init__(self, options):
             self.options = options
             self.status_calls = 0
+            self.requests = 0
+            clients.append(self)
         async def __aenter__(self):
             return self
         async def __aexit__(self, *args):
-            pass
+            events.append("closed")
         async def get_mcp_status(self):
             self.status_calls += 1
             status = "pending" if self.status_calls <= pending_count else "connected"
-            return {"mcpServers": [{"name": "notion", "status": status}]}
+            return {"mcpServers": [{"name": "notion", "status": status, "tools": server_tools(*extras)}]}
         async def query(self, prompt):
+            assert len(clients) == 2 and events[0] == "closed"
             assert self.status_calls == pending_count + 1
+            assert set(extras) <= set(self.options.disallowed_tools)
+            assert not {QUERY, FETCH} & set(self.options.disallowed_tools)
             assert BODY not in prompt
+            self.requests += 1
             lines = prompt.splitlines()
-            assert len(lines) == 1 + len(entries)
-            assert lines[0].startswith(f"1. {QUERY} ")
-            assert json.loads(lines[0].split(" ", 2)[2]) == instructed_query_args()
-            for index, entry in enumerate(entries, 1):
-                assert lines[index].startswith(f"{index + 1}. {FETCH} ")
-                assert json.loads(lines[index].split(" ", 2)[2]) == {"id": entry.page_id}
+            if self.requests == 1:
+                assert len(lines) == 1
+                assert lines[0].startswith(f"1. {QUERY} ")
+                assert json.loads(lines[0].split(" ", 2)[2]) == instructed_query_args()
+            else:
+                assert self.requests == 2 and events[-1] == "query_result_consumed"
+                assert len(lines) == len(entries)
+                for index, entry in enumerate(entries):
+                    assert lines[index].startswith(f"{index + 1}. {FETCH} ")
+                    assert json.loads(lines[index].split(" ", 2)[2]) == {"id": entry.page_id}
             for value in (PROPS["판"], PROPS["date:적용일:start"], PROPS["제목"], PROPS["AI 열람"]):
                 assert value not in prompt
         async def receive_response(self):
+            if self.requests == 1:
+                yield init_message(claude_agent_sdk, [QUERY, FETCH, "Read"])
+            guard = self.options.hooks["PreToolUse"][0].hooks[0]
             post = self.options.hooks["PostToolUse"][0].hooks[0]
-            result_rows = []
-            for entry in entries:
-                result_rows.extend(json.loads(rows(**{"문서 ID": entry.doc_id, "url": "https://www.notion.so/" + entry.page_id.replace("-", "")}))["results"])
-            await post({"tool_name": QUERY, "tool_input": instructed_query_args(), "tool_response": json.dumps({"results": result_rows, "has_more": False})}, "q", {})
-            for entry in entries:
-                await post({"tool_name": FETCH, "tool_input": {"id": entry.page_id}, "tool_response": expected_raw[entry.doc_id]}, entry.doc_id, {})
+            if self.requests == 1:
+                result_rows = []
+                for entry in entries:
+                    result_rows.extend(json.loads(rows(**{"문서 ID": entry.doc_id, "url": "https://www.notion.so/" + entry.page_id.replace("-", "")}))["results"])
+                calls = [(QUERY, instructed_query_args(), json.dumps({"results": result_rows, "has_more": False}))]
+            else:
+                calls = [(FETCH, {"id": entry.page_id}, expected_raw[entry.doc_id]) for entry in entries]
+            for tool, args, response in calls:
+                decision = await guard({"tool_name": tool, "tool_input": args})
+                assert decision["hookSpecificOutput"]["permissionDecision"] == "allow"
+                await post({"tool_name": tool, "tool_input": args, "tool_response": response})
             yield claude_agent_sdk.ResultMessage(subtype="success", duration_ms=0, duration_api_ms=0, is_error=False, num_turns=1, session_id="synthetic")
+            if self.requests == 1:
+                events.append("query_result_consumed")
     monkeypatch.setattr(claude_agent_sdk, "ClaudeSDKClient", FakeClient)
     assert asyncio.run(fetch_pages(allow)) == expected_raw
-    assert len(mcp_clock["sleeps"]) == pending_count
+    assert [client.requests for client in clients] == [0, 2]
+    assert len(mcp_clock["sleeps"]) == 2 * pending_count
 
 
 @pytest.mark.parametrize("br", ["<br>", "<br/>", "<br />"])
@@ -821,7 +877,7 @@ def test_missing_sdk_is_sanitized(monkeypatch):
         asyncio.run(fetch_pages(ALLOW))
 
 
-@pytest.mark.parametrize("count", [1, 3])
+@pytest.mark.parametrize("count", [1, 2, 3])
 def test_session_budget_turns_and_hook_bindings(count):
     pytest.importorskip("claude_agent_sdk")
     import recon.notion as notion
@@ -846,10 +902,11 @@ def test_hook_error_precedes_result_message(monkeypatch, result_error):
         async def __aexit__(self, *args):
             pass
         async def get_mcp_status(self):
-            return {"mcpServers": [{"name": "notion", "status": "connected"}]}
+            return {"mcpServers": [{"name": "notion", "status": "connected", "tools": server_tools()}]}
         async def query(self, prompt):
             pass
         async def receive_response(self):
+            yield init_message(claude_agent_sdk)
             post = self.options.hooks["PostToolUse"][0].hooks[0]
             await post({"tool_name": QUERY, "tool_input": query_args(), "tool_response": rows("읽지 않음")}, "q", {})
             yield claude_agent_sdk.ResultMessage(subtype="error" if result_error else "success", duration_ms=0, duration_api_ms=0, is_error=result_error, num_turns=1, session_id="synthetic")
@@ -1000,3 +1057,212 @@ def test_section_and_child_headings_with_trailing_whitespace(suffix):
     body = BODY.replace("## 4. 체크리스트", "## 4. 체크리스트" + suffix).replace("### 준비", "### 준비" + suffix)
     text = to_knowledge_text(NotionFetch.from_response(raw(body), ENTRY.doc_id), ENTRY)
     assert text.split("---\n", 2)[2].startswith("## 준비" + suffix + "\n")
+
+
+@pytest.mark.parametrize("advertised", [[], [{"name": "notion-fetch"}], [{"name": "notion-query-data-sources"}], None])
+def test_missing_server_read_tools_stop_before_request(monkeypatch, synthetic_sdk, advertised):
+    class FakeClient:
+        def __init__(self, options):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        async def get_mcp_status(self):
+            return {"mcpServers": [{"name": "notion", "status": "connected", "tools": advertised}]}
+        async def query(self, prompt):
+            pytest.fail("invalid inventory must not receive a request")
+    monkeypatch.setattr(synthetic_sdk, "ClaudeSDKClient", FakeClient)
+    with pytest.raises(NotionReadError, match="^notion: tool_exposure$"):
+        asyncio.run(fetch_pages(ALLOW))
+
+
+@pytest.mark.parametrize("exposed", [[], [QUERY], [FETCH], [QUERY, FETCH, "mcp__notion__notion-update-page"], [QUERY, FETCH, "mcp__other__read"], None])
+def test_invalid_init_never_executes_query_or_writes_snapshot(monkeypatch, tmp_path, synthetic_sdk, exposed, capsys):
+    from scripts import fetch_notion
+    requests = []
+    class FakeClient:
+        def __init__(self, options):
+            self.options = options
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        async def get_mcp_status(self):
+            return {"mcpServers": [{"name": "notion", "status": "connected", "tools": server_tools()}]}
+        async def query(self, prompt):
+            requests.append(prompt)
+        async def receive_response(self):
+            yield synthetic_sdk.SystemMessage(subtype="init", data={"tools": exposed})
+            pytest.fail("invalid init must stop before query tool execution")
+    monkeypatch.setattr(synthetic_sdk, "ClaudeSDKClient", FakeClient)
+    monkeypatch.setattr(fetch_notion, "load_allowlist", lambda _: ALLOW)
+    out = tmp_path / "snapshot"
+    assert fetch_notion.main(["--allowlist", "synthetic", "--out", str(out)]) == 1
+    assert len(requests) == 1 and FETCH not in requests[0]
+    assert not out.exists()
+    assert capsys.readouterr().err == "notion: tool_exposure\n"
+
+
+@pytest.mark.parametrize(("response", "code"), [
+    (rows("읽지 않음"), "access_denied"),
+    (rows(**{"담당자": "PRIVATE"}), "person_property_present"),
+    (rows(**{"작성자": None}), "unknown_property"),
+    (json.dumps({"results": [], "has_more": False}), "invalid_tool_result"),
+    (None, "missing_document"),
+])
+def test_invalid_query_never_sends_fetch_request(monkeypatch, synthetic_sdk, response, code):
+    requests = []
+    class FakeClient:
+        def __init__(self, options):
+            self.options = options
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        async def get_mcp_status(self):
+            return {"mcpServers": [{"name": "notion", "status": "connected", "tools": server_tools()}]}
+        async def query(self, prompt):
+            requests.append(prompt)
+            assert len(requests) == 1 and FETCH not in prompt
+        async def receive_response(self):
+            yield init_message(synthetic_sdk)
+            if response is not None:
+                post = self.options.hooks["PostToolUse"][0].hooks[0]
+                await post({"tool_name": QUERY, "tool_input": query_args(), "tool_response": response})
+            yield synthetic_sdk.ResultMessage(is_error=False)
+    monkeypatch.setattr(synthetic_sdk, "ClaudeSDKClient", FakeClient)
+    with pytest.raises(NotionReadError) as caught:
+        asyncio.run(fetch_pages(ALLOW))
+    assert caught.value.code == code and len(requests) == 1
+
+
+def test_missing_init_denies_query_tool(monkeypatch, synthetic_sdk):
+    class FakeClient:
+        def __init__(self, options):
+            self.options = options
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        async def get_mcp_status(self):
+            return {"mcpServers": [{"name": "notion", "status": "connected", "tools": server_tools()}]}
+        async def query(self, prompt):
+            pass
+        async def receive_response(self):
+            guard = self.options.hooks["PreToolUse"][0].hooks[0]
+            decision = await guard({"tool_name": QUERY, "tool_input": query_args()})
+            assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"
+            yield synthetic_sdk.ResultMessage(is_error=False)
+    monkeypatch.setattr(synthetic_sdk, "ClaudeSDKClient", FakeClient)
+    with pytest.raises(NotionReadError, match="^notion: tool_exposure_unverified$"):
+        asyncio.run(fetch_pages(ALLOW))
+
+
+def test_query_result_required_even_after_valid_rows(monkeypatch, synthetic_sdk):
+    requests = []
+    class FakeClient:
+        def __init__(self, options):
+            self.options = options
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        async def get_mcp_status(self):
+            return {"mcpServers": [{"name": "notion", "status": "connected", "tools": server_tools()}]}
+        async def query(self, prompt):
+            requests.append(prompt)
+        async def receive_response(self):
+            yield init_message(synthetic_sdk)
+            post = self.options.hooks["PostToolUse"][0].hooks[0]
+            await post({"tool_name": QUERY, "tool_input": query_args(), "tool_response": rows()})
+            guard = self.options.hooks["PreToolUse"][0].hooks[0]
+            decision = await guard({"tool_name": FETCH, "tool_input": {"id": PAGE}})
+            assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"
+            yield synthetic_sdk.ResultMessage(is_error=False)
+    monkeypatch.setattr(synthetic_sdk, "ClaudeSDKClient", FakeClient)
+    with pytest.raises(NotionReadError, match="^notion: tool_denied:fetch_before_query$"):
+        asyncio.run(fetch_pages(ALLOW))
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("require_tool_exposure", [False, True])
+def test_query_after_completed_is_denied_without_overwriting_rows(require_tool_exposure):
+    session = ReadSession(ALLOW, require_tool_exposure=require_tool_exposure)
+    session.tool_exposure_verified = True
+    assert pre(session, QUERY, query_args())["hookSpecificOutput"]["permissionDecision"] == "allow"
+    capture(session, QUERY, query_args(), rows())
+    original_rows = dict(session.rows)
+    session.query_completed = True
+    assert pre(session, QUERY, query_args())["hookSpecificOutput"]["permissionDecision"] == "deny"
+    capture(session, QUERY, query_args(), rows(판="PRIVATE"))
+    assert session.rows == original_rows
+    assert str(session.error) == "notion: tool_denied:query_after_completed"
+    with pytest.raises(NotionReadError, match="^notion: tool_denied:query_after_completed$"):
+        session.finish()
+
+
+@pytest.mark.parametrize("tool", [QUERY, FETCH])
+def test_unverified_exposure_reason_is_preserved(tool):
+    session = ReadSession(ALLOW, require_tool_exposure=True)
+    args = query_args() if tool == QUERY else {"id": PAGE}
+    assert pre(session, tool, args)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert str(session.error) == "notion: tool_exposure_unverified"
+    first_error = session.error
+    assert pre(session, "PRIVATE", {})["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert session.error is first_error
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_second_request_init_revalidated(monkeypatch, tmp_path, synthetic_sdk, capsys, changed):
+    from scripts import fetch_notion
+    requests, fetch_calls = [], []
+    class FakeClient:
+        def __init__(self, options):
+            self.options = options
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        async def get_mcp_status(self):
+            return {"mcpServers": [{"name": "notion", "status": "connected", "tools": server_tools()}]}
+        async def query(self, prompt):
+            requests.append(prompt)
+        async def receive_response(self):
+            second = len(requests) == 2
+            tools = [QUERY, FETCH, "mcp__notion__unexpected"] if changed and second else [QUERY, FETCH]
+            yield init_message(synthetic_sdk, tools)
+            guard = self.options.hooks["PreToolUse"][0].hooks[0]
+            post = self.options.hooks["PostToolUse"][0].hooks[0]
+            tool, args, response = (FETCH, {"id": PAGE}, raw()) if second else (QUERY, query_args(), rows())
+            decision = await guard({"tool_name": tool, "tool_input": args})
+            assert decision["hookSpecificOutput"]["permissionDecision"] == "allow"
+            if second:
+                fetch_calls.append(PAGE)
+            await post({"tool_name": tool, "tool_input": args, "tool_response": response})
+            yield synthetic_sdk.ResultMessage(is_error=False)
+    monkeypatch.setattr(synthetic_sdk, "ClaudeSDKClient", FakeClient)
+    monkeypatch.setattr(fetch_notion, "load_allowlist", lambda _: ALLOW)
+    out = tmp_path / "snapshot"
+    assert fetch_notion.main(["--allowlist", "synthetic", "--out", str(out)]) == int(changed)
+    assert len(requests) == 2
+    output = capsys.readouterr()
+    if changed:
+        assert not out.exists() and fetch_calls == []
+        assert output.err == "notion: tool_exposure\n" and output.out == ""
+    else:
+        assert len(load_knowledge(out).docs) == 1 and fetch_calls == [PAGE]
+        assert output.out == "documents: 1\n" and output.err == ""
+
+
+def test_real_sdk_options_only(monkeypatch):
+    # synthetic_sdk fixture는 이 테스트를 제외한다. 옵션 생성만 하고 실행은 막는다.
+    sdk = pytest.importorskip("claude_agent_sdk")
+    def blocked_client(*args, **kwargs):
+        pytest.fail("actual SDK execution is forbidden")
+    monkeypatch.setattr(sdk, "ClaudeSDKClient", blocked_client)
+    disallowed = ("mcp__notion__notion-update-page", "mcp__notion__synthetic-future-tool")
+    options = build_options(ALLOW, ReadSession(ALLOW), disallowed=disallowed)
+    assert isinstance(options, sdk.ClaudeAgentOptions)
+    assert set(disallowed) <= set(options.disallowed_tools)
+    assert not {QUERY, FETCH} & set(options.disallowed_tools)
