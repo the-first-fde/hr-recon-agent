@@ -139,6 +139,8 @@ def _prepare(mock_dir, empty_titles, as_of):
 
 def _exchange(left, right):
     """기존 비어 있지 않은 폴더도 지원 OS의 단일 시스템 호출로 교체한다."""
+    if sys.platform != 'darwin' and not sys.platform.startswith('linux'):
+        raise OSError('atomic_directory_exchange_unavailable')
     library = ctypes.CDLL(None, use_errno=True)
     if sys.platform == 'darwin':
         function = library.renamex_np
@@ -176,7 +178,23 @@ def _stage(prepared, target):
 
 def _publish(work, target):
     target = _destination(target)
-    if target.exists():
+    if target.exists() and sys.platform == 'win32':
+        backup = target.with_name(f'.{target.name}.old')
+        # 이전 복구 사본이나 링크를 덮어쓰지 않는다.
+        if backup.exists() or backup.is_symlink():
+            raise ValueError('backup_already_exists')
+        os.replace(target, backup)
+        try:
+            os.replace(work, target)
+            # 후속 게시 실패 시 _rollback이 사용할 이전 내용을 작업 경로에 보존한다.
+            # .old 이름은 제거하고 기존 공통 정리 경로에서 사본을 삭제한다.
+            os.replace(backup, work)
+        except OSError:
+            if not work.exists():
+                os.replace(target, work)
+            os.replace(backup, target)
+            raise
+    elif target.exists():
         _exchange(work, target)
     else:
         os.replace(work, target)
