@@ -21,6 +21,8 @@ SAMPLE_DIR = ROOT / "docs" / "samples" / "freshness"     # 리플레이 폴더�
 # 실조회 결과(E8-21 recon.notion_live)와 같은 규약. 화면은 엔진 모듈을 가져오지 않고, 같음은 테스트가 지킨다
 LIVE_ROOT = ROOT / "out" / "notion" / "runs"
 LIVE_PREFIX = "notion · "                       # docs/07 knowledge_version
+# 시연은 데이터팩으로 만든 모의 Notion 스냅샷도 이 경로로 들어온다. 실제 재조회 증거는 #111 에 따로 남긴다 (#128 리뷰)
+LIVE_LABEL = "Notion 스냅샷 실행"
 RUN_NAME = re.compile(r"[0-9]{8}T[0-9]{6}")    # 실행 폴더 = as_of(KST) %Y%m%dT%H%M%S
 
 # 표시 전용 이름 · 색 · 순서
@@ -55,7 +57,7 @@ class FreshnessSource:
     @property
     def source_label(self) -> str:
         if self.kind == "live":
-            return "실조회 (Notion)"
+            return LIVE_LABEL
         if self.kind == "sample":
             return "샘플"
         return {"pipeline": "리플레이 엔진", "baseline": "기준선"}[self.runner]
@@ -157,6 +159,17 @@ def where(p: ChangeProposal) -> str:
 def day_label(d: date) -> str:
     """날짜 버튼 · 제목용: 11-18 (수)."""
     return f"{d:%m-%d} ({WEEKDAYS[d.weekday()]})"
+
+
+def source_index(sources: list[Path], previous: str | None) -> int:
+    """결과 목록에 폴더가 생기거나 없어져도 고른 폴더를 유지한다. 없어졌으면 첫 항목 (#128 리뷰)."""
+    keys = [str(p) for p in sources]
+    return keys.index(previous) if previous in keys else 0
+
+
+def source_list_key(sources: list[Path]) -> str:
+    """목록이 바뀌면 위젯을 새로 만들어 source_index 값으로 시작한다. 목록 순번이 다른 폴더를 가리키지 않게 한다."""
+    return "freshness_source:" + "|".join(str(p) for p in sources)
 
 
 def selection_key(source: FreshnessSource) -> str:

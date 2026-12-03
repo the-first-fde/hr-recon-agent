@@ -306,7 +306,7 @@ def test_live_runs_keep_same_day_and_kst_order(live_root, tmp_path):
     _live_file(live_root, "20261118T160300", as_of="2026-11-18T16:03:00+09:00", status="반영됨")
     _live_file(live_root, ".notion-run-partial")
     src = load_source(live_root, allowed=(tmp_path,))
-    assert src.kind == "live" and src.source_label == "실조회 (Notion)"
+    assert src.kind == "live" and src.source_label == "Notion 스냅샷 실행"
     assert [d.strftime("%H:%M") for d in src.dates] == ["14:03", "15:03", "16:03"]
     assert fd.selection_label(src.dates[0]) == "11-18 (수) 14:03"
     assert src.days[src.dates[-1]].summary.reflection["반영됨"] == 1
@@ -435,6 +435,28 @@ def test_fix1_selection_key_tracks_latest_for_buttons_and_slider(tmp_path, live,
     # 과거 실행 삭제는 최신을 바꾸지 않는다. 최신 삭제는 새 기본값으로 돌아간다.
     assert fd.selection_key(replace(source, days={values[-2]: doc})) == key
     assert fd.selection_key(replace(source, days={values[0]: doc})) != key
+
+
+def test_source_choice_stays_on_folder_when_live_run_appears(live_root, tmp_path):
+    """샘플을 고른 뒤 첫 Notion 실행 폴더가 생겨도 선택이 샘플에 남고, 최신 자동 선택은 그 소스 안에서만 바뀐다 (#128 리뷰)."""
+    from ui import freshness_data as fd
+    replay, sample = tmp_path / "replay" / "pipeline", tmp_path / "samples"
+    before = [replay, sample]
+    chosen = str(before[fd.source_index(before, str(sample))])
+    after = [replay, live_root, sample]                     # 순번 1 은 이제 실조회 폴더다
+    assert after[fd.source_index(after, chosen)] == sample
+    assert fd.source_list_key(after) != fd.source_list_key(before)  # 위젯을 새로 만들어 위 순번으로 시작한다
+    assert fd.source_index(after, None) == 0
+    assert fd.source_index([replay], chosen) == 0           # 고른 폴더가 없어지면 첫 항목
+
+    path = _live_file(tmp_path, prefix="synthetic")
+    sample_src = load_source(path, allowed=(tmp_path,))
+    key = fd.selection_key(sample_src)
+    _live_file(live_root, "20261118T150300", as_of="2026-11-18T06:03:00+00:00", status="반영됨")
+    _live_file(live_root)
+    live_src = load_source(live_root, allowed=(tmp_path,))
+    assert fd.selection_key(sample_src) == key              # 다른 소스에 실행이 늘어도 샘플 선택은 그대로
+    assert fd.selection_key(live_src) != key and live_src.dates[-1].isoformat() in fd.selection_key(live_src)
 
 
 def test_fix1_freshness_source_requires_explicit_kind(tmp_path):

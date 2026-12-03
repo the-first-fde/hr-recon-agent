@@ -25,7 +25,8 @@ from ui.freshness_data import (DAY_BUTTONS_MAX, FLOW_STEPS, OP_LABELS, REFLECTIO
                                REFLECTION_COLORS, REFLECTION_ORDER, FreshnessSource, available_sources, case_progress,
                                change_text, check_text, day_headline, draft_copy_label, filter_proposals,
                                freshness_signature, knowledge_label, load_source, proposal_rows, retro_rows, retro_units,
-                               selection_key, selection_label, signal_label, sort_proposals,
+                               selection_key, selection_label, signal_label, sort_proposals, source_index,
+                               source_list_key,
                                timeline, where)
 from ui.viewer_data import RUNNER_LABELS, cell_css, fmt_date, kst  # noqa: E402
 
@@ -59,8 +60,12 @@ with st.sidebar:
     if not sources:
         st.info("최신화 결과가 아직 없습니다 (out/replay/<runner> · out/notion/runs · docs/samples/freshness).")
         st.stop()
-    pick = st.selectbox("결과", range(len(sources)), format_func=lambda k: _rel(sources[k]))
+    # 선택은 폴더 경로로 유지한다. 순번만 쓰면 앞에 실행 폴더가 생길 때 다른 소스로 옮겨 간다 (#128 리뷰)
+    pick = st.selectbox("결과", range(len(sources)), format_func=lambda k: _rel(sources[k]),
+                        index=source_index(sources, st.session_state.get("freshness_source")),
+                        key=source_list_key(sources))
     chosen = sources[pick]
+    st.session_state["freshness_source"] = str(chosen)
     try:
         src = _load_freshness(str(chosen), freshness_signature(chosen))
     except (OSError, json.JSONDecodeError, ValidationError, ValueError) as e:
@@ -94,7 +99,7 @@ with st.sidebar:
 st.title("자료 최신화")
 st.caption(f"출처: {src.source_label}")
 if src.kind == "live":
-    st.caption("제출 성과는 리플레이 실측 기준, 이 화면은 시연용 실조회")
+    st.caption("제출 성과는 리플레이 실측 기준, 이 화면은 시연용 Notion 스냅샷 실행 (실제 재조회 증거는 #111)")
 st.markdown("  →  ".join(f":blue-badge[{i}. {step}]" for i, step in enumerate(FLOW_STEPS, 1)))
 st.caption("이 화면과 에이전트는 원본(노션)에 쓰지 않습니다. 초안과 근거만 내고, 고치는 것은 담당자입니다.")
 
