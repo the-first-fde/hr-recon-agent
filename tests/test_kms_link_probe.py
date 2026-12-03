@@ -154,14 +154,18 @@ def test_cross_worktree_cli_uses_eval_output_root(tmp_path):
     import subprocess
     import sys
     import tempfile
-    from eval.kms_rag_baseline import ROOT, LIVE_ROOT
-    # Run the real import layout, while replacing all live fetching with a fixture.
+    from eval.kms_rag_baseline import ROOT
+    # Simulate a separate source output root; use only this branch and fake fetching.
     code = '''import json, socket, sys
 from pathlib import Path
 from eval import kms_link_probe as p
 from recon import notion_normalize
 from recon.notion import load_allowlist as real_load_allowlist
 from eval import kms_rag_baseline as b
+from eval import equivalence as eq
+roots = eq._checkout_roots()
+eq._checkout_roots = lambda: (*roots, Path(sys.argv[3]).parent)
+notion_normalize.OUT_ROOT = Path(sys.argv[3]).parent
 real_selector = b._select_input
 validated = set()
 def checked(path, *, missing_ok=False):
@@ -172,13 +176,10 @@ b._select_input = checked
 original_connect = socket.socket.connect
 def blocked(*args, **kwargs):
     raise AssertionError("network forbidden")
-def loopback_only(client, address):
-    if isinstance(address, tuple) and address[0] in {"127.0.0.1", "::1"}:
-        return original_connect(client, address)
-    blocked()
-socket.socket.connect = loopback_only
-socket.socket.connect_ex = blocked
-socket.create_connection = blocked
+socket.socket.connect = lambda client, address: (
+    original_connect(client, address)
+    if isinstance(address, tuple) and address[0] in {"127.0.0.1", "::1"} else blocked())
+socket.socket.connect_ex = socket.create_connection = blocked
 assert notion_normalize.OUT_ROOT != p.LINK_OUT_ROOT
 def load(path):
     assert path == Path(sys.argv[3]).resolve()
@@ -196,9 +197,12 @@ assert (Path(sys.argv[1]) / "report.json").is_file()
         labels = Path(folder) / 'labels.json'
         labels.write_text(json.dumps({'scenarios': {'R1': {'docs': ['guide@v1'], 'rows': []},
                           'R2': {'docs': ['guide@v1'], 'rows': []}, 'R4': None}}), encoding='utf-8')
-        allowlist = LIVE_ROOT / 'out/notion/e819/ok.yaml'
+        allowlist = tmp_path / 'allowlist.yaml'
+        allowlist.write_text('data_source_id: ' + B + '\nentries:\n'
+                             '  - doc_id: guide\n    page_id: ' + A + '\n    kind: policy\n',
+                             encoding='utf-8')
         result = subprocess.run([sys.executable, '-c', code, folder, str(labels), str(allowlist)], cwd=ROOT,
-                                env=os.environ | {'PYTHONPATH': os.pathsep.join((str(LIVE_ROOT / 'src'), str(ROOT)))},
+                                env=os.environ | {'PYTHONPATH': os.pathsep.join((str(ROOT / 'src'), str(ROOT)))},
                                 capture_output=True, encoding='utf-8')
     assert result.returncode == 0, result.stderr
 

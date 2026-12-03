@@ -24,8 +24,7 @@ from recon.notion_normalize import NotionFetch, NotionReadError, to_knowledge_te
 from recon.retriever import RetrievalQuery, retrieve, retrieve_paragraphs, split_paragraphs
 
 ROOT = Path(__file__).resolve().parents[1]
-LIVE_ROOT = ROOT.parent / 'E8-24-notion-read-session'
-DATA_ROOT = Path('/Users/sleepyowl/Projects/hr-recon-agent/data')
+DATA_ROOT = ROOT / 'data'
 MAIN_SHA = '0a8e124a5f76ef0580a45f60a025184c00ff9723'
 LIVE_DOC_IDS = frozenset(('onboarding-checklist', 'ai-security-guide'))
 ALLOWED_DIFFS = {
@@ -163,7 +162,8 @@ def _differences(a, b, path='$') -> list[str]:
     return [] if a == b else [path]
 
 
-def _traceable(doc: KnowledgeDoc, allowed) -> bool:
+def _traceable(doc: KnowledgeDoc, allowed, *, data_root: Path | None = None) -> bool:
+    data_root = DATA_ROOT if data_root is None else data_root
     if doc.source.startswith('notion:'):
         return doc.source == f'notion:{doc.id}' and doc.id in allowed
     # The source is resolved through a validated datapack file, never exported.
@@ -172,11 +172,11 @@ def _traceable(doc: KnowledgeDoc, allowed) -> bool:
     path = _select_input(doc.path, missing_ok=True)
     if path is None or not path.is_file():
         return False
-    source = _select_input(DATA_ROOT.parent / doc.source, missing_ok=True)
-    return source is not None and source.is_relative_to(DATA_ROOT) and source.is_file()
+    source = _select_input(data_root / doc.source.removeprefix('data/'), missing_ok=True)
+    return source is not None and source.is_relative_to(data_root) and source.is_file()
 
 
-def compare_kms(d_kb: KnowledgeBase, n_kb: KnowledgeBase, *, doc_ids) -> dict:
+def compare_kms(d_kb: KnowledgeBase, n_kb: KnowledgeBase, *, doc_ids, data_root: Path | None = None) -> dict:
     data = {(d.id, d.version): d for d in d_kb.docs if d.id in doc_ids}
     notion = {(d.id, d.version): d for d in n_kb.docs if d.id in doc_ids}
     documents = []
@@ -189,7 +189,7 @@ def compare_kms(d_kb: KnowledgeBase, n_kb: KnowledgeBase, *, doc_ids) -> dict:
             # The approved exception applies only to the D body.
             a_view = doc_view(a.model_copy(update={'body': strip_build_comment(a.body)}))
             paths = _differences(a_view, doc_view(n))
-        trace = [_traceable(d, doc_ids) if d else False for d in (a, n)]
+        trace = [_traceable(d, doc_ids, data_root=data_root) if d else False for d in (a, n)]
         if not all(trace):
             paths.append('$.source_traceable')
         ends = [d.effective_to.isoformat() if d and d.effective_to else None for d in (a, n)]
@@ -459,19 +459,22 @@ def read_link_inputs(labels: Path, allowlist: Path) -> tuple[dict, str, Allowlis
     return values, digest, allow
 
 
-def _sha(root: Path) -> str:
+def _sha(root: Path | None) -> str | None:
+    if root is None:
+        return None
     result = subprocess.run(['git', '-C', str(root), 'rev-parse', 'HEAD'], capture_output=True,
                             encoding='utf-8', check=True)
     return result.stdout.strip()
 
 
-def report_header(*, knowledge: KnowledgeBase, labels_hash: str, observations) -> dict:
+def report_header(*, knowledge: KnowledgeBase, labels_hash: str, observations,
+                  live_checkout: Path | None = None) -> dict:
     fixture = {}
     for doc in knowledge.docs:
         path = _select_input(doc.path, missing_ok=True)
         if path is not None and path.is_file():
             fixture[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
-    return {'main_sha': MAIN_SHA, 'branch_sha': _sha(ROOT), 'live_sha': _sha(LIVE_ROOT),
+    return {'main_sha': MAIN_SHA, 'branch_sha': _sha(ROOT), 'live_sha': _sha(live_checkout),
             'fixture': fixture,
             'observations': [o.observed_at.isoformat() for o in observations],
             'model': 'none', 'labels_sha256': labels_hash}
@@ -544,12 +547,16 @@ def main(argv=None) -> int:
     parser.add_argument('--snapshots', type=Path)
     parser.add_argument('--via', choices=('mcp', 'snapshot'), default='mcp')
     parser.add_argument('--knowledge', type=Path, required=True)
+    parser.add_argument('--data-root', type=Path, help='Datapack root (default: checkout data directory)')
+    parser.add_argument('--live-checkout', type=Path, help='Live reader checkout for SHA provenance (default: not recorded)')
     parser.add_argument('--labels', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args(argv)
     if args.side != 'syn' and args.via != 'mcp':
         parser.error('--via snapshot requires --side syn')
     try:
+        data_root = _select_input(args.data_root) if args.data_root is not None else DATA_ROOT
+        live_checkout = _select_input(args.live_checkout) if args.live_checkout is not None else None
         destination = output_path(args.out)
         previous_report = (_select_input(destination / 'report.json', missing_ok=True)
                            if args.side == 'syn' and destination.is_dir() else None)
@@ -586,7 +593,7 @@ def main(argv=None) -> int:
                 notion, observations = _live(args.snapshots, work)
             allowed = LIVE_DOC_IDS if args.side == 'live' else frozenset(d.id for d in data.docs)
             reference = KnowledgeBase(tuple(d for d in data.docs if d.id in allowed))
-            kms = compare_kms(reference, notion, doc_ids=allowed)
+            kms = compare_kms(reference, notion, doc_ids=allowed, data_root=data_root)
             scenarios = [s for s in SCENARIOS if args.side == 'syn' or s.id != 'R2']
             runs = {side: [run_scenario(k, s) for s in scenarios] for side, k in (('D', reference), ('N', notion))}
             side_kbs = {'D': reference, 'N': notion}
@@ -598,7 +605,8 @@ def main(argv=None) -> int:
             verify_labels(labels_path, digest)
             failed = bool(invalid or any(r['status'] == 'invalid_knowledge' for r in raw)
                           or kms['status'] != 'equal' or any(differences.values()) or any(v['total'] for v in boundary.values()))
-            payload = {'header': report_header(knowledge=data, labels_hash=digest, observations=observations),
+            payload = {'header': report_header(knowledge=data, labels_hash=digest, observations=observations,
+                                               live_checkout=live_checkout),
                        'side': args.side, 'via': args.via if args.side == 'syn' else None,
                        'normalization': ('NOT RUN (snapshot variant)' if args.side == 'syn' and args.via == 'snapshot'
                                          else 'mcp' if args.side == 'syn' else 'existing snapshot'),
