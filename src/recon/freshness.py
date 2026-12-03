@@ -32,6 +32,7 @@ Judgement = Literal["확정", "확인 필요"]
 Operation = Literal["add", "modify", "remove"]
 RetroStatus = Literal["반영됨", "남음", "확인 필요"]
 RELEVANCE_MIN_HITS = 6
+PRECOMMIT_MIN_HITS = 5
 COMMON_GRAM_ROW_RATIO = 0.1
 DIFF_AMBIGUOUS_REASON = '관련 원본이 둘 이상'
 _LOG = logging.getLogger(__name__)
@@ -196,6 +197,18 @@ def detect_signals(events: Sequence[Event], kb: KnowledgeBase,
 def _rows(doc: KnowledgeDoc) -> dict[str, str]:
     return {match[1]: line.rstrip("\r\n") for line in doc.body.splitlines(keepends=True)
             if (match := _ITEM_ROW.match(line))}
+
+
+def precommit_confirmed(op: str, item_id: str | None, quote: str | None,
+                       source: KnowledgeDoc, template: KnowledgeDoc) -> bool:
+    """원본 인용과 제안 당시 행의 관련성으로 수정·삭제 후보를 검증한다."""
+    if op not in {'modify', 'remove'} or not quote or not quote.strip():
+        return False
+    if quote not in redact(source.body):
+        return False
+    row = _rows(template).get(item_id)
+    return row is not None and template_source_relevance(
+        '', row, source.body, template) >= PRECOMMIT_MIN_HITS
 
 
 def unlinked_knowledge(kb: KnowledgeBase, links: Sequence[SignalLink],

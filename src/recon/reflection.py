@@ -11,7 +11,8 @@ from pydantic import ValidationError
 
 from recon.drafter import TITLE_FIELD, VERSION_SUMMARY_FIELD, row_cells, template_rows
 from recon.freshness import (
-    DIFF_AMBIGUOUS_REASON, Impact, ImpactCandidate, judge_impacts, retro_targets, template_diff_impacts,
+    DIFF_AMBIGUOUS_REASON, Impact, ImpactCandidate, judge_impacts, precommit_confirmed,
+    retro_targets, template_diff_impacts,
 )
 from recon.judge import KST
 from recon.knowledge import CHECKLIST_DOC_ID, KnowledgeBase, KnowledgeDoc, KnowledgeError
@@ -293,6 +294,16 @@ def _rebuild(proposal, reflection, kb, cases, rules, as_of):
         impacts = judge_impacts([candidate], kb, as_of)
         if impacts:
             data.update(judgement=impacts[0].judgement, reason=impacts[0].reason)
+            if impacts[0].reason == '대상 항목 메타데이터 없음 — 후보':
+                try:
+                    template = kb.version(proposal.target.doc_id, proposal.target.version,
+                                          as_of.date())
+                except KnowledgeError:
+                    pass
+                else:
+                    if precommit_confirmed(proposal.op, proposal.target.item_id, proposal.quote,
+                                           impacts[0].knowledge, template):
+                        data.update(judgement='확정', reason=None)
         else:
             data.update(judgement='확인 필요', reason='영향 판정 근거 지식 판을 관측할 수 없음')
     return ChangeProposal.model_validate(data)
