@@ -185,13 +185,80 @@ def test_live_report_only_contains_template_item_ids(inputs):
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
+    original_connect = socket.socket.connect
+
     def blocked(*args, **kwargs):
         pytest.fail("network forbidden")
-    monkeypatch.setattr(socket, "socket", blocked)
+
+    def loopback_only(client, address):
+        if isinstance(address, tuple) and address[0] in {"127.0.0.1", "::1"}:
+            return original_connect(client, address)
+        blocked()
+
+    monkeypatch.setattr(socket.socket, "connect", loopback_only)
+    monkeypatch.setattr(socket.socket, "connect_ex", blocked)
+    monkeypatch.setattr(socket, "create_connection", blocked)
+
+
+def symlink_or_skip(link, target):
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlink creation unavailable")
 
 
 def instant(day=18, hour=18):
     return datetime(2026, 11, day, hour, tzinfo=KST)
+
+
+def test_offline_allows_socketpair():
+    left, right = socket.socketpair()
+    try:
+        left.sendall(b"synthetic")
+        assert right.recv(9) == b"synthetic"
+    finally:
+        left.close()
+        right.close()
+
+
+@pytest.mark.parametrize("method", ["connect", "connect_ex", "create_connection"])
+def test_offline_blocks_external_connections(method):
+    with socket.socket() as client:
+        connect = socket.create_connection if method == "create_connection" else getattr(client, method)
+        with pytest.raises(pytest.fail.Exception, match="network forbidden"):
+            connect(("192.0.2.1", 443))
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1"])
+def test_offline_forwards_loopback_connect(monkeypatch, host):
+    calls = []
+    monkeypatch.setattr(socket.socket, "connect", lambda client, address: calls.append(address))
+    offline.__wrapped__(monkeypatch)
+    address = (host, 12345)
+    with socket.socket() as client:
+        client.connect(address)
+    assert calls == [address]
+
+
+@pytest.mark.parametrize("method", ["connect_ex", "create_connection"])
+def test_offline_blocks_loopback_shortcuts(method):
+    with socket.socket() as client:
+        connect = socket.create_connection if method == "create_connection" else getattr(client, method)
+        with pytest.raises(pytest.fail.Exception, match="network forbidden"):
+            connect(("127.0.0.1", 12345))
+
+
+def test_symlink_helper_skips_when_creation_unavailable(tmp_path, monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise OSError("synthetic privilege failure")
+    monkeypatch.setattr(Path, "symlink_to", unavailable)
+    with pytest.raises(pytest.skip.Exception, match="^symlink creation unavailable$"):
+        symlink_or_skip(tmp_path / "link", tmp_path)
+
+
+def test_normcase_case_sensitive_branch_on_case_folding_host(tmp_path, monkeypatch):
+    monkeypatch.setattr(eq.os.path, "normcase", lambda value: str(value).lower())
+    test_input_path_matches_listing_with_normcase(tmp_path, monkeypatch, False)
 
 
 def document(**changes):
@@ -695,7 +762,7 @@ def test_input_path_rejects_unsafe_paths(tmp_path, monkeypatch, kind):
              "parent": root / "data" / ".." / "file"}
     if kind in {"link", "nested_link"}:
         link = root / "link"
-        link.symlink_to(outside, target_is_directory=True)
+        symlink_or_skip(link, outside)
         paths[kind] = link / "file" if kind == "link" else root
     with pytest.raises(ValueError, match="^invalid_path$"):
         eq.input_path(paths[kind])
@@ -831,6 +898,8 @@ def test_input_path_matches_listing_with_normcase(tmp_path, monkeypatch, fold_ca
     monkeypatch.setattr(eq, "_checkout_roots", lambda: (root,))
     if fold_case:
         monkeypatch.setattr(eq.os.path, "normcase", lambda value: str(value).lower())
+    else:
+        monkeypatch.setattr(eq.os.path, "normcase", str)
     requested = tmp_path / "CHECKOUT" / "DATA" / "SAMPLE.TXT"
     if fold_case:
         assert eq.input_path(requested) == actual
@@ -856,7 +925,7 @@ def test_input_path_rejects_middle_symlink(tmp_path, monkeypatch, missing_ok, ta
     if target_exists:
         target.mkdir()
         (target / "file").write_text("synthetic", encoding="utf-8")
-    (root / "link").symlink_to(target, target_is_directory=True)
+    symlink_or_skip(root / "link", target)
     monkeypatch.setattr(eq, "_checkout_roots", lambda: (root,))
     with pytest.raises(ValueError, match="^invalid_path$"):
         eq.input_path(root / "link" / "file", missing_ok=missing_ok)
