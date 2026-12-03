@@ -21,9 +21,7 @@ from recon.notion_live import Observation
 
 def _e824_source():
     checkout = os.environ.get('E824_CHECKOUT')
-    if not checkout:
-        pytest.skip('#118 source checkout is unavailable')
-    source = Path(checkout) / 'src'
+    source = Path(checkout) / 'src' if checkout else s.ROOT / 'src'
     if not (source / 'recon/notion.py').is_file():
         pytest.skip('#118 source checkout is unavailable')
     return source
