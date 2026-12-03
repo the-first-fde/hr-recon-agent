@@ -60,6 +60,26 @@ def test_registry_contents():
     assert doc.source == '02_온보딩/01_노션DB_구조.md 표 5'
 
 
+def test_registry_allows_symlinked_parent(tmp_path, symlink_or_skip, caplog):
+    actual = tmp_path / 'actual'
+    actual.mkdir()
+    (actual / 'registry.yaml').write_text('docs: []\n', encoding='utf-8', newline='\n')
+    link = tmp_path / 'linked-directory'
+    symlink_or_skip(link, actual, target_is_directory=True)
+    # 빈 계보와 로드 실패는 반환값이 같으므로 경고가 없는지도 검사한다.
+    assert module.load_derived_docs(link / 'registry.yaml') == ()
+    assert 'derived_docs_unavailable' not in caplog.text
+
+
+def test_registry_rejects_symlinked_file_in_same_directory(tmp_path, symlink_or_skip, caplog):
+    target = tmp_path / 'actual.yaml'
+    target.write_text('docs: []\n', encoding='utf-8', newline='\n')
+    link = tmp_path / 'registry.yaml'
+    symlink_or_skip(link, target)
+    assert module.load_derived_docs(link) == ()
+    assert 'derived_docs_unavailable' in caplog.text
+
+
 @pytest.mark.parametrize('content', [None, 'docs: [', 'docs: [{}]',
     'docs: [{doc_id: x, title: x, owner: x, items: [bad], source: x}]',
     'docs: [{doc_id: x, title: " ", owner: x, items: [ON-31], source: x}]'])

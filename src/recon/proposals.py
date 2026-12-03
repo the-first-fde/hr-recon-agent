@@ -68,8 +68,8 @@ def load_derived_docs(path: Path | None = None) -> tuple[DerivedDoc, ...]:
     """계보 실패는 본문이나 오류 입력을 노출하지 않고 파생 제안만 중단한다."""
     path = path if path is not None else DERIVED_DOCS_PATH
     try:
-        # 상위 디렉터리의 junction도 포함하여 허용 디렉터리 밖 참조를 거부한다.
-        if not path.resolve().is_relative_to(path.parent.absolute()):
+        # 상위 경로는 정규화하되 파일 자체의 심링크는 거부한다.
+        if path.is_symlink() or not path.resolve().is_relative_to(path.parent.resolve()):
             raise ValueError('derived registry outside allowed directory')
         data = yaml.safe_load(path.read_text(encoding='utf-8'))
         return tuple(_DerivedDocs.model_validate(data).docs)
@@ -298,6 +298,19 @@ def _diff_proposals(impacts: Sequence[DiffImpact], claimed: set[tuple[str, str, 
     return tuple(proposals)
 
 
+def _reflect_derived(reflected, registry, raw_decisions, kb, cases, rules, as_of):
+    for proposal in _derived_proposals(tuple(reflected.values()), registry):
+        previous = reflected.get(proposal.proposal_id)
+        if previous is not None:
+            proposal = ChangeProposal.model_validate(proposal.model_dump() | {
+                'reflection': previous.reflection,
+                'evidence_refs': sorted(set(previous.evidence_refs) | set(proposal.evidence_refs))})
+        derived_decisions = {proposal.proposal_id: raw_decisions[proposal.proposal_id]} \
+            if proposal.proposal_id in raw_decisions else {}
+        reflected[proposal.proposal_id] = reflect(
+            proposal, kb, cases, rules, as_of, derived_decisions)
+
+
 def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
                     prev: FreshnessFile | None, drafter: Drafter | None,
                     runner: str, rules_version: str,
@@ -353,16 +366,7 @@ def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
                           if pid in proposals}
     reflected = {p.proposal_id: reflect(p, kb, cases, rules, as_of, selected_decisions)
                  for p in proposals.values()}
-    for proposal in _derived_proposals(tuple(reflected.values()), registry):
-        previous = reflected.get(proposal.proposal_id)
-        if previous is not None:
-            proposal = ChangeProposal.model_validate(proposal.model_dump() | {
-                'reflection': previous.reflection,
-                'evidence_refs': sorted(set(previous.evidence_refs) | set(proposal.evidence_refs))})
-        derived_decisions = {proposal.proposal_id: raw_decisions[proposal.proposal_id]} \
-            if proposal.proposal_id in raw_decisions else {}
-        reflected[proposal.proposal_id] = reflect(
-            proposal, kb, cases, rules, as_of, derived_decisions)
+    _reflect_derived(reflected, registry, raw_decisions, kb, cases, rules, as_of)
     known_decisions(raw_decisions, reflected)
     if not signals and not reflected:
         return None
