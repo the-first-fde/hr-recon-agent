@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 
 from pydantic import ValidationError
@@ -13,8 +13,9 @@ from recon.drafter import (
     TITLE_FIELD, VERSION_SUMMARY_FIELD, Drafter, DraftItem, row_cells, template_rows,
 )
 from recon.freshness import (
-    DiffImpact, Impact, ImpactCandidate, SignalLink, detect_signals, judge_impacts, retro_targets,
-    template_diff_impacts, unlinked_knowledge,
+    ITEM_METADATA_MISSING_REASON, DiffImpact, Impact, ImpactCandidate, SignalLink,
+    detect_signals, judge_impacts, retro_targets,
+    precommit_confirmed, template_diff_impacts, unlinked_knowledge,
 )
 from recon.judge import KST
 from recon.knowledge import KnowledgeBase, KnowledgeDoc, KnowledgeError
@@ -105,11 +106,16 @@ def to_proposals(signal: SignalLink | _KnowledgeLink, drafts: Sequence[DraftItem
         if not impacts:
             _LOG.warning("proposal_no_impact")
             continue
+        impact = impacts[0]
+        if (impact.reason == ITEM_METADATA_MISSING_REASON
+                and precommit_confirmed(draft.op, draft.item_id, draft.quote,
+                                        impact.knowledge, template)):
+            impact = replace(impact, judgement='확정', reason=None)
         if draft.op == "add":
             new_number += 1
         anchor = f"new-{new_number}" if draft.op == "add" else draft.item_id
         try:
-            proposals.append(_proposal(signal, draft, impacts[0], template, cases, rules, kb, as_of, anchor))
+            proposals.append(_proposal(signal, draft, impact, template, cases, rules, kb, as_of, anchor))
         except ValidationError as error:
             fields = sorted({".".join(str(part) for part in entry["loc"])
                              for entry in error.errors(include_input=False)})

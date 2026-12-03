@@ -32,6 +32,9 @@ Judgement = Literal["확정", "확인 필요"]
 Operation = Literal["add", "modify", "remove"]
 RetroStatus = Literal["반영됨", "남음", "확인 필요"]
 RELEVANCE_MIN_HITS = 6
+PRECOMMIT_MIN_HITS = 5
+PRECOMMIT_MARGIN = 2
+ITEM_METADATA_MISSING_REASON = '대상 항목 메타데이터 없음 — 후보'
 COMMON_GRAM_ROW_RATIO = 0.1
 DIFF_AMBIGUOUS_REASON = '관련 원본이 둘 이상'
 _LOG = logging.getLogger(__name__)
@@ -198,6 +201,24 @@ def _rows(doc: KnowledgeDoc) -> dict[str, str]:
             if (match := _ITEM_ROW.match(line))}
 
 
+def precommit_confirmed(op: str, item_id: str | None, quote: str | None,
+                       source: KnowledgeDoc, template: KnowledgeDoc) -> bool:
+    """원본 인용과 제안 당시 행의 관련성으로 수정·삭제 후보를 검증한다."""
+    if op not in {'modify', 'remove'} or not quote or not quote.strip():
+        return False
+    if quote not in redact(source.body):
+        return False
+    rows = _rows(template)
+    if item_id not in rows:
+        return False
+    hits = {item: template_source_relevance('', row, source.body, template)
+            for item, row in rows.items()}
+    target_hits = hits[item_id]
+    runner_up = max((score for item, score in hits.items() if item != item_id), default=0)
+    return (target_hits >= PRECOMMIT_MIN_HITS and target_hits > runner_up
+            and target_hits - runner_up >= PRECOMMIT_MARGIN)
+
+
 def unlinked_knowledge(kb: KnowledgeBase, links: Sequence[SignalLink],
                        as_of: datetime, since: date | None = None) -> tuple[KnowledgeDoc, ...]:
     """지정한 적용일 창의 공개 지식 중 확정·모호 이벤트 후보에 없는 판을 고른다."""
@@ -345,7 +366,7 @@ def _judge_group(group: list[tuple[ImpactCandidate, KnowledgeDoc]],
         reason = None if confirmed else "양식 판 차이와 항목 ID·op·근거 판 불일치 — 후보"
     else:
         confirmed = candidate.item_id in doc.item_ids
-        reason = None if confirmed else "대상 항목 메타데이터 없음 — 후보"
+        reason = None if confirmed else ITEM_METADATA_MISSING_REASON
     return Impact(candidate, doc, "확정" if confirmed else "확인 필요", reason, refs)
 
 
