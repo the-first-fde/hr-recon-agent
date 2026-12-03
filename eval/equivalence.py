@@ -1,10 +1,16 @@
-"""E8-25 source comparison. Offline cache reads; reports contain no payload values."""
+"""E8-25 source comparison. Offline cache reads; reports contain no payload values.
+
+Exit codes: 0 = selected primary source comparisons equal (rendering unverified),
+1 = comparison difference, 2 = invalid inputs, 3 = incomplete evidence or an
+equal auxiliary snapshot diagnostic. Differences take precedence over incompleteness.
+"""
 from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
 import hashlib
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -282,6 +288,14 @@ def build_synthetic_snapshots(knowledge_dir: Path, out_root: Path,
     return folders
 
 
+def _rendering_status() -> dict:
+    # Tests can inject comparison runs through UI module constants. This CLI
+    # does not execute AppTest, and Streamlit is an optional UI dependency.
+    reason = "streamlit_unavailable" if find_spec("streamlit") is None else "rendering_not_executed"
+    return {"status": "not_run", "reason": reason,
+            "refs": ["#110", "#120"]}
+
+
 @dataclass
 class CaseReport:
     case_id: str
@@ -292,12 +306,18 @@ class CaseReport:
     steps: list[dict] = field(default_factory=list)
     boundaries: dict = field(default_factory=_unrun_boundaries)
     page_rendering: str = "NOT RUN (#110)"
+    rendering: dict = field(default_factory=_rendering_status)
+    refs: list[str] = field(default_factory=list)
+    reason: str | None = None
+    evidence_role: str = "primary_comparison"
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     def difference(self, boundary, at, path, *, code=None):
         self.status = "different"
+        if (boundary == "B1" or code == "draft_incomplete") and "#121" not in self.refs:
+            self.refs.append("#121")
         if self.first is None:
             self.first = {"boundary": boundary, "date": at.isoformat() if at else None, "path": path}
             if code:
@@ -403,7 +423,8 @@ def compare_case(case_id: str, *, mock_dir: Path, knowledge_dir: Path, out_root:
         decisions.write_text(decision.model_dump_json() + "\n", encoding="utf-8", newline="\n")
     inputs = input_fingerprints(mock_dir, rules_path, mock_dir / "llm_cache", decisions)
     other = input_fingerprints(mock_dir, rules_path, mock_dir / "llm_cache", decisions) if other_inputs is None else other_inputs
-    report = CaseReport(case_id, inputs={"data": inputs, "notion": other})
+    report = CaseReport(case_id, inputs={"data": inputs, "notion": other},
+                        evidence_role="auxiliary_diagnostic" if via == "snapshot" else "primary_comparison")
     diff = first_difference(inputs, other)
     if diff:
         report.status, report.first = "input_mismatch", {"boundary": "inputs", "date": None, "path": diff}
@@ -652,9 +673,12 @@ def compare_clients(*, mock_dir: Path, knowledge_dir: Path, out_root: Path,
                     raise LiveRunError("draft_incomplete")
                 docs.append(doc)
                 errors.append(None)
+            except LiveRunError as error:
+                docs.append(None)
+                errors.append({"side": "baseline" if index == 0 else "adapter", "code": error.code})
             except Exception:
                 docs.append(None)
-                errors.append("draft_incomplete")
+                errors.append({"side": "baseline" if index == 0 else "adapter", "code": "unexpected_error"})
         calls = [c.calls[start:] for c, (start, _) in zip(clients, offsets)]
         outcomes = [d.outcomes[start:] for d, (_, start) in zip(drafters, offsets)]
         step["calls"] = [len(c) for c in calls]
@@ -662,8 +686,11 @@ def compare_clients(*, mock_dir: Path, knowledge_dir: Path, out_root: Path,
         report.compare("B4", at, {"calls": calls[0], "outcomes": outcomes[0]},
                        {"calls": calls[1], "outcomes": outcomes[1]}, step=step)
         if any(errors):
-            report.difference("B5", at, "$", code="draft_incomplete")
-            report.unavailable(("B5", "B7"), "execution_failed:draft_incomplete", step=step)
+            step["execution_errors"] = [error for error in errors if error is not None]
+            report.difference("B5", at, "$", code=step["execution_errors"][0]["code"])
+            reason = "execution_failed:" + ",".join(
+                f"{error['side']}:{error['code']}" for error in step["execution_errors"])
+            report.unavailable(("B5", "B7"), reason, step=step)
             break
         report.compare("B5", at, business_view(docs[0]), business_view(docs[1]), step=step)
         for folder, doc in zip(folders, docs):
@@ -681,9 +708,37 @@ def compare_clients(*, mock_dir: Path, knowledge_dir: Path, out_root: Path,
     return report
 
 
+def _validated_response(raw, source, template) -> dict:
+    """Use Drafter's per-candidate validation; publish only codes and fingerprints."""
+    from recon.drafter import _parse_envelope, _validate_items
+
+    try:
+        envelope = _parse_envelope(raw)
+    except ValueError:
+        return {"schema": False, "error": "schema_failed"}
+    drafts, rejected = _validate_items(envelope.drafts, source, template)
+    validated = []
+    for item in drafts:
+        check = item.check.model_dump(mode="json")
+        validated.append({"item_id": item.item_id, "section": _digest(item.section),
+            "op": item.op, "proposed": _digest(item.proposed), "quote": _digest(item.quote),
+            "check": {key: value if key in {"method", "item_id", "expect_present"} else _digest(value)
+                      for key, value in check.items()}})
+    allowed = set(template.item_ids)
+    unknown = sum(isinstance(item, dict) and item.get("item_id") is not None
+                  and (not isinstance(item["item_id"], str) or item["item_id"] not in allowed)
+                  for item in envelope.drafts)
+    return {"schema": not any(reason == "item_schema" for _, reason in rejected),
+            "count": len(drafts), "operations": sorted({item.op for item in drafts}),
+            "items": sorted({item.item_id for item in drafts if item.item_id in allowed}),
+            "unknown_item": unknown, "checks": sorted({item.check.method for item in drafts}),
+            "target": _digest(template.id), "validated": validated,
+            "rejected": [list(reason) for reason in rejected]}
+
+
 def compare_live_clients(pairs, *, clients=None, max_calls=4) -> dict:
     """Explicit live mode only. Exactly one completion per client and context."""
-    from recon.drafter import AnthropicDraftClient, DraftResult, build_draft_context, _parse_envelope
+    from recon.drafter import AnthropicDraftClient, build_draft_context
     from recon.llm_langchain import LangChainDraftClient
 
     if len(pairs) != 2 or max_calls < 4:
@@ -694,9 +749,9 @@ def compare_live_clients(pairs, *, clients=None, max_calls=4) -> dict:
     # Validate both contexts before any model call.
     contexts = [build_draft_context(source, template,
                 as_of=max(source.effective_from, template.effective_from)) for source, template in pairs]
-    result = {"status": "equal", "calls": 0, "first": None, "pairs": []}
+    result = {"status": "equal", "calls": 0, "first": None, "pairs": [],
+              "adapter_transition": "not_justified_by_current_live_samples"}
     for index, (system, user) in enumerate(contexts):
-        allowed_items = set(pairs[index][1].item_ids)
         summaries = []
         for client in clients:
             result["calls"] += 1
@@ -705,21 +760,11 @@ def compare_live_clients(pairs, *, clients=None, max_calls=4) -> dict:
             except Exception:
                 summaries.append({"schema": False, "error": "client_failed"})
                 continue
-            try:
-                parsed = DraftResult.model_validate(_parse_envelope(raw).model_dump())
-            except ValueError:
-                summaries.append({"schema": False, "error": "schema_failed"})
-                continue
-            summaries.append({"schema": True, "count": len(parsed.drafts),
-                "operations": sorted({d.op for d in parsed.drafts}),
-                "items": sorted({d.item_id for d in parsed.drafts if d.item_id in allowed_items}),
-                "unknown_item": sum(d.item_id is not None and d.item_id not in allowed_items
-                                    for d in parsed.drafts),
-                "checks": sorted({d.check.method for d in parsed.drafts})})
+            summaries.append(_validated_response(raw, *pairs[index]))
         diff = first_difference(*summaries)
         result["pairs"].append({"system": text_hash(system), "user": text_hash(user),
                                 "results": summaries, "path": diff})
-        if diff is not None or not all(s["schema"] for s in summaries):
+        if diff is not None or not all(s["schema"] and not s.get("rejected") for s in summaries):
             result["status"] = "different"
             if result["first"] is None:
                 result["first"] = {"boundary": "B4", "pair": index, "path": diff or "$.schema"}
@@ -748,6 +793,7 @@ def _client_main(args):
             report = compare_clients(mock_dir=mock_dir, knowledge_dir=knowledge_dir,
                                      rules_path=rules_path, out_root=work).to_dict()
             payload = {"mode": "fixed", "cases": [report], "network_calls": 0}
+        payload["adapter_transition"] = "not_justified_by_current_live_samples"
         _atomic_text(destination / "report.json", json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
         _atomic_text(destination / "report.md", "# E8-25 모델 호출부 비교\n\n```json\n" +
                      json.dumps(payload, ensure_ascii=False, indent=2) + "\n```\n")
@@ -756,6 +802,34 @@ def _client_main(args):
         return 2
     print(f"equivalence: {report['status']}")
     return {"equal": 0, "different": 1}.get(report["status"], 2)
+
+
+def _snapshot_sources(path: Path) -> tuple[list[Path], str | None]:
+    try:
+        source = input_path(path)
+    except ValueError:
+        # An absent output observation folder is optional in --case all. Retain
+        # rejection of outside paths and links through the existing output guard.
+        absent = output_path(path)
+        if not absent.exists():
+            return [], "missing_snapshots_path"
+        raise
+    if not source.is_dir():
+        return [], "no_observations"
+    sources = ([source] if any(source.glob("*/manifest.json")) else
+               sorted(p for p in source.iterdir() if p.is_dir() and any(p.glob("*/manifest.json"))))
+    return sources, None if sources else "no_observations"
+
+
+def _comparison_status(reports: list[dict], via: str) -> tuple[str, int]:
+    statuses = {report["status"] for report in reports}
+    if "input_mismatch" in statuses:
+        return "input_mismatch", 2
+    if "different" in statuses:
+        return "different", 1
+    if "not_run" in statuses or via == "snapshot":
+        return "incomplete", 3
+    return "equal", 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -788,33 +862,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         for case in cases:
             sources = [None]
             if case == "S6":
-                source = input_path(args.snapshots)
-                if not source.is_dir():
-                    raise ValueError("missing_snapshots")
-                # Accept either one observation root or a parent of independent roots.
-                sources = ([source] if any(source.glob("*/manifest.json")) else
-                           sorted(p for p in source.iterdir() if p.is_dir() and any(p.glob("*/manifest.json"))))
+                sources, reason = _snapshot_sources(args.snapshots)
                 if not sources:
-                    raise ValueError("missing_snapshots")
+                    if args.case == "S6":
+                        raise ValueError(reason)
+                    skipped = CaseReport("S6", status="not_run", reason=reason,
+                        evidence_role="auxiliary_diagnostic" if args.via == "snapshot" else "primary_comparison")
+                    skipped.unavailable(BOUNDARIES, reason)
+                    reports.append(skipped.to_dict())
+                    continue
             for index, snapshots in enumerate(sources):
                 reports.append(compare_case(case, mock_dir=mock_dir, knowledge_dir=knowledge_dir,
                     out_root=work / f"{case}-{index}", snapshots=snapshots, via=args.via,
                     baseline=ROOT / "out/e825/replay" if case == "S1" else None).to_dict())
+        status, exit_code = _comparison_status(reports, args.via)
         payload = {"via": args.via, "excluded": EXCLUDED_FIELDS, "cases": reports,
+                   "status": status, "evidence_role": "auxiliary_diagnostic" if args.via == "snapshot" else "primary_comparison",
+                   "screen_comparison": {"boundary": "B7", "method": "screen_view", "scope": "view_model"},
+                   "rendering": _rendering_status(),
+                   "acceptance": {"source_comparison": status, "rendering": "not_verified"},
                    "page_rendering": "NOT RUN (#110)", "network_calls": 0}
         _atomic_text(destination / "report.json", json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
         markdown = "# E8-25 입력 소스 비교\n\n```json\n" + json.dumps(payload, ensure_ascii=False, indent=2) + "\n```\n"
         _atomic_text(destination / "report.md", markdown)
     except (ValueError, OSError, TypeError, KeyError) as error:
         import sys
-        code = str(error) if str(error) in {"invalid_path", "missing_snapshots"} else "comparison_failed"
+        code = str(error) if str(error) in {"invalid_path", "missing_snapshots_path", "no_observations"} else "comparison_failed"
         print(code, file=sys.stderr)
         return 2
-    if any(r["status"] == "input_mismatch" for r in reports):
-        print("equivalence: input_mismatch")
-        return 2
-    print("equivalence: different" if any(r["status"] != "equal" for r in reports) else "equivalence: equal")
-    return 1 if any(r["status"] != "equal" for r in reports) else 0
+    print(f"equivalence: {status}")
+    return exit_code
 
 
 if __name__ == "__main__":
