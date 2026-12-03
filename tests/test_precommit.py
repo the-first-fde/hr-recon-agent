@@ -1,5 +1,5 @@
 """E8-30-06: synthetic evidence confirms only supported precommit edits."""
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -127,4 +127,44 @@ def test_rebuild_uses_proposal_template_version(evidence):
     new = template.model_copy(update={'version': 'v2', 'effective_from': date(2026, 2, 11),
                                      'body': template.body + '| ON-14 | abcdefg | HR | original |\n'})
     result = reflect(proposal, KnowledgeBase((source, old, new)), [], {}, instant(11), {})
+    assert result.judgement == '확정' and result.reason is None
+
+
+@pytest.mark.parametrize('peer_text, peer_hits, expected', [
+    ('klmnopqr', 6, False),  # 대상은 2위
+    ('klmnopq', 5, False),   # 공동 1위
+    ('klmnop', 4, False),    # 단독 1위, 차이 1
+    ('klmno', 3, True),      # 단독 1위, 차이 2
+    ('klmn', 2, True),       # 단독 1위, 차이 3
+])
+@pytest.mark.parametrize('op', ['modify', 'remove'])
+def test_unique_top_rank_and_margin(evidence, peer_text, peer_hits, expected, op):
+    source, template = evidence
+    source = source.model_copy(update={'body': 'abcdefg klmnopqr'})
+    template = template.model_copy(update={
+        'body': template.body.replace('| ON-02 | unrelated |', f'| ON-02 | {peer_text} |')})
+    rows = template.body.splitlines()
+    assert freshness.template_source_relevance('', rows[2], source.body, template) == 5
+    assert freshness.template_source_relevance('', rows[3], source.body, template) == peer_hits
+    assert freshness.precommit_confirmed(op, 'ON-01', 'abc', source, template) is expected
+    kb = KnowledgeBase((source, template))
+    proposal, = to_proposals(_KnowledgeLink(source, ()), [draft(op)], kb, [], {}, instant())
+    assert proposal.judgement == ('확정' if expected else '확인 필요')
+    previously_confirmed = proposal.model_copy(update={'judgement': '확정', 'reason': None})
+    rebuilt = reflect(previously_confirmed, kb, [], {}, instant(11), {})
+    assert rebuilt.judgement == proposal.judgement
+    assert rebuilt.reason == proposal.reason
+    assert rebuilt.reflection.status == '남음'
+
+
+def test_rebuild_precommit_uses_kst_day(evidence):
+    from recon.reflection import _rebuild
+
+    source, template = (doc.model_copy(update={'effective_from': date(2026, 2, 11)})
+                        for doc in evidence)
+    kb = KnowledgeBase((source, template))
+    proposal, = to_proposals(_KnowledgeLink(source, ()), [draft()], kb, [], {}, instant(11))
+    proposal = proposal.model_copy(update={'judgement': '확정', 'reason': None})
+    utc = datetime(2026, 2, 10, 16, tzinfo=timezone.utc)
+    result = _rebuild(proposal, proposal.reflection, kb, [], {}, utc)
     assert result.judgement == '확정' and result.reason is None

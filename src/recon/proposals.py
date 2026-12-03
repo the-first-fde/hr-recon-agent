@@ -13,7 +13,8 @@ from recon.drafter import (
     TITLE_FIELD, VERSION_SUMMARY_FIELD, Drafter, DraftItem, row_cells, template_rows,
 )
 from recon.freshness import (
-    DiffImpact, Impact, ImpactCandidate, SignalLink, detect_signals, judge_impacts, retro_targets,
+    ITEM_METADATA_MISSING_REASON, DiffImpact, Impact, ImpactCandidate, SignalLink,
+    detect_signals, judge_impacts, retro_targets,
     precommit_confirmed, template_diff_impacts, unlinked_knowledge,
 )
 from recon.judge import KST
@@ -106,7 +107,7 @@ def to_proposals(signal: SignalLink | _KnowledgeLink, drafts: Sequence[DraftItem
             _LOG.warning("proposal_no_impact")
             continue
         impact = impacts[0]
-        if (impact.reason == '대상 항목 메타데이터 없음 — 후보'
+        if (impact.reason == ITEM_METADATA_MISSING_REASON
                 and precommit_confirmed(draft.op, draft.item_id, draft.quote,
                                         impact.knowledge, template)):
             impact = replace(impact, judgement='확정', reason=None)

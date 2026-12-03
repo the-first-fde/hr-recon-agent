@@ -11,7 +11,8 @@ from pydantic import ValidationError
 
 from recon.drafter import TITLE_FIELD, VERSION_SUMMARY_FIELD, row_cells, template_rows
 from recon.freshness import (
-    DIFF_AMBIGUOUS_REASON, Impact, ImpactCandidate, judge_impacts, precommit_confirmed,
+    DIFF_AMBIGUOUS_REASON, ITEM_METADATA_MISSING_REASON, Impact, ImpactCandidate,
+    judge_impacts, precommit_confirmed,
     retro_targets, template_diff_impacts,
 )
 from recon.judge import KST
@@ -273,6 +274,28 @@ def _retro(proposal, reflection, kb, cases, rules, as_of):
     return [RetroTarget(**vars(result)) for result in retro_targets(impact, cases, rules, kb, as_of)]
 
 
+def _rejudge(proposal, kb, as_of):
+    candidate = ImpactCandidate(
+        proposal.source.doc_id, proposal.source.version, proposal.target.doc_id,
+        proposal.target.item_id, proposal.target.section, proposal.op, 'candidate',
+        tuple(proposal.evidence_refs))
+    impacts = judge_impacts([candidate], kb, as_of)
+    if not impacts:
+        return '확인 필요', '영향 판정 근거 지식 판을 관측할 수 없음'
+    impact = impacts[0]
+    if impact.reason != ITEM_METADATA_MISSING_REASON:
+        return impact.judgement, impact.reason
+    try:
+        template = kb.version(proposal.target.doc_id, proposal.target.version,
+                              as_of.astimezone(KST).date())
+    except KnowledgeError:
+        return impact.judgement, impact.reason
+    if precommit_confirmed(proposal.op, proposal.target.item_id, proposal.quote,
+                           impact.knowledge, template):
+        return '확정', None
+    return impact.judgement, impact.reason
+
+
 def _rebuild(proposal, reflection, kb, cases, rules, as_of):
     data = proposal.model_dump()
     try:
@@ -287,25 +310,8 @@ def _rebuild(proposal, reflection, kb, cases, rules, as_of):
     if reflection.status == '반영됨' and proposal.reason != DIFF_AMBIGUOUS_REASON:
         data.update(judgement='확정', reason=None)
     elif proposal.judgement == '확정':
-        candidate = ImpactCandidate(
-            proposal.source.doc_id, proposal.source.version, proposal.target.doc_id,
-            proposal.target.item_id, proposal.target.section, proposal.op, 'candidate',
-            tuple(proposal.evidence_refs))
-        impacts = judge_impacts([candidate], kb, as_of)
-        if impacts:
-            data.update(judgement=impacts[0].judgement, reason=impacts[0].reason)
-            if impacts[0].reason == '대상 항목 메타데이터 없음 — 후보':
-                try:
-                    template = kb.version(proposal.target.doc_id, proposal.target.version,
-                                          as_of.date())
-                except KnowledgeError:
-                    pass
-                else:
-                    if precommit_confirmed(proposal.op, proposal.target.item_id, proposal.quote,
-                                           impacts[0].knowledge, template):
-                        data.update(judgement='확정', reason=None)
-        else:
-            data.update(judgement='확인 필요', reason='영향 판정 근거 지식 판을 관측할 수 없음')
+        judgement, reason = _rejudge(proposal, kb, as_of)
+        data.update(judgement=judgement, reason=reason)
     return ChangeProposal.model_validate(data)
 
 
