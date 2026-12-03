@@ -5,8 +5,11 @@ import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Annotated
 
-from pydantic import ValidationError
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 
 from recon.context import ContextError
 from recon.drafter import (
@@ -29,9 +32,83 @@ from recon.reflection import known_decisions, reflect
 
 TARGET_DOCS: dict[str, tuple[str, str]] = {
     "onboarding-checklist": ("온보딩 체크리스트 양식", "인사 담당자"),
+    "onboarding-page-template": ("온보딩 페이지 양식", "인사 담당자"),
 }
 _LOG = logging.getLogger(__name__)
 DIFF_ADD_ANCHOR_BASE = 1000
+DERIVED_DOCS_PATH = Path(__file__).resolve().parents[2] / 'rules' / 'derived_docs.yaml'
+_Nonblank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+_ItemId = Annotated[str, StringConstraints(pattern=r'^ON-\d{2}$')]
+
+
+class DerivedDoc(BaseModel):
+    """본문 없이 체크리스트 연결 관계만 보관하는 파생 문서 메타데이터."""
+
+    model_config = ConfigDict(extra='forbid', strict=True)
+    doc_id: Annotated[str, StringConstraints(pattern=r'^[A-Za-z0-9][A-Za-z0-9._-]*$')]
+    title: _Nonblank
+    owner: _Nonblank
+    items: list[_ItemId] = Field(min_length=1)
+    source: _Nonblank
+
+
+class _DerivedDocs(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    docs: list[DerivedDoc]
+
+    @model_validator(mode='after')
+    def _unique(self):
+        ids = [doc.doc_id for doc in self.docs]
+        if len(ids) != len(set(ids)) or 'onboarding-checklist' in ids:
+            raise ValueError('invalid derived document IDs')
+        return self
+
+
+def load_derived_docs(path: Path | None = None) -> tuple[DerivedDoc, ...]:
+    """계보 실패는 본문이나 오류 입력을 노출하지 않고 파생 제안만 중단한다."""
+    path = path if path is not None else DERIVED_DOCS_PATH
+    try:
+        # 상위 경로는 정규화하되 파일 자체의 심링크는 거부한다.
+        if path.is_symlink() or not path.resolve().is_relative_to(path.parent.resolve()):
+            raise ValueError('derived registry outside allowed directory')
+        data = yaml.safe_load(path.read_text(encoding='utf-8'))
+        return tuple(_DerivedDocs.model_validate(data).docs)
+    except (OSError, UnicodeError, yaml.YAMLError, ValueError, RuntimeError):
+        _LOG.warning('derived_docs_unavailable')
+        return ()
+
+
+def _derived_proposals(proposals, registry):
+    for doc in registry:
+        groups = {}
+        for proposal in proposals:
+            if proposal.target.doc_id != 'onboarding-checklist' or proposal.judgement != '확정':
+                continue
+            item = (proposal.reflection.new_item_id if proposal.op == 'add'
+                    else proposal.target.item_id)
+            if item in doc.items:
+                groups.setdefault(_source_key(proposal.source), []).append(proposal)
+        for key in sorted(groups):
+            parents = groups[key]
+            source = parents[0].source
+            items = ' · '.join(sorted(set(doc.items)))
+            current = f'체크리스트 연결 항목 {items}을 담는 파생 문서이며 원본 본문은 제공되지 않음.'
+            proposed = f'체크리스트 연결 항목 {items}의 변경 사항을 확인하고 {doc.owner}가 문서 반영 여부를 확인하세요.'
+            yield ChangeProposal(
+                proposal_id=make_proposal_id(doc.doc_id, source, 'part-1', 'modify'),
+                signal_id=None, source=source,
+                target=Target(doc_id=doc.doc_id, title=doc.title, owner=doc.owner,
+                              version=None, item_id=None, section='체크리스트 연결 항목'),
+                op='modify', current=current, proposed=proposed,
+                check=ReflectionCheck(method='text', item_id=None, expect_present=None,
+                                      keywords=[], fields={}, version=None, text=proposed),
+                evidence_refs=sorted({f'kms:{source.doc_id}@{source.version}',
+                                      f'rules:derived_docs.yaml#{doc.doc_id}',
+                                      *(p.proposal_id for p in parents)}),
+                quote=None, judgement='확인 필요',
+                reason=f'원본 본문이 없어 내용 대조 불가 — {doc.owner} 확인', retro=[],
+                reflection=Reflection(status='남음', checked_on=None, observed_version=None,
+                                      observed=None, new_item_id=None, reason=None, decision=None))
 
 
 @dataclass(frozen=True)
@@ -221,6 +298,19 @@ def _diff_proposals(impacts: Sequence[DiffImpact], claimed: set[tuple[str, str, 
     return tuple(proposals)
 
 
+def _reflect_derived(reflected, registry, raw_decisions, kb, cases, rules, as_of):
+    for proposal in _derived_proposals(tuple(reflected.values()), registry):
+        previous = reflected.get(proposal.proposal_id)
+        if previous is not None:
+            proposal = ChangeProposal.model_validate(proposal.model_dump() | {
+                'reflection': previous.reflection,
+                'evidence_refs': sorted(set(previous.evidence_refs) | set(proposal.evidence_refs))})
+        derived_decisions = {proposal.proposal_id: raw_decisions[proposal.proposal_id]} \
+            if proposal.proposal_id in raw_decisions else {}
+        reflected[proposal.proposal_id] = reflect(
+            proposal, kb, cases, rules, as_of, derived_decisions)
+
+
 def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
                     prev: FreshnessFile | None, drafter: Drafter | None,
                     runner: str, rules_version: str,
@@ -229,6 +319,8 @@ def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
     as_of = as_of.astimezone(KST)
+    registry = load_derived_docs() if drafter is not None else ()
+    target_ids = set(TARGET_DOCS) | {doc.doc_id for doc in registry}
     cases = collector.cases(as_of)
     events = {}
     for case in cases:
@@ -256,7 +348,7 @@ def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
     since = min(previous_day + timedelta(days=1), day) if previous_day is not None else day
     for doc in unlinked_knowledge(kb, links, as_of, since=since):
         # 대상 문서의 새 판은 변경 원본이 아니라 반영 확인 대상이다.
-        if doc.id in TARGET_DOCS or (doc.id, doc.version) in attempted:
+        if doc.id in target_ids or (doc.id, doc.version) in attempted:
             continue
         link = _KnowledgeLink(doc, (f"kms:{doc.id}@{doc.version}",))
         for proposal in _new_proposals(link, kb, cases, rules, as_of, drafter):
@@ -270,9 +362,12 @@ def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
         for proposal in _diff_proposals(template_diff_impacts(kb, as_of), claimed,
                                         kb, cases, rules, as_of):
             proposals.setdefault(proposal.proposal_id, proposal)
-    selected_decisions = known_decisions(raw_decisions, proposals)
+    selected_decisions = {pid: decision for pid, decision in raw_decisions.items()
+                          if pid in proposals}
     reflected = {p.proposal_id: reflect(p, kb, cases, rules, as_of, selected_decisions)
                  for p in proposals.values()}
+    _reflect_derived(reflected, registry, raw_decisions, kb, cases, rules, as_of)
+    known_decisions(raw_decisions, reflected)
     if not signals and not reflected:
         return None
     ordered_proposals = sorted(reflected.values(), key=lambda p: p.proposal_id)

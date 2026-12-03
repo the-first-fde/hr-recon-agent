@@ -307,6 +307,12 @@ def _rebuild(proposal, reflection, kb, cases, rules, as_of):
             'new_item_id': None, 'decision': None})
         retro = proposal.retro
     data.update(reflection=reflection, retro=retro)
+    if (proposal.target.version is None and proposal.target.item_id is None
+            and f'rules:derived_docs.yaml#{proposal.target.doc_id}' in proposal.evidence_refs):
+        # 계보는 내용 대조 근거가 아니다. 관측 결과와 영향 판단은 분리한다.
+        data.update(judgement='확인 필요',
+                    reason=f'원본 본문이 없어 내용 대조 불가 — {proposal.target.owner} 확인')
+        return ChangeProposal.model_validate(data)
     if reflection.status == '반영됨' and proposal.reason != DIFF_AMBIGUOUS_REASON:
         data.update(judgement='확정', reason=None)
     elif proposal.judgement == '확정':
