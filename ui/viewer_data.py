@@ -20,7 +20,7 @@ from recon.output import (OUT_MISMATCHES, OUT_STATUSES, Bundle, CaseStatus, Item
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_PATH = ROOT / "docs" / "samples" / "status.sample.json"
 REPLAY_ROOT = ROOT / "out" / "replay"     # 판정기별 폴더: out/replay/<runner>/ (07 2절)
-RUNNER_ORDER = ("pipeline", "baseline")
+RUNNER_ORDER = ("pipeline", "baseline", "notion-live", "notion-live-normal")
 SCORE_PATH = ROOT / "out" / "score.json"
 # 뷰어가 읽어도 되는 폴더. 이 밖의 경로는 --file 로 줘도 열지 않는다 (경로 조작 방지, SonarQube S8707)
 ALLOWED_DIRS: tuple[Path, ...] = (ROOT / "out", ROOT / "docs" / "samples")

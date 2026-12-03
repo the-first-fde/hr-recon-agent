@@ -2,6 +2,8 @@
 data/raw/*
 data/mock/*
 data/mock_normal/*
+data/mock_notion/*
+data/mock_normal_notion/*
 data/ground_truth/*
 data/knowledge/*
 !data/README.md
