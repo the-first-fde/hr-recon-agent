@@ -318,16 +318,16 @@ def test_review_nfd_and_nfc_are_equivalent():
     assert freshness.template_source_relevance(text, nfd, text, baseline) == 0
 
 
-def test_review_pending_draft_add_and_diff_add_coexist_safely():
+def test_review_diff_self_claim_does_not_block_pending_add_cleanup():
     source = doc('synthetic-policy', 'p1', 11, SOURCE)
     draft = DraftItem(item_id=None, section='Alpha', op='add', proposed='security', quote=None,
                       check=check('new_item', keywords=['security']))
     result = build(knowledge(source), StubDrafter((draft,)))
     adds = [p for p in result.proposals if p.op == 'add']
-    assert len(adds) == 2
-    pending = next(p for p in adds if p.proposal_id.endswith('/new-1/add'))
-    confirmed = next(p for p in adds if p.proposal_id.endswith('/new-1003/add'))
-    assert pending.judgement == '확인 필요' and pending.reflection.new_item_id is None
+    assert len(adds) == 1
+    assert not any(p.proposal_id.endswith('/new-1/add') for p in result.proposals)
+    confirmed, = adds
+    assert confirmed.proposal_id.endswith('/new-1003/add')
     assert confirmed.judgement == '확정' and confirmed.reflection.new_item_id == 'ON-03'
 
 
