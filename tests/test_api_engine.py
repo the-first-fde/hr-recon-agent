@@ -243,7 +243,7 @@ def test_in_process_endpoint_smoke_on_synthetic_inputs(inputs):
     populate_case(root, data)
     client = TestClient(create_app(ApiEngine(root=root, data_root=data)), base_url='http://127.0.0.1')
     assert client.get('/api/health').json()['status'] == 'ok'
-    assert len(client.get('/api/runners').json()) == 5
+    assert len(client.get('/api/runners').json()) == 6
     doc = StatusFile.model_validate(client.get('/api/status?runner=pipeline&date=2026-09-03').json())
     assert doc.cases[0].items[0].status == '완료'
     pair = client.get('/api/compare?date=2026-09-03').json()
@@ -273,7 +273,8 @@ def test_new_code_text_io_and_no_shell_or_symlink_creation():
     names = ('src/recon/api.py', 'src/recon/api_engine.py', 'ui/api_client.py',
              'ui/app.py', 'ui/status_page.py', 'ui/freshness_page.py', 'ui/compare_page.py',
              'ui/viewer_data.py', 'ui/freshness_data.py', 'ui/compare_data.py',
-             'tests/test_api.py', 'tests/test_api_engine.py', 'tests/test_api_review.py', 'tests/test_ui_api_client.py')
+             'tests/test_api.py', 'tests/test_api_engine.py', 'tests/test_api_review.py', 'tests/test_ui_api_client.py',
+             'tests/test_api_multi_case.py')
     for name in names:
         tree = ast.parse((root / name).read_text(encoding='utf-8'))
         for node in ast.walk(tree):

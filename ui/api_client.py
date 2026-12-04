@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from recon.output import FreshnessFile, StatusFile
 
 BASE_URL = 'http://127.0.0.1:8000'
+RUNNER_LABELS = {'notion-live-all': 'Notion 시연 · 입사자 전체'}
 
 
 class ApiClientError(ValueError):
@@ -96,8 +97,11 @@ def get_runners() -> list[dict]:
         for runner in value:
             if not isinstance(runner['name'], str) or type(runner['available']) is not bool:
                 raise ValueError
-            date.fromisoformat(runner['from'])
-            date.fromisoformat(runner['to'])
+            if runner['dates']:
+                date.fromisoformat(runner['from'])
+                date.fromisoformat(runner['to'])
+            if type(runner.get('supports_freshness', True)) is not bool:
+                raise ValueError
             for day in runner['dates'] + runner['snapshot_dates']:
                 date.fromisoformat(day)
         return value
@@ -117,11 +121,16 @@ def choose_request(widget, *, freshness=False, compare=False):
     """Display only the server's runner/date choices; no engine logic in the UI."""
     widget.caption('첫 요청은 기간 전체를 판정하므로 시간이 걸릴 수 있습니다.')
     runners = get_runners()
+    if freshness:
+        runners = [r for r in runners if r.get('supports_freshness', True)]
+    if not runners:
+        raise ApiClientError('고를 수 있는 판정기가 없습니다.')
     if compare:
         info = next(r for r in runners if r['name'] == 'pipeline')
     else:
         names = [r['name'] for r in runners]
-        name = widget.selectbox('판정기', names, key='api_runner')
+        name = widget.selectbox('판정기', names, key='api_runner',
+                                format_func=lambda value: RUNNER_LABELS.get(value, value))
         info = next(r for r in runners if r['name'] == name)
     live_freshness = freshness and info['name'].startswith('notion-live')
     dates = info['snapshot_dates'] if live_freshness else info['dates']
