@@ -22,7 +22,7 @@ from recon.output import ReflectionCheck, normalize_text
 
 TITLE_FIELD = "항목"
 VERSION_SUMMARY_FIELD = "이 판 내용(변경기록 요약)"
-PROMPT_VERSION = "draft_change.v4"
+PROMPT_VERSION = "draft_change.v5"
 KEYWORD_MAX_CHARS = 12
 DRAFT_MODEL = "claude-sonnet-5-5"
 DRAFT_MAX_TOKENS = 4096

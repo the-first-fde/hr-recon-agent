@@ -129,7 +129,7 @@ def test_drafter_success_metadata(kb):
     outcome = Drafter(client, max_attempts=2).draft(
         kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0])
     assert len(outcome.drafts) == 1 and outcome.attempts == 1
-    assert outcome.model == client.model and outcome.prompt_version == "draft_change.v4"
+    assert outcome.model == client.model and outcome.prompt_version == "draft_change.v5"
 
 
 def test_cache_roundtrip_miss_and_model_isolation(tmp_path):
@@ -145,7 +145,7 @@ def test_cache_roundtrip_miss_and_model_isolation(tmp_path):
     with pytest.raises(LookupError):
         CachedClient(None, directory, model="other").complete("system", "user")
     metadata = json.loads(next(directory.glob("*.json")).read_text(encoding="utf-8"))
-    assert metadata["model"] == client.model and metadata["prompt_version"] == "draft_change.v4"
+    assert metadata["model"] == client.model and metadata["prompt_version"] == "draft_change.v5"
     assert "user" not in metadata and "system" not in metadata
 
 
@@ -414,7 +414,7 @@ def test_r3_prompt_v4_few_shots_are_in_s2_and_validate(kb):
     from pathlib import Path
     source, template = kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0]
     system, user = build_draft_context(source, template)
-    assert module.PROMPT_VERSION == "draft_change.v4"
+    assert module.PROMPT_VERSION == "draft_change.v5"
     assert "코드 펜스 없이 JSON 객체 하나만" in system
     examples = json.loads(user.split("[S2: Few-shot Examples]\n", 1)[1].split("\n\n[S4:", 1)[0])
     assert len(examples) == 2
@@ -626,7 +626,7 @@ def test_v4_prompt_changes_only_approved_sentences():
     from pathlib import Path
     import recon.drafter as module
     prompt_dir = Path(module.__file__).resolve().parents[2] / "prompts"
-    assert module.PROMPT_VERSION == "draft_change.v4"
+    assert module.PROMPT_VERSION == "draft_change.v5"
     for version in (1, 2, 3, 4):
         assert (prompt_dir / f"draft_change.v{version}.md").is_file()
     previous = (prompt_dir / "draft_change.v3.md").read_text(encoding="utf-8")
@@ -675,7 +675,7 @@ def test_v4_cache_misses_v3_key_and_metadata(tmp_path, monkeypatch):
     cached.complete("system", "user")
     current_path, = set(directory.glob("*.json")) - {legacy_path}
     metadata = json.loads(current_path.read_text(encoding="utf-8"))
-    assert metadata["prompt_version"] == "draft_change.v4"
+    assert metadata["prompt_version"] == "draft_change.v5"
     assert offline.complete("system", "user") == inner.response
     metadata["prompt_version"] = "draft_change.v3"
     current_path.write_text(json.dumps(metadata), encoding="utf-8")
