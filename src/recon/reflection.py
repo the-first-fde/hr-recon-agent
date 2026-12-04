@@ -189,17 +189,24 @@ def _field_check(proposal: ChangeProposal, kb: KnowledgeBase, day: date,
     if cells is None or set(check.fields) - cells.keys():
         return _result(day, template, status='확인 필요', reason='대상 행 또는 열 없음')
     observed = '\n'.join(f'{key}: {cells[key]}' for key in check.fields)
-    matches = [normalize_text(value) == normalize_text(cells[key])
-               if check.method == 'field_values' else normalize_text(value) in normalize_text(cells[key])
-               for key, value in check.fields.items()]
-    if all(matches):
-        return _result(day, template, status='반영됨', observed=observed)
+    def matches(row):
+        return all(normalize_text(value) == normalize_text(row[key])
+                   if check.method == 'field_values' else normalize_text(value) in normalize_text(row[key])
+                   for key, value in check.fields.items())
+
+    old = None
+    old_cells = None
     if proposal.op == 'modify':
         try:
             old = _baseline(proposal, kb, day)
         except KnowledgeError:
-            old = None
+            pass
         old_cells = row_cells(old, check.item_id) if old is not None else None
+    baseline_matches = (old_cells is not None and not (set(check.fields) - old_cells.keys())
+                        and matches(old_cells))
+    if matches(cells) and not baseline_matches:
+        return _result(day, template, status='반영됨', observed=observed)
+    if proposal.op == 'modify':
         if (old is not None and template.effective_from > old.effective_from
                 and old_cells is not None and not (set(check.fields) - old_cells.keys())
                 and all(_field_changed(old_cells, cells, key) for key in check.fields)):

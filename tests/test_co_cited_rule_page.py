@@ -133,7 +133,7 @@ def test_additional_parent_updates_evidence_without_duplicates():
     first = run(kb, [parent])
     extra = checklist('ON-46')
     kb = KnowledgeBase(tuple(d.model_copy(update={
-        'body': d.body + f'| ON-46 | Setup | HR | safer setup | Synthetic source guidance · {RULE_TITLE} |\n',
+        'body': d.body + f'| ON-46 | Setup | HR | {"original" if d.version == "v1" else "safer setup"} | Synthetic source guidance · {RULE_TITLE} |\n',
         'item_ids': (*d.item_ids, 'ON-46')}) if d.id == 'onboarding-checklist' else d for d in kb.docs))
     second = run(kb, [], previous=snapshot(first.proposals + [extra]))
     p, = companions(second)
@@ -198,7 +198,7 @@ def test_rejected_parent_is_excluded_from_mixed_evidence(carry):
     kb, parent = fixture()
     other = checklist('ON-46')
     kb = KnowledgeBase(tuple(d.model_copy(update={
-        'body': d.body + f'| ON-46 | Setup | HR | safer setup | Synthetic source guidance · {RULE_TITLE} |\n',
+        'body': d.body + f'| ON-46 | Setup | HR | {"original" if d.version == "v1" else "safer setup"} | Synthetic source guidance · {RULE_TITLE} |\n',
         'item_ids': (*d.item_ids, 'ON-46')}) if d.id == 'onboarding-checklist' else d for d in kb.docs))
     previous = run(kb, [parent, other]) if carry else None
     result = run(kb, [parent, other], previous=previous,
