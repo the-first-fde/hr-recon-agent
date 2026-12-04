@@ -33,6 +33,7 @@ ADR-005 가 웹 서버 + API 를 버린 이유는 「ADR-003 과 맞지 않음�
     - **새로고침 (비용이 드는 단계, 명시적 실행)**: 사람이 명령으로 돌린다. 온보딩 상태는 실조회 반영 입력(`eval/notion_replay_input.py` → `data/mock_notion` · `data/mock_normal_notion`, E8-29), 자료 최신화는 허용 목록 문서 스냅샷(`scripts/fetch_notion.py` → `out/notion/snapshots`, E8-20)을 만들고, 그 스냅샷으로 초안 응답을 저장소에 채운다. 모두 읽기 전용이다.
     - **조회 (API, 비용 0)**: 가장 최근 스냅샷과 저장된 초안 응답으로 판정해 돌려준다. 응답에 스냅샷 시각이 보인다(기존 `as_of` · 지식 판 필드). 새 문서인데 저장 응답이 없으면 초안 없이 판정하고 `/api/health` 에 「새로고침 필요」를 적는다.
     - Notion 에는 쓰지 않는다 (ADR-006 · CLAUDE.md 7). 허용 목록 · 개인정보 칸 제외는 기존 `notion` 모듈 규칙을 그대로 쓴다.
+    - **입사자 전체 보기 (`notion-live-all`, E8-32, 2026-12-04 사용자 승인)**: 시연 환경의 입사자 여러 명을 온보딩 상태 응답 하나로 준다. 입력 폴더(`mock_notion` · `mock_normal_notion`)마다 기존 엔진으로 따로 판정하고, `StatusFile` 의 `cases` 만 이어 붙인다. 판정 · 계약 모델은 그대로다. 입력을 한 폴더로 합치지 않는 까닭은 입사자 표시가 없는 이벤트가 모든 입사자에게 붙기 때문이다. 기준 시각 · 규칙 판이 다르거나 입사자 ID 가 겹치거나 입력이 하나라도 없으면 묶지 않고 오류를 준다. 자료 최신화는 이 판정기에서 주지 않는다.
 10. **세 OS 에서 같은 명령으로 뜬다.** 셸 스크립트 없이 `python -m` 진입점 하나로 실행하고, 텍스트 입출력은 UTF-8 을 명시한다.
 
 ## 모양 (스켈레톤)
@@ -40,7 +41,7 @@ ADR-005 가 웹 서버 + API 를 버린 이유는 「ADR-003 과 맞지 않음�
 | 엔드포인트 | 응답 | 책임 |
 |---|---|---|
 | `GET /api/health` | 상태 · 엔진 판(규칙 · 지식 판) | 화면이 서버 연결과 판을 확인 |
-| `GET /api/runners` | 고를 수 있는 판정기 · 날짜 범위 · notion-live 스냅샷 시각 | 서버가 정한 목록만 노출 (`pipeline` · `baseline` · `normal` · `notion-live` · `notion-live-normal`) |
+| `GET /api/runners` | 고를 수 있는 판정기 · 날짜 범위 · notion-live 스냅샷 시각 | 서버가 정한 목록만 노출 (`pipeline` · `baseline` · `normal` · `notion-live` · `notion-live-normal` · `notion-live-all`) |
 | `GET /api/status?runner=&date=` | `StatusFile` | 그날 온보딩 상태 판정 결과 |
 | `GET /api/freshness?runner=&date=` | `FreshnessFile` | 그날 자료 최신화 대사 결과 |
 | `GET /api/compare?date=` | `StatusFile` 두 개 (데이터팩 사례 · 정상 비교) | 시연 모드 나란히 보기 입력 |
@@ -79,3 +80,4 @@ ADR-005 가 웹 서버 + API 를 버린 이유는 「ADR-003 과 맞지 않음�
 3. 초안 저장 응답이 없을 때: 초안 없이 판정하고 `/api/health` 에만 적는다. 계약 모델에 새 필드를 만들지 않는다.
 4. 캐시 저장소: 지금은 파일 + 메모리. 추가 스택은 필요해질 때 검토 (결정 7, 비용 최소).
 5. 인증 토큰: 넣지 않는다. 같은 PC 다른 사용자 문제는 알려진 위험으로 적는다.
+6. 여러 입사자 (E8-32): `notion-live-all` 을 더한다. 온보딩 상태만, 기존 한 사람씩 보는 판정기는 남긴다 (결정 9).
