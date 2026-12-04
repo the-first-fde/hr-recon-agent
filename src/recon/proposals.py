@@ -40,6 +40,7 @@ TARGET_DOCS: dict[str, tuple[str, str]] = {
 }
 _LOG = logging.getLogger(__name__)
 DIFF_ADD_ANCHOR_BASE = 1000
+MIN_DUPLICATE_ADD_KEYWORD_LENGTH = 4
 DERIVED_DOCS_PATH = Path(__file__).resolve().parents[2] / 'rules' / 'derived_docs.yaml'
 _Nonblank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 _ItemId = Annotated[str, StringConstraints(pattern=r'^ON-\d{2}$')]
@@ -342,6 +343,37 @@ def _supersede_drafts(proposals: dict[str, ChangeProposal], kb: KnowledgeBase,
     return kept
 
 
+def _merge_duplicate_draft_adds(proposals: dict[str, ChangeProposal],
+                                protected: set[str]) -> dict[str, ChangeProposal]:
+    """같은 원본·구역에서 핵심어가 상대 문구에 포함되는 A를 남긴다."""
+    candidates = {pid: p for pid, p in proposals.items()
+                  if p.target.doc_id == 'onboarding-checklist' and p.op == 'add'
+                  and p.judgement == '확인 필요' and p.check.method == 'new_item'
+                  and p.reflection.status != '반영하지 않음'
+                  and p.reflection.decision is None and pid not in protected}
+    edges = {pid: set() for pid in candidates}
+    for aid, a in candidates.items():
+        keywords = tuple(normalize_text(word) for word in a.check.keywords)
+        if sum(len(word) for word in keywords) < MIN_DUPLICATE_ADD_KEYWORD_LENGTH:
+            continue
+        for bid, b in candidates.items():
+            if (aid != bid and _source_key(a.source) == _source_key(b.source)
+                    and a.target.section == b.target.section and b.proposed is not None
+                    and all(word in normalize_text(b.proposed) for word in keywords)):
+                edges[aid].add(bid)
+    remaining, removed = set(candidates), set()
+    while remaining:
+        roots = [pid for pid in remaining
+                 if not any(pid in edges[other] for other in remaining if other != pid)]
+        chosen = min(roots or remaining)
+        duplicates = edges[chosen] & remaining
+        remaining -= duplicates | {chosen}
+        removed.update(duplicates)
+    for pid in sorted(removed):
+        _LOG.info('draft_superseded proposal_id=%s reason=duplicate_draft_add', pid)
+    return {pid: p for pid, p in proposals.items() if pid not in removed}
+
+
 def _claimed(proposal: ChangeProposal) -> tuple[str, str, str | None, str]:
     item = proposal.reflection.new_item_id if proposal.op == 'add' else proposal.target.item_id
     return (proposal.source.doc_id, proposal.source.version, item, proposal.op)
@@ -581,6 +613,7 @@ def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
         # 대체 가능성으로 보류한 삭제는 낮추기 전 확정의 보호를 유지한다.
         or p.reason == REPLACEMENT_REASON or p.reflection.decision is not None}
     reflected = _supersede_drafts(reflected, kb, as_of, diff_impacts, protected)
+    reflected = _merge_duplicate_draft_adds(reflected, protected)
     reflected = {p.proposal_id: p for p in guard_remove_replacements(
         reflected.values(), kb, as_of)}
     _reflect_derived(reflected, registry, raw_decisions, kb, cases, rules, as_of)
