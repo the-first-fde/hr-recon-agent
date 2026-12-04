@@ -238,6 +238,108 @@ def _source_key(knowledge: KnowledgeRef | None) -> tuple[str, str] | None:
     return (knowledge.doc_id, knowledge.version) if knowledge else None
 
 
+def _confirmed_draft_sources(kb: KnowledgeBase, day: date,
+                             impacts: Sequence[DiffImpact]) -> dict[tuple[str, str], dict[str, str]]:
+    confirmed: dict[tuple[str, str], dict[str, str]] = {}
+    for impact in impacts:
+        if impact.judgement != '확정':
+            continue
+        try:
+            new = kb.version('onboarding-checklist', impact.change.new_version, day)
+        except KnowledgeError:
+            _LOG.debug('draft_supersede_version_unavailable')
+            continue
+        if new.effective_from >= impact.source.effective_from:
+            additions = confirmed.setdefault((impact.source.id, impact.source.version), {})
+            if impact.change.op == 'add':
+                additions[impact.change.item_id] = unicodedata.normalize(
+                    'NFC', template_rows(new).get(impact.change.item_id, ''))
+    return confirmed
+
+
+def _draft_changed_rows(kb: KnowledgeBase, day: date) -> list[tuple[date, set[str]]]:
+    try:
+        versions = sorted((doc for doc in kb.get('onboarding-checklist')
+                           if doc.effective_from <= day), key=lambda doc: doc.effective_from)
+    except (KeyError, KnowledgeError):
+        return []
+    changes = []
+    for old, new in zip(versions, versions[1:]):
+        before, after = ({item: ' '.join(unicodedata.normalize('NFC', row).split())
+                          for item, row in template_rows(doc).items()} for doc in (old, new))
+        changed = set(old.item_ids) ^ set(new.item_ids)
+        changed.update(item for item in before.keys() & after.keys() if before[item] != after[item])
+        changes.append((new.effective_from, changed))
+    return changes
+
+
+def _draft_claimed_items(proposals: dict[str, ChangeProposal]) -> set[str]:
+    claimed: set[str] = set()
+    for proposal in proposals.values():
+        item = proposal.reflection.new_item_id
+        if proposal.target.doc_id != 'onboarding-checklist' or item is None:
+            continue
+        anchor = f'new-{DIFF_ADD_ANCHOR_BASE + int(item.split("-")[1])}'
+        diff_id = make_proposal_id(proposal.target.doc_id, proposal.source, anchor, 'add')
+        if proposal.proposal_id != diff_id:
+            claimed.add(item)
+    return claimed
+
+
+def _counted_draft_adds(candidates: dict[str, ChangeProposal],
+                        confirmed: dict[tuple[str, str], dict[str, str]],
+                        proposals: dict[str, ChangeProposal]) -> set[str]:
+    """미점유 새 항목 수가 겹치는 후보 수 이상인 원본만 후보를 모두 정리한다."""
+    claimed = _draft_claimed_items(proposals)
+    available: dict[tuple[str, str], dict[str, str]] = {
+        source: {item: row for item, row in additions.items() if item not in claimed}
+        for source, additions in confirmed.items()}
+    overlapping: dict[tuple[str, str], set[str]] = {}
+    for pid, proposal in candidates.items():
+        if proposal.op != 'add':
+            continue
+        source = _source_key(proposal.source)
+        keywords = {unicodedata.normalize('NFC', word) for word in proposal.check.keywords if word}
+        if any(word in row for row in available[source].values() for word in keywords):
+            overlapping.setdefault(source, set()).add(pid)
+    removed: set[str] = set()
+    for source, drafts in overlapping.items():
+        if len(available[source]) >= len(drafts):
+            removed.update(drafts)
+    return removed
+
+
+def _supersede_drafts(proposals: dict[str, ChangeProposal], kb: KnowledgeBase,
+                      as_of: datetime, impacts: Sequence[DiffImpact],
+                      protected: set[str]) -> dict[str, ChangeProposal]:
+    """관측한 새 판이 정리한 미결정 체크리스트 후보만 제외한다."""
+    confirmed = _confirmed_draft_sources(kb, as_of.date(), impacts)
+    if not confirmed:
+        return proposals
+    changes = _draft_changed_rows(kb, as_of.date())
+    candidates: dict[str, ChangeProposal] = {
+        pid: p for pid, p in proposals.items()
+        if _source_key(p.source) in confirmed and p.target.doc_id == 'onboarding-checklist'
+        and p.judgement == '확인 필요' and p.reflection.status != '반영하지 않음'
+        and p.reflection.decision is None and pid not in protected}
+    removable_adds = _counted_draft_adds(candidates, confirmed, proposals)
+    kept: dict[str, ChangeProposal] = {}
+    for pid, proposal in proposals.items():
+        reason = None
+        if pid in removable_adds:
+            reason = 'duplicate_add'
+        elif (pid in candidates and proposal.op in {'modify', 'remove'}
+              and proposal.target.item_id is not None
+              and not any(proposal.target.item_id in items for start, items in changes
+                          if start >= proposal.source.effective_from)):
+            reason = 'row_unchanged'
+        if reason is None:
+            kept[pid] = proposal
+        else:
+            _LOG.info('draft_superseded proposal_id=%s reason=%s', pid, reason)
+    return kept
+
+
 def _claimed(proposal: ChangeProposal) -> tuple[str, str, str | None, str]:
     item = proposal.reflection.new_item_id if proposal.op == 'add' else proposal.target.item_id
     return (proposal.source.doc_id, proposal.source.version, item, proposal.op)
@@ -459,17 +561,23 @@ def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
             proposals.setdefault(proposal.proposal_id, proposal)
     raw_decisions = decisions if decisions is not None else {}
     ordered_signals = sorted(signals.values(), key=lambda s: (s.ts, s.signal_id))
+    diff_impacts = template_diff_impacts(kb, as_of)
     # Position discovery needs observation, while decisions are applied to the final ID set.
     observed = [reflect(p, kb, cases, rules, as_of, {}) for p in proposals.values()]
     if drafter is not None:
         claimed = {_claimed(p) for p in observed}
-        for proposal in _diff_proposals(template_diff_impacts(kb, as_of), claimed,
+        for proposal in _diff_proposals(diff_impacts, claimed,
                                         kb, cases, rules, as_of):
             proposals.setdefault(proposal.proposal_id, proposal)
     selected_decisions = {pid: decision for pid, decision in raw_decisions.items()
                           if pid in proposals}
     reflected = {p.proposal_id: reflect(p, kb, cases, rules, as_of, selected_decisions)
                  for p in proposals.values()}
+    protected = set(raw_decisions) | {
+        p.proposal_id for p in proposals.values()
+        if p.judgement == '확정' or p.reflection.status == '반영하지 않음'
+        or p.reflection.decision is not None}
+    reflected = _supersede_drafts(reflected, kb, as_of, diff_impacts, protected)
     _reflect_derived(reflected, registry, raw_decisions, kb, cases, rules, as_of)
     if drafter is not None:
         _reflect_co_cited(reflected, kb, cases, rules, as_of, raw_decisions)
