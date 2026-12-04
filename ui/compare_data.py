@@ -32,12 +32,17 @@ TRAIL_COLUMNS = ("시각", "등급", "역할", "채널", "제목", "누가", "�
 @dataclass(frozen=True)
 class Run:
     label: str
-    path: Path
+    path: Path | None
     days: dict[date, StatusFile]
 
     @property
     def dates(self) -> list[date]:
         return sorted(self.days)
+
+
+def api_runs(pair: dict[str, StatusFile]) -> list[Run]:
+    return [Run(label, None, {kst_date(pair[name].as_of): pair[name]})
+            for name, label in (("pipeline", "데이터팩 사례"), ("normal", "정상 비교 (합성)"))]
 
 
 def available_runs(runs: tuple[tuple[str, Path], ...] = COMPARE_RUNS) -> list[tuple[str, Path]]:

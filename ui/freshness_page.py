@@ -29,6 +29,10 @@ from ui.freshness_data import (DAY_BUTTONS_MAX, FLOW_STEPS, OP_LABELS, REFLECTIO
 from ui.viewer_data import RUNNER_LABELS, cell_css, fmt_date, kst, source_signature  # noqa: E402
 
 
+from ui.freshness_data import api_source
+from ui.api_client import ApiClientError, choose_request, get_status, get_freshness, source_label
+
+
 @st.cache_data(show_spinner="파일 읽는 중…")
 def _load_freshness(path: str, signature: tuple) -> FreshnessSource:  # 파일 목록 · 크기 · 수정 시각이 바뀌면 다시 읽는다
     return load_source(Path(path))
@@ -54,18 +58,33 @@ def _style(df: pd.DataFrame, column: str):
 
 with st.sidebar:
     st.header("자료 최신화 대사")
-    sources = available_sources()      # 코드가 정한 폴더에서만 찾는다. 경로를 입력받지 않는다
-    if not sources:
-        st.info("최신화 결과가 아직 없습니다 (out/replay/<runner>/<날짜>/freshness.json · docs/samples/freshness).")
-        st.stop()
-    pick = st.selectbox("결과", range(len(sources)), format_func=lambda k: _rel(sources[k]))
-    chosen = sources[pick]
-    try:
-        src = _load_freshness(str(chosen), source_signature(chosen))
-    except (OSError, json.JSONDecodeError, ValidationError, ValueError) as e:
-        st.error(f"열 수 없습니다: {_rel(chosen)}")
-        st.caption(f"{type(e).__name__}: {str(e).splitlines()[0][:200]}")
-        st.stop()
+    st.caption(source_label(st.session_state.get("data_source", "API")))
+    if st.session_state.get("data_source", "API") == "API":
+        try:
+            runner, requested_day = choose_request(st, freshness=True)
+            fresh = get_freshness(runner, requested_day)
+            status = None
+            try:
+                status = get_status(runner, fresh.as_of.date())
+            except ApiClientError:
+                st.warning("같은 날 온보딩 상태를 읽을 수 없어 소급 대상의 진행 칸을 비웁니다.")
+            src = api_source(fresh, status)
+        except ApiClientError as error:
+            st.error(str(error))
+            st.stop()
+    else:
+        sources = available_sources()      # 코드가 정한 폴더에서만 찾는다. 경로를 입력받지 않는다
+        if not sources:
+            st.info("최신화 결과가 아직 없습니다 (out/replay/<runner>/<날짜>/freshness.json · docs/samples/freshness).")
+            st.stop()
+        pick = st.selectbox("결과", range(len(sources)), format_func=lambda k: _rel(sources[k]))
+        chosen = sources[pick]
+        try:
+            src = _load_freshness(str(chosen), source_signature(chosen))
+        except (OSError, json.JSONDecodeError, ValidationError, ValueError) as e:
+            st.error(f"열 수 없습니다: {_rel(chosen)}")
+            st.caption(f"{type(e).__name__}: {str(e).splitlines()[0][:200]}")
+            st.stop()
     if src.runner != "pipeline":
         st.warning(f"{RUNNER_LABELS[src.runner]} — 엔진 결과가 아닙니다.")
 
