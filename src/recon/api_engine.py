@@ -30,6 +30,7 @@ from recon.reflection import DEFAULT_DECISIONS, load_decisions
 ROOT = Path(__file__).resolve().parents[2]
 RUNNERS = {'pipeline': 'mock', 'baseline': 'mock', 'normal': 'mock_normal',
            'notion-live': 'mock_notion', 'notion-live-normal': 'mock_normal_notion'}
+RUNNER_GROUPS = {'notion-live-all': ('notion-live', 'notion-live-normal')}
 
 
 class ApiError(Exception):
@@ -52,7 +53,7 @@ def parse_day(value: str | date | None) -> date | None:
 
 
 def log_failure(error: Exception, runner: str, stage: str) -> None:
-    name = runner if runner in RUNNERS else 'unknown'
+    name = runner if runner in RUNNERS or runner in RUNNER_GROUPS else 'unknown'
     print(f'api_failure type={type(error).__name__} runner={name} stage={stage}', file=sys.stderr)
 
 
@@ -144,7 +145,7 @@ class ApiEngine:
         self.root = Path(root)
         self.data_root = Path(data_root if data_root is not None else os.environ.get('RECON_DATA_ROOT', self.root / 'data'))
         self.out_root = Path(out_root if out_root is not None else os.environ.get('RECON_OUT_ROOT', self.root / 'out'))
-        self._locks = {name: RLock() for name in RUNNERS}
+        self._locks = {name: RLock() for name in (*RUNNERS, *RUNNER_GROUPS)}
         self._status: dict[str, dict[date, StatusFile]] = {}
         self._freshness: dict[str, dict[date, FreshnessFile | None]] = {}
         self._live: dict[str, dict[datetime, FreshnessFile | None]] = {}
@@ -162,7 +163,7 @@ class ApiEngine:
         self._live_sources = {}
 
     def _runner(self, runner: str) -> None:
-        if runner not in RUNNERS:
+        if runner not in RUNNERS and runner not in RUNNER_GROUPS:
             raise ApiError(400, '알 수 없는 판정기')
 
     def _day(self, runner: str, day, *, live: bool = False) -> date | None:
@@ -254,8 +255,12 @@ class ApiEngine:
         try:
             day = self._day(runner, day)
             with self._locks[runner]:
+                if runner in RUNNER_GROUPS:
+                    return self._group_status(runner, day)
                 if runner not in self._status:
                     self._compute(runner)
+                if day not in self._status[runner]:
+                    raise ApiError(503, '새로고침 · 입력 생성 명령 필요')
                 result = self._status[runner][day]
                 self._record_version(runner, 'status', result, self._knowledge_by_runner.get(runner))
                 return result.model_copy(deep=True)
@@ -265,6 +270,27 @@ class ApiEngine:
         except Exception as error:
             log_failure(error, runner, 'status')
             raise ApiError(500, '판정 실패') from None
+
+    def _group_status(self, runner: str, day: date) -> StatusFile:
+        cached = self._status.setdefault(runner, {})
+        if day not in cached:
+            # Acquire member locks only through status(), in the fixed tuple order.
+            # Members never acquire a group lock, so concurrent single/group reads
+            # cannot form a lock cycle. No partial combined result is published.
+            documents = [self.status(name, day) for name in RUNNER_GROUPS[runner]]
+            first = documents[0]
+            if any(doc.as_of != first.as_of or doc.rules_version != first.rules_version
+                   for doc in documents[1:]):
+                raise ApiError(500, '판정 결과 기준 불일치')
+            cases = [case for doc in documents for case in doc.cases]
+            ids = [case.case_id for case in cases]
+            if len(ids) != len(set(ids)):
+                raise ApiError(500, '입사자 중복')
+            cached[day] = first.model_copy(update={'cases': cases}, deep=True)
+        result = cached[day]
+        self._record_version(runner, 'status', result,
+                             self._knowledge_by_runner.get(RUNNER_GROUPS[runner][0]))
+        return result.model_copy(deep=True)
 
     def _snapshots_path(self):
         return self.out_root / 'notion' / 'snapshots'
@@ -357,6 +383,8 @@ class ApiEngine:
 
     def freshness(self, runner: str = 'pipeline', day=None) -> FreshnessFile:
         try:
+            if runner in RUNNER_GROUPS:
+                raise ApiError(400, '온보딩 상태만 지원하는 판정기')
             day = self._day(runner, day, live=True)
             with self._locks[runner]:
                 if runner.startswith('notion-live'):
@@ -397,11 +425,18 @@ class ApiEngine:
             except Exception as error:
                 log_failure(error, name, 'runners')
                 available = False
-            result.append({'name': name, 'available': available,
+            result.append({'name': name, 'available': available, 'supports_freshness': True,
                            'from': DEFAULT_FROM.isoformat(), 'to': DEFAULT_TO.isoformat(),
                            'dates': [d.isoformat() for d in days(DEFAULT_FROM, DEFAULT_TO)],
                            'snapshot_dates': snapshots if name.startswith('notion-live') else [],
                            'observed_at': observed_at if name.startswith('notion-live') else None})
+        by_name = {info['name']: info for info in result}
+        for name, members in RUNNER_GROUPS.items():
+            dates = sorted(set.intersection(*(set(by_name[n]['dates']) for n in members)))
+            result.append({'name': name, 'available': all(by_name[n]['available'] for n in members),
+                           'supports_freshness': False,
+                           'from': dates[0] if dates else None, 'to': dates[-1] if dates else None,
+                           'dates': dates, 'snapshot_dates': [], 'observed_at': None})
         return result
 
     def runners(self) -> list[dict]:
@@ -497,4 +532,12 @@ class ApiEngine:
                 'freshness': dict(versions.get('freshness', live if name.startswith('notion-live') else standard)),
                 'mapper_cache_misses': mapper_misses, 'draft_cache_misses': draft_misses,
                 'refresh_required': name.startswith('notion-live') and bool(mapper_misses + draft_misses)}
+        for name, members in RUNNER_GROUPS.items():
+            mapper_misses = sum(runners[n]['mapper_cache_misses'] for n in members)
+            draft_misses = sum(runners[n]['draft_cache_misses'] for n in members)
+            runners[name] = {
+                'status': dict(self._versions.get(name, {}).get('status', standard)),
+                'freshness': dict(standard),
+                'mapper_cache_misses': mapper_misses, 'draft_cache_misses': draft_misses,
+                'refresh_required': bool(mapper_misses + draft_misses)}
         return {'status': 'ok', 'engine_version': 'recon 0.1.0', 'runners': runners}

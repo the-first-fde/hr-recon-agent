@@ -22,7 +22,7 @@ def test_routes_and_missing_inputs(tmp_path):
     client = TestClient(create_app(ApiEngine(data_root=tmp_path / 'data', root=tmp_path)), base_url='http://127.0.0.1')
     assert client.get('/api/health').status_code == 200
     runners = client.get('/api/runners').json()
-    assert [r['name'] for r in runners] == ['pipeline', 'baseline', 'normal', 'notion-live', 'notion-live-normal']
+    assert [r['name'] for r in runners] == ['pipeline', 'baseline', 'normal', 'notion-live', 'notion-live-normal', 'notion-live-all']
     response = client.get('/api/status', params={'runner': 'normal', 'date': '2026-09-01'})
     assert response.status_code == 503
     assert '입력 생성' in response.json()['detail']
