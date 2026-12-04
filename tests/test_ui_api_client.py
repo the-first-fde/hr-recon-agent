@@ -104,11 +104,14 @@ def test_server_choices_used_by_ui(monkeypatch, mode):
             pass
         def selectbox(self, label, options, **kwargs):
             return options[0]
-        def select_slider(self, label, options, value, **kwargs):
-            assert options == (info['snapshot_dates'] if mode == 'freshness' else info['dates'])
-            return value
+    def calendar(widget, dates, *, key, snapshots):
+        assert dates == ([date(2026, 9, 2)] if mode == 'freshness' else [date.fromisoformat(d) for d in info['dates']])
+        assert list(snapshots) == ([date(2026, 9, 2)] if mode == 'freshness' else [])
+        return dates[-1]
+    monkeypatch.setattr(api_client, 'choose_day', calendar)
     assert api_client.choose_request(Widget(), freshness=mode == 'freshness') == (
         'pipeline', date(2026, 9, 2 if mode == 'freshness' else 3))
+
 
 
 @pytest.mark.parametrize('page', ['status_page.py', 'freshness_page.py'])
@@ -141,3 +144,51 @@ def test_app_defaults_to_api_and_keeps_file_choice(monkeypatch):
     selector = next(radio for radio in app.radio if radio.label == '데이터 출처')
     assert selector.value == 'API' and selector.options == ['API', '파일']
     assert app.error and '파일 모드' in app.error[0].value
+
+
+@pytest.mark.parametrize('code,detail', [(404, '해당 날짜까지 관측된 스냅샷 없음'), (503, '입력 생성 필요')])
+def test_http_response_reason_is_distinct_from_connection_failure(monkeypatch, code, detail):
+    from urllib.error import HTTPError
+    class Failed:
+        def open(self, *args, **kwargs):
+            raise HTTPError('http://127.0.0.1/api/freshness', code, 'response', {},
+                            BytesIO(json.dumps({'detail': detail}, ensure_ascii=False).encode('utf-8')))
+    monkeypatch.setattr(api_client, '_opener', Failed)
+    with pytest.raises(api_client.ApiClientError) as caught:
+        api_client.get_freshness()
+    assert detail in str(caught.value) and str(code) in str(caught.value)
+    assert '연결할 수 없습니다' not in str(caught.value)
+
+
+@pytest.mark.parametrize('body', [b'private invalid body', b'{"detail":{"private":"secret"}}'])
+def test_http_error_without_text_detail_does_not_dump_body(monkeypatch, body):
+    from urllib.error import HTTPError
+    class Failed:
+        def open(self, *args, **kwargs):
+            raise HTTPError('http://127.0.0.1/api/freshness', 503, 'response', {}, BytesIO(body))
+    monkeypatch.setattr(api_client, '_opener', Failed)
+    with pytest.raises(api_client.ApiClientError) as caught:
+        api_client.get_freshness()
+    assert '503' in str(caught.value)
+    assert 'private' not in str(caught.value) and 'secret' not in str(caught.value)
+
+
+@pytest.mark.parametrize('page', ['status_page.py', 'freshness_page.py'])
+@pytest.mark.parametrize('code,detail', [(404, '해당 날짜까지 관측된 스냅샷 없음'), (503, '입력 생성 필요')])
+def test_pages_show_http_reason_without_connection_message(monkeypatch, no_external_network, page, code, detail):
+    from pathlib import Path
+    from urllib.error import HTTPError
+    testing = pytest.importorskip('streamlit.testing.v1')
+    listing = [dict(name='pipeline', available=True, dates=['2026-09-01'], snapshot_dates=['2026-09-01'],
+                    **{'from': '2026-09-01', 'to': '2026-09-01'})]
+    class Responses:
+        def open(self, url, **kwargs):
+            if url.endswith('/runners'):
+                return BytesIO(json.dumps(listing).encode('utf-8'))
+            raise HTTPError(url, code, 'response', {},
+                            BytesIO(json.dumps({'detail': detail}, ensure_ascii=False).encode('utf-8')))
+    monkeypatch.setattr(api_client, '_opener', Responses)
+    app = testing.AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'ui' / page)).run()
+    assert not app.exception
+    assert any(detail in e.value and str(code) in e.value for e in app.error)
+    assert not any('연결할 수 없습니다' in e.value for e in app.error)

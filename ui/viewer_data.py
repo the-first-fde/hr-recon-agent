@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 import os
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -162,16 +163,16 @@ def item_rows(items: list[ItemStatus]) -> list[dict]:
     return [{
         "항목": i.item_id,
         "이름": i.title,
-        "단계": i.phase,
-        "담당": i.owner + (f" (+{' · '.join(i.together)})" if i.together else ""),
-        "경로": i.tier,
-        "기한": fmt_date(i.due),
         "상태": i.status,
-        "완료일": fmt_date(i.completed_on),
         "체크박스": checkbox_label(i),
         "불일치": " · ".join(i.mismatch),
+        "기한": fmt_date(i.due),
+        "단계": i.phase,
+        "담당": i.owner + (f" (+{' · '.join(i.together)})" if i.together else ""),
+        "완료일": fmt_date(i.completed_on),
         "틀린 날": f"{i.days_wrong}일" if i.days_wrong else "",
         "근거": len(i.evidence),
+        "경로": i.tier,
     } for i in items]
 
 
@@ -229,3 +230,31 @@ def options(case: CaseStatus) -> dict[str, list[str]]:
         "owner": sorted(present["owner"]),
         "phase": [p for p in PHASES if p in present["phase"]],
     }
+
+
+def case_rows(cases: list[CaseStatus]) -> list[dict]:
+    """입사자 목록. 상태 · 불일치 숫자는 응답 summary 그대로 표시한다."""
+    return [{"이름": c.name, "부서": c.department if c.department and c.department.strip() else "—", "입사일": c.start_on.isoformat(),
+             "지연": c.summary.status["지연"], "진행 중": c.summary.status["진행 중"],
+             **{mismatch: c.summary.mismatch[mismatch] for mismatch in OUT_MISMATCHES},
+             **{status: c.summary.status[status] for status in ("완료", "늦게 완료", "예정", "해당 없음")},
+             "양식": c.template_version} for c in cases]
+
+
+def filter_cases(cases: list[CaseStatus], *, name: str = "", departments: list[str] | None = None,
+                 delayed: bool = False, mismatch: bool = False) -> list[CaseStatus]:
+    """응답 값으로 거르기만 한다. 사람 수나 완료 비율을 집계하지 않는다."""
+    return [c for c in cases if name.casefold() in c.name.casefold()
+            and (not departments or c.department in departments)
+            and (not delayed or c.summary.status["지연"] > 0)
+            and (not mismatch or any(value > 0 for value in c.summary.mismatch.values()))]
+
+
+def dataframe_key(prefix: str, context: object) -> str:
+    """선택 상태의 문맥을 짧고 결정론적인 키로 구분한다."""
+    return f"{prefix}:{sha256(repr(context).encode('utf-8')).hexdigest()}"
+
+
+def filter_select(widget, label: str, values, **kwargs) -> list:
+    """선택지가 있는 필터만 그리고 빈 선택은 전체를 뜻한다."""
+    return widget.multiselect(label, values, placeholder="전체", **kwargs) if values else []
