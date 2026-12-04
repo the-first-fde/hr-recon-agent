@@ -111,3 +111,7 @@
 정책 · 절차 문서에 영향 항목(`item_ids`)을 미리 적지 않는다. 적으면 E8-03 이 찾아야 할 답(고칠 곳)을 지식 데이터에 넣는 셈이다.
 
 엔진 출력 형식은 07 9절 `freshness.json`. 변경 제안 ID 는 `make_proposal_id()` 로 만든 `{target doc_id}@{source doc_id}@{source version}/{item_id · new-N · part-N}/{op}` (예: `onboarding-checklist@ai-security-guide@2026-11-18/ON-24/modify` · `…/new-1/add`).
+
+## 로컬 API 조회 (E8-31 · ADR-008)
+
+`python -m recon.api`로 루프백 API를 띄우고 `streamlit run ui/app.py`를 실행한다. 화면은 API가 기본이며 파일 모드도 선택할 수 있다. 선택 의존성 그룹은 `.[api]`다. worktree에서는 프로젝트 루트와 `src`가 PYTHONPATH에 있어야 하며, 입력 기본값은 `ROOT/data`, 관측 기본값은 `ROOT/out`이다. 메인 저장소 등 다른 위치를 사용하려면 서버 시작 설정 `--data-root`/`RECON_DATA_ROOT`, `--out-root`/`RECON_OUT_ROOT`를 명시한다(시작 인자가 우선). 이 경로는 HTTP 요청 인자로 받지 않는다. API는 고정된 판정기 목록만 받고 실호출 클라이언트 · Notion 조회 · 결과 파일 쓰기 없이 저장 응답과 메모리 캐시를 쓴다. 입력이나 코드 변경 시 서버를 재시작한다. `/api/health`에 판정기별 저장 응답 누락 수와 status·freshness 각각의 판 정보가 표시된다. health는 판정 잠금을 기다리지 않고 메모리 스냅샷을 읽는다. 포트가 다르면 화면의 `RECON_API_URL`을 루프백 URL로 지정한다. Notion 최신화는 요청 날짜까지 관측한 스냅샷을 선택하며, 날짜 생략 시 최신 관측을 사용한다.

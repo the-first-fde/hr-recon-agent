@@ -45,8 +45,8 @@ RUNNER_LABELS: dict[str, str] = {
 
 @dataclass(frozen=True)
 class Source:
-    kind: Literal["bundle", "status", "sample"]
-    path: Path
+    kind: Literal["bundle", "status", "sample", "api"]
+    path: Path | None
     days: dict[date, StatusFile]
 
     @property
@@ -61,6 +61,11 @@ class Source:
     @property
     def is_sample(self) -> bool:
         return self.runner == "sample"
+
+
+def api_source(doc: StatusFile) -> Source:
+    """An already validated API result enters the same rendering path."""
+    return Source("api", None, {kst_date(doc.as_of): doc})
 
 
 def safe_input_path(path: str | Path, allowed: tuple[Path, ...] = ALLOWED_DIRS) -> Path:

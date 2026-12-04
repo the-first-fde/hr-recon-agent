@@ -34,8 +34,9 @@ FLOW_STEPS: tuple[str, ...] = ("바뀐 규칙", "고칠 곳 초안", "담당자�
 @dataclass(frozen=True)
 class FreshnessSource:
     """고른 것 하나: 판정기 폴더(날짜 여러 개) 또는 파일 하나(샘플)."""
-    path: Path
+    path: Path | None
     days: dict[date, FreshnessFile]
+    status_days: dict[date, StatusFile] | None = None
 
     @property
     def dates(self) -> list[date]:
@@ -44,6 +45,11 @@ class FreshnessSource:
     @property
     def runner(self) -> str:
         return self.days[self.dates[-1]].runner
+
+
+def api_source(doc: FreshnessFile, status: StatusFile | None = None) -> FreshnessSource:
+    return FreshnessSource(None, {kst_date(doc.as_of): doc},
+                           {kst_date(status.as_of): status} if status is not None else {})
 
 
 def available_sources() -> list[Path]:
@@ -199,12 +205,17 @@ def case_progress(src: "FreshnessSource", day: date, allowed: tuple[Path, ...] =
 
     status.json 의 as_of · runner 가 그날 freshness.json 과 다르면 ValueError (잇지 않는다).
     판정하지 않는다: status.json 에 적힌 status · due 를 그대로 옮긴다."""
-    if not src.path.is_dir():
-        return {}
-    path = status_path(day, src.path)
-    if not path.exists():
-        return {}
-    status = StatusFile.model_validate_json(safe_input_path(path, allowed).read_text(encoding="utf-8"))
+    if src.path is None:
+        status = (src.status_days or {}).get(day)
+        if status is None:
+            return {}
+    else:
+        if not src.path.is_dir():
+            return {}
+        path = status_path(day, src.path)
+        if not path.exists():
+            return {}
+        status = StatusFile.model_validate_json(safe_input_path(path, allowed).read_text(encoding="utf-8"))
     doc = src.days[day]
     # 같은 폴더 · 같은 날 이름이어도 내용이 다른 실행일 수 있다: 기준 시각 · 판정기가 같을 때만 잇는다 (#57 리뷰)
     if kst_date(status.as_of) != day or status.as_of != doc.as_of or status.runner != doc.runner:

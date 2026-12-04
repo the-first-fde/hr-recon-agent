@@ -1187,7 +1187,9 @@ def test_apptest_compares_actual_source_runs(inputs, monkeypatch, record_propert
         rendered = []
         for side in ("data", "notion"):
             monkeypatch.setattr(eq.ui, "SAMPLE_DIR", root / side)
-            app = AppTest.from_file(str(eq.ROOT / "ui/freshness_page.py")).run(timeout=20)
+            app = AppTest.from_file(str(eq.ROOT / "ui/freshness_page.py"))
+            app.session_state["data_source"] = "파일"
+            app.run(timeout=20)
             assert not app.exception and not app.error
             doc = eq.ui.load_source(root / side).days[instant(19).date()]
             tables = [frame.value.to_dict(orient="records") for frame in app.dataframe]

@@ -20,8 +20,9 @@ import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
+from ui.api_client import ApiClientError, choose_request, get_status, source_label  # noqa: E402
 from ui.viewer_data import (ACTION_LABELS, MISMATCH_COLORS, OUT_MISMATCHES, OUT_STATUSES,  # noqa: E402
-                            RUNNER_LABELS, STATUS_COLORS, Source, available_files, cell_css, checkbox_label,
+                            RUNNER_LABELS, STATUS_COLORS, Source, api_source, available_files, cell_css, checkbox_label,
                             digest_items, evidence_rows, filter_items, fmt_date, history_rows, item_rows, kst, load,
                             options, source_signature)
 
@@ -47,19 +48,28 @@ def _style_status(df: pd.DataFrame):
 
 with st.sidebar:
     st.header("온보딩 상태 대사")
-    files = available_files()          # 코드가 정한 폴더에서 찾은 목록. 경로를 입력받지 않는다
-    if not files:
-        st.error("열 수 있는 파일이 없습니다 (out/replay · docs/samples).")
-        st.stop()
-    pick = st.selectbox("파일", range(len(files)), format_func=lambda k: _rel(files[k]))
-    chosen = files[pick]
-    try:
-        src = _load_status(str(chosen), source_signature(chosen))
-    except (OSError, json.JSONDecodeError, ValidationError, ValueError) as e:
-        # 파일이 깨졌거나 출력 계약(docs/07)과 맞지 않을 때: 화면을 멈추고 이유만 보여 준다
-        st.error(f"파일을 열 수 없습니다: {_rel(chosen)}")
-        st.caption(f"{type(e).__name__}: {str(e).splitlines()[0][:200]}")
-        st.stop()
+    st.caption(source_label(st.session_state.get("data_source", "API")))
+    if st.session_state.get("data_source", "API") == "API":
+        try:
+            runner, requested_day = choose_request(st)
+            src = api_source(get_status(runner, requested_day))
+        except ApiClientError as error:
+            st.error(str(error))
+            st.stop()
+    else:
+        files = available_files()          # 코드가 정한 폴더에서 찾은 목록. 경로를 입력받지 않는다
+        if not files:
+            st.error("열 수 있는 파일이 없습니다 (out/replay · docs/samples).")
+            st.stop()
+        pick = st.selectbox("파일", range(len(files)), format_func=lambda k: _rel(files[k]))
+        chosen = files[pick]
+        try:
+            src = _load_status(str(chosen), source_signature(chosen))
+        except (OSError, json.JSONDecodeError, ValidationError, ValueError) as e:
+            # 파일이 깨졌거나 출력 계약(docs/07)과 맞지 않을 때: 화면을 멈추고 이유만 보여 준다
+            st.error(f"파일을 열 수 없습니다: {_rel(chosen)}")
+            st.caption(f"{type(e).__name__}: {str(e).splitlines()[0][:200]}")
+            st.stop()
     if src.runner != "pipeline":
         st.warning(f"{RUNNER_LABELS[src.runner]} — 엔진 결과가 아닙니다.")
 
@@ -68,7 +78,7 @@ with st.sidebar:
         day = st.select_slider("날짜 (매일 18:00 기준)", options=dates, value=dates[-1], format_func=fmt_date)
     else:
         day = dates[0]
-        st.caption(f"날짜: {day:%Y-%m-%d} (하루치 파일)")
+        st.caption(f"날짜: {day:%Y-%m-%d}")
     status_file = src.days[day]
 
     cases = {c.case_id: c for c in status_file.cases}

@@ -32,6 +32,10 @@ from ui.viewer_data import (MISMATCH_COLORS, OUT_STATUSES, STATUS_COLORS, cell_c
                             fmt_date)
 
 
+from ui.compare_data import api_runs
+from ui.api_client import ApiClientError, choose_request, get_compare, source_label
+
+
 @st.cache_data(show_spinner="파일 읽는 중…")
 def _load(label: str, path: str, signature: tuple) -> Run:   # 파일 목록 · 크기 · 수정 시각이 바뀌면 다시 읽는다
     return load_run(label, Path(path))
@@ -53,23 +57,32 @@ def _style(df: pd.DataFrame, columns: list[str]):
 
 with st.sidebar:
     st.header("정상 케이스와 비교")
+    st.caption(source_label(st.session_state.get("data_source", "API")))
     st.caption("시연 모드 화면 — 끄면 메뉴에서 사라집니다")
-    found = available_runs()
-    if len(found) < 2:
-        st.info("비교할 리플레이가 둘 다 있어야 합니다: out/replay/pipeline (채다온) · out/replay/normal (하윤슬, "
-                "scripts/build_normal_case.py → eval.replay --mock data/mock_normal --out out/replay/normal)")
-        st.stop()
-    try:
-        runs = [_load(label, str(path), _signature(path)) for label, path in found]
-    except (OSError, json.JSONDecodeError, ValidationError, ValueError) as e:
-        st.error("리플레이 결과를 열 수 없습니다.")
-        st.caption(f"{type(e).__name__}: {str(e).splitlines()[0][:200]}")
-        st.stop()
-    dates = common_dates(runs)
-    if not dates:
-        st.info("두 리플레이에 같은 날짜가 없습니다.")
-        st.stop()
-    day = st.select_slider("날짜", options=dates, value=dates[-1], format_func=day_label)
+    if st.session_state.get("data_source", "API") == "API":
+        try:
+            _, day = choose_request(st, compare=True)
+            runs = api_runs(get_compare(day))
+        except ApiClientError as error:
+            st.error(str(error))
+            st.stop()
+    else:
+        found = available_runs()
+        if len(found) < 2:
+            st.info("비교할 리플레이가 둘 다 있어야 합니다: out/replay/pipeline (채다온) · out/replay/normal (하윤슬, "
+                    "scripts/build_normal_case.py → eval.replay --mock data/mock_normal --out out/replay/normal)")
+            st.stop()
+        try:
+            runs = [_load(label, str(path), _signature(path)) for label, path in found]
+        except (OSError, json.JSONDecodeError, ValidationError, ValueError) as e:
+            st.error("리플레이 결과를 열 수 없습니다.")
+            st.caption(f"{type(e).__name__}: {str(e).splitlines()[0][:200]}")
+            st.stop()
+        dates = common_dates(runs)
+        if not dates:
+            st.info("두 리플레이에 같은 날짜가 없습니다.")
+            st.stop()
+        day = st.select_slider("날짜", options=dates, value=dates[-1], format_func=day_label)
     only_different = st.toggle("상태가 다른 항목만", value=True)
 
 # ── 본문 ─────────────────────────────────────────────────────────────

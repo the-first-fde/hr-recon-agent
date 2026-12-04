@@ -23,6 +23,8 @@ pages = [
     st.Page("status_page.py", title="온보딩 상태", icon="🧾"),
 ]
 with st.sidebar:
+    from ui.api_client import select_source
+    select_source(st)
     # 시연 모드 (E7-06, 기본 꺼짐): 정상 비교 케이스(합성 하윤슬)는 엔진 결과가 아니라 평소 메뉴에 두지 않는다
     if st.toggle("시연 모드", key="demo_mode",
                  help="채다온과 정상 비교 케이스(합성 가명 하윤슬)를 나란히 보는 화면을 메뉴에 더합니다. 하윤슬은 엔진 성능 수치가 아닙니다"):
