@@ -27,6 +27,50 @@ _RETRO_KNOWLEDGE_REASON = '소급 판정 근거 지식 판을 관측할 수 없�
 _VERSION_SUMMARY_REASON = '판 요약 칸은 판마다 바뀌어 반영 기준으로 쓸 수 없음'
 _CHECKLIST_TEXT_REASON = '양식 표 본문에는 판 요약 칸이 섞여 문구 대조를 반영 기준으로 쓸 수 없음'
 CO_CITED_SECTION = '함께 안내된 원본'
+REPLACEMENT_REASON = '같은 원본의 새 항목 후보와 함께 — 대체일 수 있음'
+
+
+def guard_remove_replacements(proposals, kb, as_of):
+    """유효한 새 항목과 함께 나온 반영 전 삭제 확정만 보류한다."""
+    proposals = tuple(proposals)
+    add_sources = {(p.source.doc_id, p.source.version) for p in proposals
+                   if p.target.doc_id == CHECKLIST_DOC_ID and p.op == 'add'
+                   and p.reflection.status != '반영하지 않음'}
+    result = []
+    for proposal in proposals:
+        if (proposal.target.doc_id == CHECKLIST_DOC_ID and proposal.op == 'remove'
+                and proposal.reflection.status != '반영됨'):
+            # 이전 보류도 현재 제안 집합으로 다시 판단한다. add가 거절되면 복구한다.
+            if proposal.reason == REPLACEMENT_REASON:
+                judgement, reason = _rejudge(proposal, kb, as_of)
+                proposal = ChangeProposal.model_validate(proposal.model_dump() | {
+                    'judgement': judgement, 'reason': reason})
+            if (proposal.judgement == '확정'
+                    and (proposal.source.doc_id, proposal.source.version) in add_sources):
+                candidate = ImpactCandidate(
+                    proposal.source.doc_id, proposal.source.version, proposal.target.doc_id,
+                    proposal.target.item_id, proposal.target.section, proposal.op, 'candidate',
+                    tuple(proposal.evidence_refs))
+                impacts = judge_impacts([candidate], kb, as_of)
+                if impacts and impacts[0].reason == ITEM_METADATA_MISSING_REASON:
+                    # 판 차이는 반영 전 문구 추정과 독립된 확정 근거다.
+                    confirmed_diff = any(
+                        impact.judgement == '확정' and impact.change.op == 'remove'
+                        and impact.change.item_id == proposal.target.item_id
+                        and (impact.source.id, impact.source.version)
+                        == (proposal.source.doc_id, proposal.source.version)
+                        for impact in template_diff_impacts(kb, as_of))
+                    try:
+                        template = _baseline(proposal, kb, as_of.astimezone(KST).date())
+                    except KnowledgeError:
+                        template = None
+                    if (not confirmed_diff and template is not None
+                            and precommit_confirmed('remove', proposal.target.item_id,
+                                                    proposal.quote, impacts[0].knowledge, template)):
+                        proposal = ChangeProposal.model_validate(proposal.model_dump() | {
+                            'judgement': '확인 필요', 'reason': REPLACEMENT_REASON})
+        result.append(proposal)
+    return tuple(result)
 
 
 def _is_co_cited(proposal):
