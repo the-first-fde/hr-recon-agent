@@ -157,11 +157,12 @@ def sort_proposals(proposals: list[ChangeProposal]) -> list[ChangeProposal]:
 
 
 def filter_proposals(proposals: list[ChangeProposal], *, reflection: list[str] | None = None,
-                     judgement: list[str] | None = None) -> list[ChangeProposal]:
+                     judgement: list[str] | None = None, people: list[str] | None = None) -> list[ChangeProposal]:
     """걸러 보기. 빈 목록 · None 은 '전부'."""
     return [p for p in proposals
             if (not reflection or p.reflection.status in reflection)
-            and (not judgement or p.judgement in judgement)]
+            and (not judgement or p.judgement in judgement)
+            and (not people or any(r.name in people for r in p.retro))]
 
 
 def proposal_rows(proposals: list[ChangeProposal]) -> list[dict]:

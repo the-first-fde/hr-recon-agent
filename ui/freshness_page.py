@@ -97,15 +97,11 @@ with st.sidebar:
         if len(dates) == 1:
             st.caption(f"날짜: {day:%Y-%m-%d}")
 
-    st.divider()
-    st.subheader("걸러 보기")
-    reflection = st.multiselect("반영 확인", list(REFLECTION_ORDER))
-    judgement = st.multiselect("판정", ["확정", "확인 필요"])
-    versions = st.container()          # 지식 · 양식 판은 날짜를 고른 뒤에 적는다
 
 # ── 본문 ─────────────────────────────────────────────────────────────
 
 st.title("자료 최신화")
+versions = st.container()          # 날짜 선택 뒤 판 정보를 제목 아래에 채운다
 st.markdown("  →  ".join(f":blue-badge[{i}. {step}]" for i, step in enumerate(FLOW_STEPS, 1)))
 st.caption("이 화면과 에이전트는 원본(노션)에 쓰지 않습니다. 초안과 근거만 내고, 고치는 것은 담당자입니다.")
 
@@ -147,7 +143,11 @@ with right_box.container(border=True):
     c2.metric("반영 안 함", summary.reflection["반영하지 않음"], help="담당자가 반영하지 않기로 정한 초안 (다시 묻지 않음)")
     c3.metric("소급 반영됨 (건)", summary.retro["반영됨"], help="입사자 × 항목 단위. 사람 수는 「소급 대상」 탭")
 
-shown = sort_proposals(filter_proposals(doc.proposals, reflection=reflection, judgement=judgement))
+c1, c2, c3 = st.columns(3)
+reflection = c1.multiselect("반영 확인", list(REFLECTION_ORDER))
+judgement = c2.multiselect("판정", ["확정", "확인 필요"])
+people = c3.multiselect("입사자", sorted({r.name for p in doc.proposals for r in p.retro}))
+shown = sort_proposals(filter_proposals(doc.proposals, reflection=reflection, judgement=judgement, people=people))
 try:
     progress = case_progress(src, day)
 except (OSError, json.JSONDecodeError, ValidationError, ValueError) as e:   # 진행 칸만 비우고 목록 · 상세는 그대로

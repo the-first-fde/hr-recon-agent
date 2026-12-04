@@ -22,8 +22,8 @@ def test_routes_and_missing_inputs(tmp_path):
     client = TestClient(create_app(ApiEngine(data_root=tmp_path / 'data', root=tmp_path)), base_url='http://127.0.0.1')
     assert client.get('/api/health').status_code == 200
     runners = client.get('/api/runners').json()
-    assert [r['name'] for r in runners] == ['pipeline', 'baseline', 'normal', 'notion-live', 'notion-live-normal', 'notion-live-all']
-    response = client.get('/api/status', params={'runner': 'normal', 'date': '2026-09-01'})
+    assert [r['name'] for r in runners] == ['pipeline', 'baseline']
+    response = client.get('/api/status', params={'runner': 'pipeline', 'date': '2026-09-01'})
     assert response.status_code == 503
     assert '입력 생성' in response.json()['detail']
     assert tmp_path.as_posix() not in response.text
@@ -58,10 +58,7 @@ def test_contract_compare_and_failure_isolation(tmp_path, monkeypatch):
     client = TestClient(create_app(engine), base_url='http://127.0.0.1')
     doc = StatusFile.model_validate(client.get('/api/status?date=2026-09-01').json())
     assert doc.cases == []
-    pair = client.get('/api/compare?date=2026-09-01').json()
-    assert set(pair) == {'pipeline', 'normal'}
-    for value in pair.values():
-        StatusFile.model_validate(value)
+    assert client.get('/api/compare?date=2026-09-01').status_code == 404
     def failed(*args):
         raise RuntimeError('/secret/private/person')
     monkeypatch.setattr(engine, 'status', failed)
