@@ -31,7 +31,7 @@ def evidence():
     body += ''.join(f'| ON-{i:02} | unrelated | HR | original |\n' for i in range(2, 14))
     template = document(CHECKLIST_DOC_ID, body, 'template',
                         item_ids=tuple(f'ON-{i:02}' for i in range(1, 14)))
-    source = document('synthetic-policy', 'abcdefg')
+    source = document('synthetic-policy', 'abcdefg', effective_from=date(2026, 2, 2))
     return source, template
 
 
@@ -160,8 +160,9 @@ def test_unique_top_rank_and_margin(evidence, peer_text, peer_hits, expected, op
 def test_rebuild_precommit_uses_kst_day(evidence):
     from recon.reflection import _rebuild
 
-    source, template = (doc.model_copy(update={'effective_from': date(2026, 2, 11)})
-                        for doc in evidence)
+    source, template = evidence
+    source = source.model_copy(update={'effective_from': date(2026, 2, 11)})
+    template = template.model_copy(update={'effective_from': date(2026, 2, 10)})
     kb = KnowledgeBase((source, template))
     proposal, = to_proposals(_KnowledgeLink(source, ()), [draft()], kb, [], {}, instant(11))
     proposal = proposal.model_copy(update={'judgement': '확정', 'reason': None})

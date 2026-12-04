@@ -206,6 +206,8 @@ def precommit_confirmed(op: str, item_id: str | None, quote: str | None,
     """원본 인용과 제안 당시 행의 관련성으로 수정·삭제 후보를 검증한다."""
     if op not in {'modify', 'remove'} or not quote or not quote.strip():
         return False
+    if source.effective_from <= template.effective_from:
+        return False
     if quote not in redact(source.body):
         return False
     rows = _rows(template)
