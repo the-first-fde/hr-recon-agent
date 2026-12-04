@@ -195,6 +195,9 @@ def test_main_success_one_probe_summary_has_no_observed_values_names_or_ids(work
         args = args[:-2]
     obs = observation()
     obs.values['employees']['가상하나']['고용 형태'] = p.NotionValue(None)
+    # 소속은 E8-34에서 별도로 전달 검증한다. 나머지 관측값이 복사되지 않는지 검사.
+    for fields in obs.values['employees'].values():
+        fields['소속'] = p.NotionValue(None)
     calls = []
     async def fake_probe(allow):
         calls.append(allow)
@@ -597,3 +600,24 @@ def test_directory_at_summary_path_is_rejected_before_publish(publish_scenario, 
     assert r.main(args) == 2
     assert [tree_bytes(target) for target in targets] == before
     assert report.is_dir()
+
+
+@pytest.mark.parametrize('department', ['가상개발팀', None, ''])
+def test_observed_department_written_only_when_present(workspace, monkeypatch, department):
+    args = cli(workspace)
+    obs = observation()
+    for case in allowlist().cases:
+        obs.values['employees'][case.name].pop('소속', None)
+    if department is not None:
+        obs.values['employees']['가상하나']['소속'] = p.NotionValue(department)
+    async def synthetic_probe(_):
+        return obs
+    monkeypatch.setattr(r, 'probe_live', synthetic_probe)
+    assert r.main(args) == 0
+    primary = json.loads((workspace / 'data/mock_notion/cases.json').read_text(encoding='utf-8'))[0]
+    normal = json.loads((workspace / 'data/mock_normal_notion/cases.json').read_text(encoding='utf-8'))[0]
+    if department:
+        assert primary['department'] == department
+    else:
+        assert 'department' not in primary
+    assert 'department' not in normal

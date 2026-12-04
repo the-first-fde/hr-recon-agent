@@ -138,9 +138,9 @@ def test_status_page_selects_both_cases(engine, monkeypatch):
     monkeypatch.setattr(api_client, 'get_status', lambda *args: engine.status(GROUP, DAY))
     app = testing.AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'ui' / 'status_page.py')).run(timeout=10)
     assert not app.exception and not app.error
-    selector = next(s for s in app.selectbox if s.label == '입사자')
-    assert len(selector.options) == 2
-    selector.select('synthetic-2').run(timeout=10)
+    from ui_helpers import select_row
+    assert len(app.dataframe[0].value) == 2
+    select_row(app, 1)
     assert not app.exception and app.title[0].value == '나래 온보딩'
 
 

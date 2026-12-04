@@ -144,7 +144,7 @@ def _judge_case(case: Case, rules: dict, events: list[Event],
             as_of=as_of, prev=prev_items.get((case.case_id, rule["id"])),
             mapped=mapped.get(rule["id"], ())))
     return CaseStatus(
-        case_id=case.case_id, name=case.name, start_on=case.start_on,
+        case_id=case.case_id, name=case.name, department=case.department, start_on=case.start_on,
         template_version=template_version_on(case, today),
         summary=CaseStatus.summarize(items), items=items)
 

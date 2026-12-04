@@ -51,6 +51,7 @@ KINDS: dict[str, frozenset[str]] = {
 class Case(BaseModel):
     case_id: str
     name: str
+    department: str | None = None
     confirmed_on: date
     start_on: date
     career: bool

@@ -187,19 +187,21 @@ def test_status_body_filters_and_person_selection(engine, monkeypatch):
     monkeypatch.setattr(api_client, 'get_runners', engine.runners)
     monkeypatch.setattr(api_client, 'get_status', lambda *args: engine.status('pipeline', '2026-09-03'))
     app = page_app('status_page.py').run(timeout=10)
-    assert_body_filters(app, {'상태', '담당', '단계'})
+    from ui_helpers import select_row
+    assert not app.exception and not app.error
+    assert app.title[0].value == '온보딩 상태'
     assert not app.sidebar.toggle
-    assert [item.label for item in app.main.toggle] == ['불일치만']
     assert {item.label for item in app.sidebar.selectbox} == {'판정기'}
+    assert len(app.dataframe[0].value) == 2
+    select_row(app, 1)
+    assert_body_filters(app, {'상태', '담당', '단계'})
+    assert [item.label for item in app.main.toggle] == ['불일치만']
     app.main.toggle[0].set_value(True).run(timeout=10)
-    assert not app.exception
-    selector = next(item for item in app.selectbox if item.label == '입사자')
-    selector.select('synthetic-2').run(timeout=10)
     assert app.title[0].value == '나래 온보딩'
     assert any('조건에 맞는 항목이 없습니다' in item.value for item in app.info)
 
 
-def test_freshness_body_people_filter_and_intersection(freshness_engine, monkeypatch):
+def test_freshness_body_column_filters_and_intersection(freshness_engine, monkeypatch):
     from recon.output import FreshnessFile
     from ui import api_client
     engine = freshness_engine
@@ -209,28 +211,47 @@ def test_freshness_body_people_filter_and_intersection(freshness_engine, monkeyp
     proposals[0].retro = proposals[0].retro[:1]
     proposals[1].retro = proposals[1].retro[1:]
     proposals.append(proposals[1].model_copy(update={'proposal_id': proposals[1].proposal_id.rsplit('/', 2)[0] + '/new-3/add', 'retro': []}, deep=True))
+    proposals[-1].target.owner = '가상추가담당'
     doc = FreshnessFile.model_validate(doc.model_dump() | {'proposals': [p.model_dump() for p in proposals],
         'summary': FreshnessFile.summarize(doc.signals, proposals).model_dump()})
     monkeypatch.setattr(api_client, 'get_runners', engine.runners)
     monkeypatch.setattr(api_client, 'get_freshness', lambda *args: doc)
     monkeypatch.setattr(api_client, 'get_status', lambda *args: engine.status('pipeline', '2026-09-03'))
     app = page_app('freshness_page.py').run(timeout=10)
-    assert_body_filters(app, {'반영 확인', '판정', '입사자'})
+    assert_body_filters(app, {'반영 확인', '판정', '고칠 사람', '바뀐 규칙', '변경'})
     assert {item.label for item in app.sidebar.selectbox} == {'판정기'}
+    assert not any(item.label == '입사자' for item in app.multiselect)
+    assert [item.label for item in app.metric] == ['남음', '확인 필요', '반영됨', '소급 확인']
+    assert '남음 + 확인 필요' in app.metric[3].proto.help
+    assert all(m.proto.placeholder == '전체' for m in app.multiselect)
+    assert len(app.dataframe[0].key) < 90
+    assert not any(tab.label == '초안 상세' for tab in app.tabs)
+    assert not any(item.label == '고칠 곳' for item in app.selectbox)
     assert len(app.dataframe[0].value) == 3
-    people = next(item for item in app.multiselect if item.label == '입사자')
-    assert people.options == ['가온', '나래']
-    people.set_value(['가온']).run(timeout=10)
-    assert not app.exception and len(app.dataframe[0].value) == 1
-    next(item for item in app.multiselect if item.label == '입사자').set_value(['나래']).run(timeout=10)
-    assert not app.exception and len(app.dataframe[0].value) == 1
-    next(item for item in app.multiselect if item.label == '입사자').set_value(['가온', '나래']).run(timeout=10)
+    for label, expected in [
+        ('반영 확인', {p.reflection.status for p in doc.proposals}),
+        ('판정', {p.judgement for p in doc.proposals}),
+        ('고칠 사람', {p.target.owner for p in doc.proposals}),
+        ('바뀐 규칙', {p.source.doc_id for p in doc.proposals}),
+        ('변경', {'추가'}),
+    ]:
+        assert set(next(item for item in app.multiselect if item.label == label).options) == expected
+    summary_values = [item.value for item in app.metric]
+    next(item for item in app.toggle if item.label == '소급 대상 있음').set_value(True).run()
     assert len(app.dataframe[0].value) == 2
-    next(item for item in app.multiselect if item.label == '반영 확인').set_value(['반영됨']).run(timeout=10)
+    next(item for item in app.multiselect if item.label == '고칠 사람').set_value(['가상추가담당']).run()
     assert not app.exception and any('조건에 맞는 곳이 없습니다' in item.value for item in app.info)
-    next(item for item in app.multiselect if item.label == '반영 확인').set_value([]).run(timeout=10)
-    next(item for item in app.multiselect if item.label == '입사자').set_value([]).run(timeout=10)
+    next(item for item in app.multiselect if item.label == '고칠 사람').set_value([]).run()
+    next(item for item in app.toggle if item.label == '소급 대상 있음').set_value(False).run()
     assert len(app.dataframe[0].value) == 3
+    headline_count = len(app.subheader)
+    app.session_state[app.dataframe[0].key] = {'selection': {'rows': [0], 'columns': [], 'cells': []}}
+    app.run()
+    assert not app.exception and len(app.subheader) == headline_count + 1
+    assert [item.value for item in app.metric] == summary_values
+    assert any('고칠 사람:' in item.value for item in app.caption)
+    next(item for item in app.multiselect if item.label == '고칠 사람').set_value(['가상추가담당']).run()
+    assert len(app.subheader) == headline_count
 
 
 @pytest.mark.parametrize('page', ['status_page.py', 'freshness_page.py'])
@@ -354,7 +375,10 @@ def test_review_versions_below_title_and_only_request_widgets_in_sidebar(freshne
     assert not app.exception and not app.error
     assert [item.label for item in app.sidebar.radio] == ['데이터 출처']
     assert [item.label for item in app.sidebar.selectbox] == ['판정기']
-    assert [item.label for item in app.sidebar.select_slider] == ['날짜']
+    assert not app.sidebar.select_slider
+    assert any(item.label == '◀' for item in app.sidebar.button)
+    assert any(item.label == '▶' for item in app.sidebar.button)
+    assert any(item.value.startswith('선택:') for item in app.sidebar.caption)
     assert not app.sidebar.multiselect and not app.sidebar.toggle
     sidebar_captions = [item.value for item in app.sidebar.caption]
     assert 'API 결과' in sidebar_captions
@@ -364,3 +388,16 @@ def test_review_versions_below_title_and_only_request_widgets_in_sidebar(freshne
     prefixes = ('규칙 · 양식:',) if page == 'status_page.py' else ('지식:', '규칙 · 양식:')
     for prefix in prefixes:
         assert next(i for i, item in enumerate(nodes) if item.type == 'caption' and item.value.startswith(prefix)) > title
+
+
+def test_freshness_filters_match_columns_without_mutating(freshness_engine):
+    from ui.freshness_data import filter_proposals
+    proposals = freshness_engine.freshness().proposals
+    before = [p.model_dump() for p in proposals]
+    first = proposals[0]
+    for keyword, value in [('owners', first.target.owner), ('sources', first.source.doc_id), ('ops', first.op)]:
+        assert first in filter_proposals(proposals, **{keyword: [value]})
+        assert filter_proposals(proposals, **{keyword: ['absent']}) == []
+    assert filter_proposals(proposals, owners=[first.target.owner], sources=['absent']) == []
+    assert filter_proposals(proposals, only_retro=True) == [p for p in proposals if p.retro]
+    assert [p.model_dump() for p in proposals] == before

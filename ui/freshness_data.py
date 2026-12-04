@@ -27,7 +27,6 @@ REFLECTION_BADGES: dict[str, str] = {"반영됨": "green", "남음": "orange", "
 # 사람이 먼저 봐야 할 것부터: 확인 필요 → 남음 → 반영하지 않음 → 반영됨 (정렬만, 값은 그대로)
 REFLECTION_ORDER: tuple[str, ...] = ("확인 필요", "남음", "반영하지 않음", "반영됨")
 WEEKDAYS = "월화수목금토일"
-DAY_BUTTONS_MAX = 7     # 날짜가 이보다 적으면 본문 위 버튼으로, 많으면 사이드바 막대로 고른다 (시연 · 영상용)
 FLOW_STEPS: tuple[str, ...] = ("바뀐 규칙", "고칠 곳 초안", "담당자가 원본 수정", "다음 실행에서 반영 확인")
 
 
@@ -157,12 +156,17 @@ def sort_proposals(proposals: list[ChangeProposal]) -> list[ChangeProposal]:
 
 
 def filter_proposals(proposals: list[ChangeProposal], *, reflection: list[str] | None = None,
-                     judgement: list[str] | None = None, people: list[str] | None = None) -> list[ChangeProposal]:
+                     judgement: list[str] | None = None,
+                     owners: list[str] | None = None, sources: list[str] | None = None,
+                     ops: list[str] | None = None, only_retro: bool = False) -> list[ChangeProposal]:
     """걸러 보기. 빈 목록 · None 은 '전부'."""
     return [p for p in proposals
             if (not reflection or p.reflection.status in reflection)
             and (not judgement or p.judgement in judgement)
-            and (not people or any(r.name in people for r in p.retro))]
+            and (not owners or p.target.owner in owners)
+            and (not sources or p.source.doc_id in sources)
+            and (not ops or p.op in ops)
+            and (not only_retro or bool(p.retro))]
 
 
 def proposal_rows(proposals: list[ChangeProposal]) -> list[dict]:
@@ -171,6 +175,7 @@ def proposal_rows(proposals: list[ChangeProposal]) -> list[dict]:
         "위치": where(p),
         "변경": OP_LABELS[p.op],
         "고칠 사람": p.target.owner,
+        "바뀐 규칙": p.source.doc_id,
         "바꿀 내용": change_text(p),
         "판정": p.judgement,
         "반영 확인": p.reflection.status,

@@ -3,14 +3,15 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import date
-from urllib.error import URLError
+from datetime import date, timedelta
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 from pydantic import ValidationError
 
 from recon.output import FreshnessFile, StatusFile
+from ui.calendar import choose_day
 
 BASE_URL = 'http://127.0.0.1:8000'
 RUNNER_LABELS = {'pipeline': 'pipeline · 엔진', 'baseline': 'baseline · 체크박스 기준선'}
@@ -59,6 +60,16 @@ def _get(endpoint: str, **params):
             return json.loads(response.read().decode('utf-8'))
     except TimeoutError:
         raise _timeout_error() from None
+    except HTTPError as error:
+        try:
+            payload = json.loads(error.read(65536).decode('utf-8'))
+            detail = payload.get('detail') if isinstance(payload, dict) else None
+        except (OSError, ValueError, UnicodeError):
+            detail = None
+        finally:
+            error.close()
+        reason = f": {detail}" if isinstance(detail, str) and detail else ''
+        raise ApiClientError(f'API 응답 오류 ({error.code}){reason}') from None
     except URLError as error:
         if isinstance(error.reason, TimeoutError):
             raise _timeout_error() from None
@@ -125,7 +136,12 @@ def choose_request(widget, *, freshness=False):
     dates = info['snapshot_dates'] if freshness else info['dates']
     if not dates:
         raise ApiClientError('고를 수 있는 날짜가 없습니다. 새로고침 · 입력 생성 명령이 필요합니다. 파일 모드로 바꿔 볼 수 있습니다.')
-    day = widget.select_slider('날짜', options=dates, value=dates[-1], key='api_day')
+    days = sorted({date.fromisoformat(d) for d in dates})
+    if freshness:
+        days = [days[0] + timedelta(days=offset) for offset in range((days[-1] - days[0]).days + 1)]
+    day = choose_day(widget, days,
+                     key='api_freshness_calendar' if freshness else 'api_status_calendar',
+                     snapshots=[date.fromisoformat(d) for d in info['snapshot_dates']] if freshness else ())
     if freshness:
         widget.caption('기준 시각은 선택한 스냅샷의 실제 관측 시각입니다.')
-    return info['name'], date.fromisoformat(day)
+    return info['name'], day
