@@ -225,7 +225,11 @@ def _new_check(proposal, kb, day, template):
     observed = _section_body(template, section)
     if observed is None:
         return _result(day, template, status='확인 필요', reason='대상 구역 없음')
-    added = [item for item in section_items(template, section) if item not in old.item_ids]
+    def row_ids(body):
+        return [match[1] for line in body.splitlines()
+                if (match := re.match(r'^\|\s*(ON-\d{2})\s*\|', line))]
+    old_ids = set(row_ids(old.body))
+    added = [item for item in row_ids(observed) if item not in old_ids]
     matches, unreadable, best = [], False, 0
     for item in added:
         cells = row_cells(template, item)
@@ -244,6 +248,9 @@ def _new_check(proposal, kb, day, template):
         return _result(day, template, status='확인 필요', observed=observed, reason='새 항목 후보가 둘 이상')
     if unreadable:
         return _result(day, template, status='확인 필요', observed=observed, reason='대상 행 또는 항목 열 없음')
+    if (template.version != proposal.target.version and not added
+            and not set(row_ids(template.body)) - old_ids):
+        return _result(day, template, observed=observed)
     return _mismatch(proposal, kb, day, template, observed, lambda doc: _section_body(doc, section))
 
 
