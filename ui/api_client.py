@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from recon.output import FreshnessFile, StatusFile
 
 BASE_URL = 'http://127.0.0.1:8000'
-RUNNER_LABELS = {'notion-live-all': 'Notion 시연 · 입사자 전체'}
+RUNNER_LABELS = {'pipeline': 'pipeline · 엔진', 'baseline': 'baseline · 체크박스 기준선'}
 
 
 class ApiClientError(ValueError):
@@ -82,13 +82,6 @@ def get_freshness(runner='pipeline', day=None) -> FreshnessFile:
     return _model(FreshnessFile, _get('freshness', runner=runner, date=day))
 
 
-def get_compare(day=None) -> dict[str, StatusFile]:
-    value = _get('compare', date=day)
-    if not isinstance(value, dict) or set(value) != {'pipeline', 'normal'}:
-        raise ApiClientError('API 비교 결과를 읽을 수 없습니다. 파일 모드로 바꿔 볼 수 있습니다.')
-    return {name: _model(StatusFile, doc) for name, doc in value.items()}
-
-
 def get_runners() -> list[dict]:
     value = _get('runners')
     try:
@@ -117,7 +110,7 @@ def source_label(mode: str) -> str:
     return 'API 결과' if mode == 'API' else '파일 결과'
 
 
-def choose_request(widget, *, freshness=False, compare=False):
+def choose_request(widget, *, freshness=False):
     """Display only the server's runner/date choices; no engine logic in the UI."""
     widget.caption('첫 요청은 기간 전체를 판정하므로 시간이 걸릴 수 있습니다.')
     runners = get_runners()
@@ -125,18 +118,14 @@ def choose_request(widget, *, freshness=False, compare=False):
         runners = [r for r in runners if r.get('supports_freshness', True)]
     if not runners:
         raise ApiClientError('고를 수 있는 판정기가 없습니다.')
-    if compare:
-        info = next(r for r in runners if r['name'] == 'pipeline')
-    else:
-        names = [r['name'] for r in runners]
-        name = widget.selectbox('판정기', names, key='api_runner',
-                                format_func=lambda value: RUNNER_LABELS.get(value, value))
-        info = next(r for r in runners if r['name'] == name)
-    live_freshness = freshness and info['name'].startswith('notion-live')
-    dates = info['snapshot_dates'] if live_freshness else info['dates']
+    names = [r['name'] for r in runners]
+    name = widget.selectbox('판정기', names, key='api_runner',
+                            format_func=lambda value: RUNNER_LABELS.get(value, value))
+    info = next(r for r in runners if r['name'] == name)
+    dates = info['snapshot_dates'] if freshness else info['dates']
     if not dates:
         raise ApiClientError('고를 수 있는 날짜가 없습니다. 새로고침 · 입력 생성 명령이 필요합니다. 파일 모드로 바꿔 볼 수 있습니다.')
     day = widget.select_slider('날짜', options=dates, value=dates[-1], key='api_day')
-    if live_freshness:
+    if freshness:
         widget.caption('기준 시각은 선택한 스냅샷의 실제 관측 시각입니다.')
     return info['name'], date.fromisoformat(day)

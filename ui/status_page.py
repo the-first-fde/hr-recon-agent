@@ -85,21 +85,14 @@ with st.sidebar:
     if not cases:
         st.info("이 날짜에 진행 중인 온보딩 케이스가 없습니다.")
         st.stop()
-    case_id = st.selectbox("입사자", list(cases), format_func=lambda k: f"{cases[k].name} ({k})") \
-        if len(cases) > 1 else next(iter(cases))
-    case = cases[case_id]
 
-    st.divider()
-    st.subheader("걸러 보기")
-    opts = options(case)
-    only_mismatch = st.toggle("불일치만", value=False)
-    statuses = st.multiselect("상태", opts["status"])
-    owners = st.multiselect("담당", opts["owner"])
-    phases = st.multiselect("단계", opts["phase"])
-    st.divider()
-    st.caption(f"규칙 · 양식: {status_file.rules_version}")
+case_id = st.selectbox("입사자", list(cases), format_func=lambda k: f"{cases[k].name} ({k})") \
+    if len(cases) > 1 else next(iter(cases))
+case = cases[case_id]
+
 
 st.title(f"{case.name} 온보딩")
+st.caption(f"규칙 · 양식: {status_file.rules_version}")
 st.caption(f"{kst(status_file.as_of):%Y-%m-%d %H:%M} 기준 · 입사 {case.start_on:%Y-%m-%d} · 양식 {case.template_version}")
 
 cols = st.columns(len(OUT_STATUSES))
@@ -108,6 +101,13 @@ for col, s in zip(cols, OUT_STATUSES):
 cols = st.columns(len(OUT_MISMATCHES))
 for col, m in zip(cols, OUT_MISMATCHES):
     col.metric(f"⚠ {m}", case.summary.mismatch[m])
+
+opts = options(case)
+c1, c2, c3, c4 = st.columns(4)
+only_mismatch = c1.toggle("불일치만", value=False)
+statuses = c2.multiselect("상태", opts["status"])
+owners = c3.multiselect("담당", opts["owner"])
+phases = c4.multiselect("단계", opts["phase"])
 
 items = filter_items(case.items, statuses=statuses, owners=owners, phases=phases, only_mismatch=only_mismatch)
 tab_table, tab_digest, tab_detail = st.tabs(["현황 표", f"제안 ({len(digest_items(case.items))})", "항목 상세"])

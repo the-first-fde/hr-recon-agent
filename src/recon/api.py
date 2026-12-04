@@ -34,7 +34,7 @@ def create_app(engine: ApiEngine | None = None) -> FastAPI:
         if match is None or (match[1] is not None and not 1 <= int(match[1]) <= 65535):
             return JSONResponse(status_code=400, content={'detail': '허용되지 않은 Host'})
         allowed = {'/api/health': set(), '/api/runners': set(), '/api/status': {'runner', 'date'},
-                   '/api/freshness': {'runner', 'date'}, '/api/compare': {'date'}}
+                   '/api/freshness': {'runner', 'date'}}
         keys = list(request.query_params.keys())
         if request.url.path in allowed and (set(keys) - allowed[request.url.path]
                 or any(len(request.query_params.getlist(k)) != 1 for k in keys)):
@@ -42,7 +42,7 @@ def create_app(engine: ApiEngine | None = None) -> FastAPI:
         try:
             return await call_next(request)
         except Exception as error:
-            stage = {'/api/status': 'status', '/api/freshness': 'freshness', '/api/compare': 'compare',
+            stage = {'/api/status': 'status', '/api/freshness': 'freshness',
                      '/api/health': 'health', '/api/runners': 'runners'}.get(request.url.path, 'request')
             log_failure(error, request.query_params.get('runner', 'pipeline'), stage)
             return JSONResponse(status_code=500, content={'detail': '판정 실패'})
@@ -62,10 +62,6 @@ def create_app(engine: ApiEngine | None = None) -> FastAPI:
     @app.get('/api/freshness', response_model=FreshnessFile)
     def freshness(runner: str = 'pipeline', date: str | None = None):
         return engine.freshness(runner, date)
-
-    @app.get('/api/compare', response_model=dict[str, StatusFile])
-    def compare(date: str | None = None):
-        return {name: engine.status(name, date) for name in ('pipeline', 'normal')}
 
     return app
 

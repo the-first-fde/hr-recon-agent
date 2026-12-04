@@ -63,12 +63,11 @@ def test_all_status_runners_cache_and_restart(inputs, monkeypatch):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda _: engine.status('pipeline', day), range(2)))
     count = len(calls)
-    assert count == 106
+    assert count == 212
     assert results[0] == results[1]
     engine.status('pipeline', date(2026, 9, 2))
     assert len(calls) == count
-    for runner in ('baseline', 'normal', 'notion-live', 'notion-live-normal'):
-        StatusFile.model_validate(engine.status(runner, day).model_dump())
+    StatusFile.model_validate(engine.status('baseline', day).model_dump())
     ApiEngine(root=root, data_root=data).status('pipeline', day)
     assert len(calls) > count
     assert not (root / 'out').exists()  # no result writes or disk result cache
@@ -118,15 +117,15 @@ def test_snapshots_use_observation_time_and_no_future(inputs, monkeypatch):
                              summary=FreshnessFile.summarize([], []))
     monkeypatch.setattr('recon.api_engine.build_freshness', build)
     engine = ApiEngine(root=root, data_root=data)
-    result = engine.freshness('notion-live', date(2026, 11, 19))
+    result = engine.freshness('pipeline', date(2026, 11, 19))
     assert result.as_of == datetime(2026, 11, 18, 12, 30, tzinfo=KST)
-    assert engine.freshness('notion-live', None).as_of.day == 20
+    assert engine.freshness('pipeline', None).as_of.day == 20
     assert [t.day for t in observed] == [18, 20]
-    assert engine.runners()[3]['snapshot_dates'] == ['2026-11-18', '2026-11-20']
+    assert engine.runners()[0]['snapshot_dates'] == ['2026-11-18', '2026-11-20']
     with pytest.raises(ApiError) as error:
-        engine.freshness('notion-live', date(2026, 11, 17))
+        engine.freshness('pipeline', date(2026, 11, 17))
     assert error.value.status_code == 404
-    assert engine.health()['runners']['notion-live']['refresh_required'] is False
+    assert engine.health()['runners']['pipeline']['refresh_required'] is False
 
 
 def populate_case(root, data):
@@ -136,7 +135,8 @@ def populate_case(root, data):
     rules = make_rules(rule)
     (root / 'rules' / 'evidence_rules.yaml').write_text(yaml.safe_dump(rules), encoding='utf-8', newline='\n')
     for folder in ('mock', 'mock_normal', 'mock_notion', 'mock_normal_notion'):
-        (data / folder / 'cases.json').write_text(json.dumps([case.model_dump(mode='json')]), encoding='utf-8', newline='\n')
+        folder_case = case.model_copy(update={'case_id': 'synthetic-2', 'name': '나래'}) if folder == 'mock_normal_notion' else case
+        (data / folder / 'cases.json').write_text(json.dumps([folder_case.model_dump(mode='json')]), encoding='utf-8', newline='\n')
         (data / folder / 'events.jsonl').write_text(make_event().model_dump_json() + '\n', encoding='utf-8', newline='\n')
     return case
 
@@ -151,7 +151,7 @@ def test_real_pipeline_preserves_status_history_and_copies(inputs):
     assert after.cases[0].items[0].status == '완료'
     assert after.cases[0].items[0].mismatch == ['체크 제안']
     after.cases.clear()
-    assert len(engine.status('pipeline', date(2026, 9, 3)).cases) == 1
+    assert len(engine.status('pipeline', date(2026, 9, 3)).cases) == 2
 
 
 def test_cache_files_reused_after_new_engine(inputs):
@@ -190,7 +190,14 @@ def test_real_freshness_baseline_and_cache_miss_health(inputs):
     (data / 'knowledge' / 'policy.md').write_text('---\n' + yaml.safe_dump(meta) + '---\nSynthetic policy update.\n',
                                                encoding='utf-8', newline='\n')
     engine = ApiEngine(root=root, data_root=data)
-    for runner in ('pipeline', 'baseline', 'normal'):
+    from test_api_review import make_snapshot
+    folder = make_snapshot(root / 'out', data)
+    import shutil
+    shutil.copy2(data / 'knowledge' / 'policy.md', folder / 'policy.md')
+    (folder / 'manifest.json').write_text(json.dumps({'documents': {name: {
+        'observed_at': '2026-09-03T18:30:00+09:00'} for name in ('onboarding-checklist', 'sample-policy')}}),
+        encoding='utf-8', newline='\n')
+    for runner in ('pipeline', 'baseline'):
         doc = engine.freshness(runner, date(2026, 9, 3))
         FreshnessFile.model_validate(doc.model_dump())
         assert doc.runner == ('baseline' if runner == 'baseline' else 'pipeline')
@@ -201,7 +208,7 @@ def test_input_link_rejected_without_creating_links(inputs, monkeypatch):
     root, data = inputs
     from pathlib import Path
     original = Path.is_symlink
-    target = data / 'mock' / 'events.jsonl'
+    target = data / 'mock_notion' / 'events.jsonl'
     monkeypatch.setattr(Path, 'is_symlink', lambda self: self == target or original(self))
     with pytest.raises(ApiError) as error:
         ApiEngine(root=root, data_root=data).status('pipeline', date(2026, 9, 1))
@@ -226,7 +233,7 @@ def test_notion_missing_draft_continues_without_output_or_network(inputs):
     originals = {p: p.read_bytes() for p in root.rglob('*') if p.is_file()}
     for _ in range(2):
         engine = ApiEngine(root=root, data_root=data)
-        for runner in ('notion-live', 'notion-live-normal'):
+        for runner in ('pipeline', 'baseline'):
             result = engine.freshness(runner)
             assert result.as_of == datetime(2026, 9, 3, 18, 30, tzinfo=KST)
             assert result.signals and not result.proposals
@@ -243,11 +250,10 @@ def test_in_process_endpoint_smoke_on_synthetic_inputs(inputs):
     populate_case(root, data)
     client = TestClient(create_app(ApiEngine(root=root, data_root=data)), base_url='http://127.0.0.1')
     assert client.get('/api/health').json()['status'] == 'ok'
-    assert len(client.get('/api/runners').json()) == 6
+    assert len(client.get('/api/runners').json()) == 2
     doc = StatusFile.model_validate(client.get('/api/status?runner=pipeline&date=2026-09-03').json())
     assert doc.cases[0].items[0].status == '완료'
-    pair = client.get('/api/compare?date=2026-09-03').json()
-    assert all(StatusFile.model_validate(doc).cases for doc in pair.values())
+    assert client.get('/api/compare?date=2026-09-03').status_code == 404
 
 
 def test_map_miss_does_not_become_evidence(inputs):
@@ -259,7 +265,7 @@ def test_map_miss_does_not_become_evidence(inputs):
     (root / 'rules' / 'evidence_rules.yaml').write_text(yaml.safe_dump(rules), encoding='utf-8', newline='\n')
     event = make_event(channel='chat', kind='space_post', actor=case.name,
                        title=None, text='합성 업무를 마쳤습니다', ref='chat:synthetic')
-    (data / 'mock' / 'events.jsonl').write_text(event.model_dump_json() + '\n', encoding='utf-8', newline='\n')
+    (data / 'mock_notion' / 'events.jsonl').write_text(event.model_dump_json() + '\n', encoding='utf-8', newline='\n')
     engine = ApiEngine(root=root, data_root=data)
     doc = engine.status('pipeline', date(2026, 9, 3))
     assert not doc.cases[0].items[0].evidence
@@ -271,10 +277,10 @@ def test_new_code_text_io_and_no_shell_or_symlink_creation():
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
     names = ('src/recon/api.py', 'src/recon/api_engine.py', 'ui/api_client.py',
-             'ui/app.py', 'ui/status_page.py', 'ui/freshness_page.py', 'ui/compare_page.py',
-             'ui/viewer_data.py', 'ui/freshness_data.py', 'ui/compare_data.py',
+             'ui/app.py', 'ui/status_page.py', 'ui/freshness_page.py',
+             'ui/viewer_data.py', 'ui/freshness_data.py',
              'tests/test_api.py', 'tests/test_api_engine.py', 'tests/test_api_review.py', 'tests/test_ui_api_client.py',
-             'tests/test_api_multi_case.py')
+             'tests/test_api_multi_case.py', 'tests/test_api_cleanup.py', 'tests/test_compare_view.py')
     for name in names:
         tree = ast.parse((root / name).read_text(encoding='utf-8'))
         for node in ast.walk(tree):

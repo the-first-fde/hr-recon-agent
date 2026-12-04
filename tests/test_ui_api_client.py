@@ -9,7 +9,6 @@ import pytest
 from ui import api_client
 from ui.viewer_data import api_source
 from ui.freshness_data import api_source as freshness_source, case_progress
-from ui.compare_data import api_runs
 
 
 @pytest.fixture(autouse=True)
@@ -75,9 +74,6 @@ def test_freshness_and_compare_sources(monkeypatch):
     doc = api_client.get_freshness('pipeline', date(2026, 9, 1))
     src = freshness_source(doc)
     assert case_progress(src, date(2026, 9, 1)) == {}
-    monkeypatch.setattr(api_client, '_opener', lambda: Transport({'pipeline': payload(), 'normal': payload()}))
-    runs = api_runs(api_client.get_compare(date(2026, 9, 1)))
-    assert len(runs) == 2 and all(r.path is None for r in runs)
 
 
 def test_api_progress_does_not_join_different_observation_time():
@@ -98,10 +94,10 @@ def test_redirects_are_rejected_and_proxies_disabled():
     assert not any(isinstance(h, ProxyHandler) and h.proxies for h in opener.handlers)
 
 
-@pytest.mark.parametrize('mode', ['status', 'freshness', 'compare'])
+@pytest.mark.parametrize('mode', ['status', 'freshness'])
 def test_server_choices_used_by_ui(monkeypatch, mode):
     info = {'name': 'pipeline', 'available': True, 'from': '2026-09-01', 'to': '2026-09-03',
-            'dates': ['2026-09-01', '2026-09-03'], 'snapshot_dates': []}
+            'dates': ['2026-09-01', '2026-09-03'], 'snapshot_dates': ['2026-09-02']}
     monkeypatch.setattr(api_client, 'get_runners', lambda: [info])
     class Widget:
         def caption(self, message):
@@ -109,13 +105,13 @@ def test_server_choices_used_by_ui(monkeypatch, mode):
         def selectbox(self, label, options, **kwargs):
             return options[0]
         def select_slider(self, label, options, value, **kwargs):
-            assert options == info['dates']
+            assert options == (info['snapshot_dates'] if mode == 'freshness' else info['dates'])
             return value
-    assert api_client.choose_request(Widget(), freshness=mode == 'freshness', compare=mode == 'compare') == (
-        'pipeline', date(2026, 9, 3))
+    assert api_client.choose_request(Widget(), freshness=mode == 'freshness') == (
+        'pipeline', date(2026, 9, 2 if mode == 'freshness' else 3))
 
 
-@pytest.mark.parametrize('page', ['status_page.py', 'freshness_page.py', 'compare_page.py'])
+@pytest.mark.parametrize('page', ['status_page.py', 'freshness_page.py'])
 def test_pages_render_api_source_without_network(monkeypatch, page):
     from pathlib import Path
     from recon.output import StatusFile, FreshnessFile
@@ -125,11 +121,10 @@ def test_pages_render_api_source_without_network(monkeypatch, page):
                           rules_version='synthetic', knowledge_version='synthetic', signals=[], proposals=[],
                           summary=FreshnessFile.summarize([], []))
     monkeypatch.setattr(api_client, 'get_runners', lambda: [dict(
-        name='pipeline', available=True, dates=['2026-09-01'], snapshot_dates=[],
+        name='pipeline', available=True, dates=['2026-09-01'], snapshot_dates=['2026-09-01'],
         **{'from': '2026-09-01', 'to': '2026-09-01'})])
     monkeypatch.setattr(api_client, 'get_status', lambda *args: status)
     monkeypatch.setattr(api_client, 'get_freshness', lambda *args: fresh)
-    monkeypatch.setattr(api_client, 'get_compare', lambda *args: {'pipeline': status, 'normal': status})
     app = testing.AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'ui' / page)).run(timeout=10)
     assert not app.exception and not app.error
     assert 'API 결과' in [caption.value for caption in app.caption]

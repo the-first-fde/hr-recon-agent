@@ -86,8 +86,8 @@ def test_runners_directory_signature_cache(inputs, monkeypatch):
     monkeypatch.setattr(module, '_safe_tree', no_full_scan)
     assert engine.runners() == first
     monkeypatch.setattr(module, '_safe_tree', original)
-    (data / 'mock_normal' / 'cases.json').unlink()
-    assert next(r for r in engine.runners() if r['name'] == 'normal')['available'] is False
+    (data / 'mock_normal_notion' / 'cases.json').unlink()
+    assert next(r for r in engine.runners() if r['name'] == 'pipeline')['available'] is False
 
 
 @pytest.mark.parametrize('url,expected', [
@@ -128,9 +128,9 @@ def test_status_and_freshness_versions_independent(inputs, monkeypatch):
         schema_version='1.0', as_of='2026-09-03T12:30:00+09:00', runner='pipeline',
         rules_version='snapshot-rules', knowledge_version='snapshot-knowledge', signals=[], proposals=[],
         summary=FreshnessFile.summarize([], [])))
-    engine.freshness('notion-live', date(2026, 9, 3))
-    engine.status('notion-live', date(2026, 9, 3))
-    info = engine.health()['runners']['notion-live']
+    engine.freshness('pipeline', date(2026, 9, 3))
+    engine.status('pipeline', date(2026, 9, 3))
+    info = engine.health()['runners']['pipeline']
     assert info['freshness']['knowledge_version'] == 'snapshot-knowledge'
     assert info['status']['rules_version'] != info['freshness']['rules_version']
 
@@ -143,9 +143,9 @@ def test_failure_log_has_type_runner_stage_only(inputs, monkeypatch, capsys):
         raise RuntimeError('PRIVATE/path and message')
     monkeypatch.setattr(engine, '_compute', fail)
     client = TestClient(create_app(engine), base_url='http://127.0.0.1')
-    assert client.get('/api/status?runner=normal').status_code == 500
+    assert client.get('/api/status?runner=pipeline').status_code == 500
     message = capsys.readouterr().err
-    assert 'RuntimeError' in message and 'normal' in message and 'status' in message
+    assert 'RuntimeError' in message and 'pipeline' in message and 'status' in message
     assert 'PRIVATE' not in message and 'message' not in message
 
 
@@ -180,9 +180,9 @@ def test_external_output_root_and_snapshot_signature_cache(inputs, monkeypatch):
     engine.runners()
     engine.runners()
     assert len(loads) == 1  # lazy first load, second listing reuses the observation
-    assert engine.freshness('notion-live').as_of.day == 3
+    assert engine.freshness('pipeline').as_of.day == 3
     make_snapshot(out, data, 'second', 5)
-    assert engine.freshness('notion-live').as_of.day == 5
+    assert engine.freshness('pipeline').as_of.day == 5
     assert len(loads) == 2
     # Same directory/file count, changed manifest still invalidates the signature.
     path = first / 'manifest.json'
@@ -250,10 +250,10 @@ def test_latest_snapshot_selected_by_time_not_input_order(inputs, monkeypatch):
     monkeypatch.setattr('recon.api_engine.build_freshness', lambda *a, **kw: FreshnessFile(
         schema_version='1.0', as_of=a[3], runner='pipeline', rules_version='synthetic',
         knowledge_version='synthetic', signals=[], proposals=[], summary=FreshnessFile.summarize([], [])))
-    assert engine.freshness('notion-live').as_of.day == 5
+    assert engine.freshness('pipeline').as_of.day == 5
 
 
-@pytest.mark.parametrize('runner', ['notion-live', 'notion-live-normal'])
+@pytest.mark.parametrize('runner', ['pipeline', 'baseline'])
 def test_same_observed_at_content_change_invalidates_live_result(inputs, monkeypatch, runner):
     from recon.output import FreshnessFile
     root, data = inputs
@@ -410,7 +410,7 @@ def test_inflight_old_snapshot_cannot_republish_stale_result_cache(inputs, monke
                              summary=FreshnessFile.summarize([], []))
     monkeypatch.setattr('recon.api_engine.build_freshness', build)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        pending = pool.submit(engine.freshness, 'notion-live')
+        pending = pool.submit(engine.freshness, 'pipeline')
         try:
             assert started.wait(2)
             path = folder / 'template.md'
@@ -420,6 +420,6 @@ def test_inflight_old_snapshot_cannot_republish_stale_result_cache(inputs, monke
         finally:
             release.set()
         before = pending.result(timeout=2)
-    after = engine.freshness('notion-live')
+    after = engine.freshness('pipeline')
     assert before.as_of == after.as_of and before.knowledge_version != after.knowledge_version
     assert len(calls) == 2
