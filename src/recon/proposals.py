@@ -30,7 +30,9 @@ from recon.output import (
     SCHEMA_VERSION, ChangeProposal, ChangeSignal, Decision, FreshnessFile, KnowledgeRef,
     Reflection, ReflectionCheck, RetroTarget, Target, make_proposal_id, normalize_text,
 )
-from recon.reflection import CO_CITED_SECTION, known_decisions, reflect
+from recon.reflection import (
+    CO_CITED_SECTION, REPLACEMENT_REASON, guard_remove_replacements, known_decisions, reflect,
+)
 
 TARGET_DOCS: dict[str, tuple[str, str]] = {
     "onboarding-checklist": ("온보딩 체크리스트 양식", "인사 담당자"),
@@ -201,7 +203,7 @@ def to_proposals(signal: SignalLink | _KnowledgeLink, drafts: Sequence[DraftItem
             _LOG.warning("proposal_contract_rejected fields=%s", fields)
         except (ValueError, TypeError):
             _LOG.warning("proposal_contract_rejected")
-    return tuple(sorted(proposals, key=lambda p: p.proposal_id))
+    return guard_remove_replacements(sorted(proposals, key=lambda p: p.proposal_id), kb, as_of)
 
 
 def _change_signal(link: SignalLink) -> ChangeSignal:
@@ -576,8 +578,11 @@ def build_freshness(collector, rules, kb: KnowledgeBase, as_of: datetime, *,
     protected = set(raw_decisions) | {
         p.proposal_id for p in proposals.values()
         if p.judgement == '확정' or p.reflection.status == '반영하지 않음'
-        or p.reflection.decision is not None}
+        # 대체 가능성으로 보류한 삭제는 낮추기 전 확정의 보호를 유지한다.
+        or p.reason == REPLACEMENT_REASON or p.reflection.decision is not None}
     reflected = _supersede_drafts(reflected, kb, as_of, diff_impacts, protected)
+    reflected = {p.proposal_id: p for p in guard_remove_replacements(
+        reflected.values(), kb, as_of)}
     _reflect_derived(reflected, registry, raw_decisions, kb, cases, rules, as_of)
     if drafter is not None:
         _reflect_co_cited(reflected, kb, cases, rules, as_of, raw_decisions)
