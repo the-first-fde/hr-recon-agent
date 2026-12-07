@@ -1,0 +1,56 @@
+# ADR-010. 지식 · 실행 상태 저장소로 PostgreSQL + pgvector 를 쓴다
+
+- 상태: **결정됨** · 2026-12-07 (사용자 승인, v2.0 M0 · #145)
+- 관련: ADR-007 (RAG 는 찾고 판정은 코드) · ADR-008 결정 7 (캐시는 파일 · 메모리, 추가 스택은 새 ADR 로) · ADR-011 (LangGraph) · docs/09 REQ-01 · 10 · 13 · 14 · 18
+- 바꾸는 결정: ADR-008 결정 7 의 「별도 DB 를 쓰지 않는다」. 판정 결과 메모리 캐시 · LLM 응답 파일 저장소는 그대로 둔다
+- 이슈: E11 #136 (E11-01 #147 ~ E11-05 #160), E13-02 #152 · E13-05 #156
+
+## 맥락
+
+v1 KMS 는 Markdown + YAML front matter 파일이고, 검색은 메타데이터 필터와 키워드 점수다(`retriever.py`). v2 는 다음이 필요하다.
+
+1. **Day-0 영향 후보(REQ-01)**: 개정판이 없는 날 공지 문장과 관련 문서 · 문단을 찾으려면 키워드 일치보다 넓은 의미 검색이 필요하다. v2 기준선에서 신호 당일 v3.2 고칠 곳 7곳 중 2곳만 후보로 냈다 (docs/05 7절).
+2. **판 · 적용일 · 관계 관리(REQ-14)**: 사람이 문서 판과 문서 관계를 등록 · 승인 · 복구하려면 버전 이력과 트랜잭션이 필요하다.
+3. **실행 상태 · 검토 기록(REQ-10 · 13)**: LangGraph 체크포인트, 검토 결정, 작업 큐가 재시작 뒤에도 남아야 한다 (ADR-011).
+
+세 가지를 각각 다른 저장소로 풀면 서비스가 셋이 된다. 하나의 PostgreSQL 에 관계 데이터 · 벡터 · 체크포인트를 함께 두면 운영 대상이 하나다.
+
+## 결정
+
+1. **PostgreSQL 18 + pgvector** 를 로컬 Docker 컨테이너 하나로 띄운다. 이미지와 버전은 `docs/10_technology_stack.md` 에 고정한다. 외부 관리형 DB · 회사 DB 는 쓰지 않는다.
+2. **원본은 여전히 파일 KMS 다.** `data/knowledge` 의 Markdown · YAML 이 작성 원본이고, DB 는 그것을 가져온(import) 색인 · 판 이력 · 실행 상태다(Knowledge-first). DB 를 지우고 다시 가져오면 같은 상태가 된다.
+3. **접근 계층**: SQLAlchemy 2 (Core 중심) + Alembic 마이그레이션 + psycopg 3. 벡터 칸은 `pgvector` Python 패키지로 다룬다. LangChain 벡터스토어 래퍼(`langchain-postgres`)는 쓰지 않는다 — 열람 범위 · 판 필터를 SQL 에서 직접 통제하기 위해서다.
+4. **판정은 DB 가 하지 않는다.** 검색은 후보를 줄 뿐이고, 적용 판 선택 · 고칠지 여부 · 소급은 Python 코드가 정한다 (ADR-004 · 007).
+5. **모델 전 권한 검사**: 검색 질의는 `access_scope`(llm_allowed) · 유효 기간(`effective_from ≤ as_of < effective_to`) 조건을 SQL 에 넣는다. 미래 판 · 허용 밖 문서는 후보에 나오지 않는다 (REQ-08 · 09).
+6. **임베딩 모델은 측정으로 고른다.** 후보 비교는 EXP-01(E11-03). 모델 · 차원 · 버전 · 거리 기준을 DB 에 문서 단위로 기록하고, 바뀐 조각만 다시 색인한다.
+7. **멀티테넌시 · 별도 벡터 DB · Redis · 메시지 브로커를 두지 않는다.** 작업 큐도 PostgreSQL 테이블(E13-05)로 한다.
+8. **기존 경로를 남긴다.** 파일 KMS 로더(`knowledge.py`)와 키워드 검색은 저장소 선택(`file` · `postgres`)으로 계속 돌 수 있게 둔다. 평가(docs/05)는 두 경로를 같은 정답으로 비교한다.
+
+## 모양 (스켈레톤)
+
+| 테이블 (안, E11-02 에서 확정) | 칸 요지 |
+|---|---|
+| `knowledge_doc` | doc_id · version · effective_from/to · access_scope · source 경로 · 해시 |
+| `knowledge_chunk` | doc 판 참조 · 위치(절 · 행) · 본문 · 임베딩 · 임베딩 모델/차원/버전 |
+| `doc_relation` | 원본 doc · 대상 doc · 관계 종류(governs · derived · co-cited) · 승인 상태 |
+| `run` · `run_step` | 실행 ID · 기준 시각 · 상태 · 실패 사유 (REQ-10) |
+| `review_decision` | 제안 ID · 결정 · 사람 · 시각 · 메모 (`decisions.jsonl` 과 같은 뜻) |
+| LangGraph 체크포인트 | `langgraph-checkpoint-postgres` 가 만드는 테이블 (ADR-011) |
+
+## 결과
+
+- 의존성이 늘어난다: Docker, PostgreSQL 컨테이너, SQLAlchemy · Alembic · psycopg · pgvector. 선택 설치 그룹으로 두어 v1 경로는 DB 없이 돈다.
+- 세 OS 에서 같은 `docker compose` 명령으로 띄워야 한다 (D12). CI 는 같은 이미지를 서비스 컨테이너로 쓴다 (E11-01).
+- DB 에 들어가는 것은 허용 목록 안의 지식 · 파파라치 전용 출력뿐이다. 데이터팩 원본 · 개인정보 칸은 넣지 않는다 (docs/04). DB 볼륨은 로컬 전용이고 커밋하지 않는다.
+
+## 전환 · 롤백
+
+- 전환: E11-01 환경 → E11-02 스키마 · 마이그레이션 · KMS import → E11-03 임베딩 비교 · 색인 → E11-04 검색 · Context Builder 연동.
+- 롤백: 저장소 선택을 `file` 로 돌리면 v1 경로로 돈다. 스키마는 Alembic 으로 한 단계씩 내린다. DB 는 원본이 아니므로 지우고 다시 가져와도 정보가 사라지지 않는다 (검토 결정만 예외 — `decisions.jsonl` 로 내보내기를 둔다).
+
+## 버린 대안
+
+- 파일 + 메모리 유지(ADR-008 결정 7): 판 이력 · 검토 기록 · 체크포인트의 재시작 내구성과 의미 검색을 함께 풀지 못한다.
+- SQLite + 벡터 확장: 한 프로세스에는 충분하지만 워커 · API 동시 쓰기와 LangGraph Postgres 체크포인터를 쓸 수 없다.
+- 별도 벡터 DB(Qdrant · Chroma 등): 서비스가 둘이 되고 판 · 권한 필터를 두 곳에서 맞춰야 한다.
+- 외부 관리형 DB: 배포 승인이 필요하고 docs/04 S8 · 인터뷰 제약과 맞지 않는다.
