@@ -151,6 +151,7 @@ class Summary(_Strict):
 class CaseStatus(_Strict):
     case_id: str
     name: str
+    department: str | None = None
     start_on: date
     template_version: str
     summary: Summary

@@ -20,9 +20,11 @@ import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
+from ui.calendar import choose_day  # noqa: E402
+from ui.api_client import ApiClientError, choose_request, get_status, source_label  # noqa: E402
 from ui.viewer_data import (ACTION_LABELS, MISMATCH_COLORS, OUT_MISMATCHES, OUT_STATUSES,  # noqa: E402
-                            RUNNER_LABELS, STATUS_COLORS, Source, available_files, cell_css, checkbox_label,
-                            digest_items, evidence_rows, filter_items, fmt_date, history_rows, item_rows, kst, load,
+                            RUNNER_LABELS, STATUS_COLORS, Source, api_source, available_files, cell_css, checkbox_label,
+                            case_rows, filter_cases, dataframe_key, filter_select, digest_items, evidence_rows, filter_items, fmt_date, history_rows, item_rows, kst, load,
                             options, source_signature)
 
 
@@ -47,50 +49,71 @@ def _style_status(df: pd.DataFrame):
 
 with st.sidebar:
     st.header("온보딩 상태 대사")
-    files = available_files()          # 코드가 정한 폴더에서 찾은 목록. 경로를 입력받지 않는다
-    if not files:
-        st.error("열 수 있는 파일이 없습니다 (out/replay · docs/samples).")
-        st.stop()
-    pick = st.selectbox("파일", range(len(files)), format_func=lambda k: _rel(files[k]))
-    chosen = files[pick]
-    try:
-        src = _load_status(str(chosen), source_signature(chosen))
-    except (OSError, json.JSONDecodeError, ValidationError, ValueError) as e:
-        # 파일이 깨졌거나 출력 계약(docs/07)과 맞지 않을 때: 화면을 멈추고 이유만 보여 준다
-        st.error(f"파일을 열 수 없습니다: {_rel(chosen)}")
-        st.caption(f"{type(e).__name__}: {str(e).splitlines()[0][:200]}")
-        st.stop()
+    st.caption(source_label(st.session_state.get("data_source", "API")))
+    if st.session_state.get("data_source", "API") == "API":
+        try:
+            runner, requested_day = choose_request(st)
+            src = api_source(get_status(runner, requested_day))
+        except ApiClientError as error:
+            st.error(str(error))
+            st.stop()
+    else:
+        files = available_files()          # 코드가 정한 폴더에서 찾은 목록. 경로를 입력받지 않는다
+        if not files:
+            st.error("열 수 있는 파일이 없습니다 (out/replay · docs/samples).")
+            st.stop()
+        pick = st.selectbox("파일", range(len(files)), format_func=lambda k: _rel(files[k]))
+        chosen = files[pick]
+        try:
+            src = _load_status(str(chosen), source_signature(chosen))
+        except (OSError, json.JSONDecodeError, ValidationError, ValueError) as e:
+            # 파일이 깨졌거나 출력 계약(docs/07)과 맞지 않을 때: 화면을 멈추고 이유만 보여 준다
+            st.error(f"파일을 열 수 없습니다: {_rel(chosen)}")
+            st.caption(f"{type(e).__name__}: {str(e).splitlines()[0][:200]}")
+            st.stop()
     if src.runner != "pipeline":
         st.warning(f"{RUNNER_LABELS[src.runner]} — 엔진 결과가 아닙니다.")
 
-    dates = src.dates
-    if len(dates) > 1:
-        day = st.select_slider("날짜 (매일 18:00 기준)", options=dates, value=dates[-1], format_func=fmt_date)
-    else:
-        day = dates[0]
-        st.caption(f"날짜: {day:%Y-%m-%d} (하루치 파일)")
+    day = src.dates[0] if st.session_state.get("data_source", "API") == "API" else choose_day(
+        st, src.dates, key="file_status_calendar")
     status_file = src.days[day]
 
     cases = {c.case_id: c for c in status_file.cases}
-    if not cases:
-        st.info("이 날짜에 진행 중인 온보딩 케이스가 없습니다.")
-        st.stop()
-    case_id = st.selectbox("입사자", list(cases), format_func=lambda k: f"{cases[k].name} ({k})") \
-        if len(cases) > 1 else next(iter(cases))
-    case = cases[case_id]
 
-    st.divider()
-    st.subheader("걸러 보기")
-    opts = options(case)
-    only_mismatch = st.toggle("불일치만", value=False)
-    statuses = st.multiselect("상태", opts["status"])
-    owners = st.multiselect("담당", opts["owner"])
-    phases = st.multiselect("단계", opts["phase"])
-    st.divider()
+case_id = st.query_params.get("case")
+if case_id not in cases:
+    st.title("온보딩 상태")
     st.caption(f"규칙 · 양식: {status_file.rules_version}")
+    if case_id:
+        st.info("이 날짜의 응답에 없는 입사자입니다. 목록에서 골라 주세요.")
+    st.metric("온보딩 중", f"{len(status_file.cases)}명")
+    c1, c2, c3, c4 = st.columns(4)
+    name = c1.text_input("이름 검색", placeholder="전체")
+    departments = filter_select(c2, "부서", sorted({c.department for c in cases.values() if c.department and c.department.strip()}))
+    delayed = c3.toggle("지연 있음")
+    mismatch = c4.toggle("불일치 있음")
+    shown = filter_cases(status_file.cases, name=name, departments=departments, delayed=delayed, mismatch=mismatch)
+    if shown:
+        key = dataframe_key("case_rows", (status_file.as_of, status_file.runner, name, departments, delayed, mismatch,
+                                  [c.case_id for c in shown], st.session_state.get("case_list_visit", 0)))
+        event = st.dataframe(pd.DataFrame(case_rows(shown)), hide_index=True, width="stretch",
+                             on_select="rerun", selection_mode="single-row", key=key)
+        if event.selection.rows:
+            st.query_params["case"] = shown[event.selection.rows[0]].case_id
+            st.session_state["case_list_visit"] = st.session_state.get("case_list_visit", 0) + 1
+            st.rerun()
+    else:
+        st.info("조건에 맞는 입사자가 없습니다.")
+    st.stop()
+
+case = cases[case_id]
+if st.button("← 목록으로"):
+    del st.query_params["case"]
+    st.rerun()
 
 st.title(f"{case.name} 온보딩")
-st.caption(f"{kst(status_file.as_of):%Y-%m-%d %H:%M} 기준 · 입사 {case.start_on:%Y-%m-%d} · 양식 {case.template_version}")
+st.caption(f"규칙 · 양식: {status_file.rules_version}")
+st.caption(f"{kst(status_file.as_of):%Y-%m-%d %H:%M} 기준 · 부서 {case.department if case.department and case.department.strip() else '—'} · 입사 {case.start_on:%Y-%m-%d} · 양식 {case.template_version}")
 
 cols = st.columns(len(OUT_STATUSES))
 for col, s in zip(cols, OUT_STATUSES):
@@ -99,21 +122,34 @@ cols = st.columns(len(OUT_MISMATCHES))
 for col, m in zip(cols, OUT_MISMATCHES):
     col.metric(f"⚠ {m}", case.summary.mismatch[m])
 
+opts = options(case)
+c1, c2, c3, c4 = st.columns(4)
+only_mismatch = c1.toggle("불일치만", value=False)
+statuses = filter_select(c2, "상태", opts["status"])
+owners = filter_select(c3, "담당", opts["owner"])
+phases = filter_select(c4, "단계", opts["phase"])
+
 items = filter_items(case.items, statuses=statuses, owners=owners, phases=phases, only_mismatch=only_mismatch)
-tab_table, tab_digest, tab_detail = st.tabs(["현황 표", f"제안 ({len(digest_items(case.items))})", "항목 상세"])
+tab_table, tab_digest = st.tabs(["현황 표", f"제안 ({len(digest_items(case.items))})"])
+selected_item = None
 
 with tab_table:
-    st.caption(f"{len(items)} / {len(case.items)} 항목 · 상태 = 증거로 본 실제 상태, 체크박스 = 원래 체크리스트")
+    st.caption(f"{len(items)} / {len(case.items)} 항목 · 상태 = 증거로 본 실제 상태, 체크박스 = 원래 체크리스트. 행을 누르면 근거 · 이력이 아래에 열립니다")
     if items:
         df = pd.DataFrame(item_rows(items))
-        st.dataframe(
+        event = st.dataframe(
             _style_status(df), hide_index=True, width="stretch",
+            on_select="rerun", selection_mode="single-row",
+            key=dataframe_key("item_rows", (case_id, status_file.as_of, status_file.runner, statuses, owners, phases, only_mismatch,
+                                      [item.item_id for item in items])),
             column_config={
                 "이름": st.column_config.TextColumn(width="large"),
                 "틀린 날": st.column_config.TextColumn(help="체크박스가 실제 상태와 달랐던 날 수 (누적, 파일의 days_wrong)"),
                 "근거": st.column_config.NumberColumn(help="근거 개수", format="%d건"),
             },
         )
+        if event.selection.rows:
+            selected_item = items[event.selection.rows[0]]
     else:
         st.info("조건에 맞는 항목이 없습니다.")
 
@@ -136,37 +172,30 @@ with tab_digest:
             if i.days_wrong:
                 st.caption(f"체크박스 누적 불일치 {i.days_wrong}일")
 
-with tab_detail:
-    if not items:
-        st.info("조건에 맞는 항목이 없습니다.")
+if selected_item is not None:
+    it = selected_item
+    st.subheader(f"{it.item_id} · {it.title}")
+    if it.mismatch:
+        st.markdown(_badges(it.mismatch))
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("상태", it.status)
+    c2.metric("기한", fmt_date(it.due) or "-")
+    c3.metric("완료일", fmt_date(it.completed_on) or "-")
+    c4.metric("체크박스", checkbox_label(it))
+    st.caption(f"{it.phase} · 담당 {it.owner}" + (f" (+{' · '.join(it.together)})" if it.together else "")
+               + f" · 증거 경로 {it.tier}" + ("" if it.applies else " · 이 입사자에게 해당 없음"))
+    for sug in it.suggestions:
+        st.info(sug.text)
+
+    st.markdown("**근거**")
+    if it.evidence:
+        st.dataframe(pd.DataFrame(evidence_rows(it)), hide_index=True, width="stretch",
+                     column_config={"확신도": st.column_config.NumberColumn(format="%.2f")})
     else:
-        by_id = {i.item_id: i for i in items}
-        default = next((k for k, i in by_id.items() if i.mismatch), next(iter(by_id)))
-        pick = st.selectbox("항목", list(by_id), index=list(by_id).index(default),
-                            format_func=lambda k: f"{k} · {by_id[k].title}")
-        it = by_id[pick]
-        st.subheader(f"{it.item_id} · {it.title}")
-        if it.mismatch:
-            st.markdown(_badges(it.mismatch))
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("상태", it.status)
-        c2.metric("기한", fmt_date(it.due) or "-")
-        c3.metric("완료일", fmt_date(it.completed_on) or "-")
-        c4.metric("체크박스", checkbox_label(it))
-        st.caption(f"{it.phase} · 담당 {it.owner}" + (f" (+{' · '.join(it.together)})" if it.together else "")
-                   + f" · 증거 경로 {it.tier}" + ("" if it.applies else " · 이 입사자에게 해당 없음"))
-        for sug in it.suggestions:
-            st.info(sug.text)
+        st.caption("근거 없음")
 
-        st.markdown("**근거**")
-        if it.evidence:
-            st.dataframe(pd.DataFrame(evidence_rows(it)), hide_index=True, width="stretch",
-                         column_config={"확신도": st.column_config.NumberColumn(format="%.2f")})
-        else:
-            st.caption("근거 없음")
-
-        st.markdown("**상태가 바뀐 날**")
-        if it.history:
-            st.dataframe(_style_status(pd.DataFrame(history_rows(it))), hide_index=True)
-        else:
-            st.caption("이력 없음")
+    st.markdown("**상태가 바뀐 날**")
+    if it.history:
+        st.dataframe(_style_status(pd.DataFrame(history_rows(it))), hide_index=True)
+    else:
+        st.caption("이력 없음")

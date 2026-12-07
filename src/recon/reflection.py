@@ -9,10 +9,14 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from recon.drafter import TITLE_FIELD, VERSION_SUMMARY_FIELD, row_cells
-from recon.freshness import Impact, ImpactCandidate, judge_impacts, retro_targets
+from recon.drafter import TITLE_FIELD, VERSION_SUMMARY_FIELD, row_cells, template_rows
+from recon.freshness import (
+    DIFF_AMBIGUOUS_REASON, ITEM_METADATA_MISSING_REASON, Impact, ImpactCandidate,
+    judge_impacts, precommit_confirmed,
+    retro_targets, template_diff_impacts,
+)
 from recon.judge import KST
-from recon.knowledge import CHECKLIST_DOC_ID, KnowledgeBase, KnowledgeError
+from recon.knowledge import CHECKLIST_DOC_ID, KnowledgeBase, KnowledgeDoc, KnowledgeError
 from recon.mapper import redact
 from recon.output import ChangeProposal, Decision, Reflection, RetroTarget, normalize_text
 
@@ -22,6 +26,71 @@ _CONTRACT_REASON = '반영 확인 결과 계약 검증 실패'
 _RETRO_KNOWLEDGE_REASON = '소급 판정 근거 지식 판을 관측할 수 없음'
 _VERSION_SUMMARY_REASON = '판 요약 칸은 판마다 바뀌어 반영 기준으로 쓸 수 없음'
 _CHECKLIST_TEXT_REASON = '양식 표 본문에는 판 요약 칸이 섞여 문구 대조를 반영 기준으로 쓸 수 없음'
+CO_CITED_SECTION = '함께 안내된 원본'
+REPLACEMENT_REASON = '같은 원본의 새 항목 후보와 함께 — 대체일 수 있음'
+
+
+def guard_remove_replacements(proposals, kb, as_of):
+    """유효한 새 항목과 함께 나온 반영 전 삭제 확정만 보류한다."""
+    proposals = tuple(proposals)
+    add_sources = {(p.source.doc_id, p.source.version) for p in proposals
+                   if p.target.doc_id == CHECKLIST_DOC_ID and p.op == 'add'
+                   and p.reflection.status != '반영하지 않음'}
+    result = []
+    for proposal in proposals:
+        if (proposal.target.doc_id == CHECKLIST_DOC_ID and proposal.op == 'remove'
+                and proposal.reflection.status != '반영됨'):
+            # 이전 보류도 현재 제안 집합으로 다시 판단한다. add가 거절되면 복구한다.
+            if proposal.reason == REPLACEMENT_REASON:
+                judgement, reason = _rejudge(proposal, kb, as_of)
+                proposal = ChangeProposal.model_validate(proposal.model_dump() | {
+                    'judgement': judgement, 'reason': reason})
+            if (proposal.judgement == '확정'
+                    and (proposal.source.doc_id, proposal.source.version) in add_sources):
+                candidate = ImpactCandidate(
+                    proposal.source.doc_id, proposal.source.version, proposal.target.doc_id,
+                    proposal.target.item_id, proposal.target.section, proposal.op, 'candidate',
+                    tuple(proposal.evidence_refs))
+                impacts = judge_impacts([candidate], kb, as_of)
+                if impacts and impacts[0].reason == ITEM_METADATA_MISSING_REASON:
+                    # 판 차이는 반영 전 문구 추정과 독립된 확정 근거다.
+                    confirmed_diff = any(
+                        impact.judgement == '확정' and impact.change.op == 'remove'
+                        and impact.change.item_id == proposal.target.item_id
+                        and (impact.source.id, impact.source.version)
+                        == (proposal.source.doc_id, proposal.source.version)
+                        for impact in template_diff_impacts(kb, as_of))
+                    try:
+                        template = _baseline(proposal, kb, as_of.astimezone(KST).date())
+                    except KnowledgeError:
+                        template = None
+                    if (not confirmed_diff and template is not None
+                            and precommit_confirmed('remove', proposal.target.item_id,
+                                                    proposal.quote, impacts[0].knowledge, template)):
+                        proposal = ChangeProposal.model_validate(proposal.model_dump() | {
+                            'judgement': '확인 필요', 'reason': REPLACEMENT_REASON})
+        result.append(proposal)
+    return tuple(result)
+
+
+def _is_co_cited(proposal):
+    return (proposal.target.section == CO_CITED_SECTION and proposal.target.item_id is None
+            and proposal.target.version is not None and proposal.op == 'modify'
+            and proposal.check.method == 'text')
+
+
+def _co_cited_check(proposal, kb, day):
+    versions = [doc for doc in kb.docs if doc.id == proposal.target.doc_id
+                and proposal.source.effective_from <= doc.effective_from <= day]
+    if versions:
+        latest = max(versions, key=lambda doc: doc.effective_from)
+        return _result(day, latest, status='확인 필요',
+                       reason='원본 뒤 판이 있으나 내용 대조는 담당자 확인')
+    try:
+        baseline = _baseline(proposal, kb, day)
+    except KnowledgeError:
+        baseline = None
+    return _result(day, baseline)
 
 
 class _Decisions(dict[str, Decision]):
@@ -128,7 +197,35 @@ def _field_changed(old_cells, cells, key) -> bool:
     return bool(after and normalize_text(old_cells.get(TITLE_FIELD, '')))
 
 
-def _field_check(proposal, kb, day, template):
+def _unique_source_diff(proposal: ChangeProposal, kb: KnowledgeBase, day: date) -> bool:
+    """원본 적용일 창 안의 확정 판 차이만 반영 확인 근거로 쓴다."""
+    if proposal.target.doc_id != CHECKLIST_DOC_ID:
+        return False
+    try:
+        baseline = _baseline(proposal, kb, day)
+        current = kb.effective(proposal.target.doc_id, day)
+    except KnowledgeError:
+        return False
+    as_of = datetime(day.year, day.month, day.day, tzinfo=KST)
+    for impact in template_diff_impacts(kb, as_of):
+        if (impact.change.op != 'modify' or impact.change.item_id != proposal.target.item_id
+                or (impact.source.id, impact.source.version)
+                != (proposal.source.doc_id, proposal.source.version)
+                or impact.judgement != '확정'):
+            continue
+        try:
+            new = kb.version(proposal.target.doc_id, impact.change.new_version, day)
+        except KnowledgeError:
+            continue
+        row = template_rows(new).get(proposal.target.item_id)
+        if (new.effective_from > baseline.effective_from and row is not None
+                and row == template_rows(current).get(proposal.target.item_id)):
+            return True
+    return False
+
+
+def _field_check(proposal: ChangeProposal, kb: KnowledgeBase, day: date,
+                 template: KnowledgeDoc) -> Reflection:
     check = proposal.check
     if VERSION_SUMMARY_FIELD in check.fields:
         return _result(day, template, status='확인 필요', reason=_VERSION_SUMMARY_REASON)
@@ -136,20 +233,29 @@ def _field_check(proposal, kb, day, template):
     if cells is None or set(check.fields) - cells.keys():
         return _result(day, template, status='확인 필요', reason='대상 행 또는 열 없음')
     observed = '\n'.join(f'{key}: {cells[key]}' for key in check.fields)
-    matches = [normalize_text(value) == normalize_text(cells[key])
-               if check.method == 'field_values' else normalize_text(value) in normalize_text(cells[key])
-               for key, value in check.fields.items()]
-    if all(matches):
-        return _result(day, template, status='반영됨', observed=observed)
+    def matches(row):
+        return all(normalize_text(value) == normalize_text(row[key])
+                   if check.method == 'field_values' else normalize_text(value) in normalize_text(row[key])
+                   for key, value in check.fields.items())
+
+    old = None
+    old_cells = None
     if proposal.op == 'modify':
         try:
             old = _baseline(proposal, kb, day)
         except KnowledgeError:
-            old = None
+            pass
         old_cells = row_cells(old, check.item_id) if old is not None else None
+    baseline_matches = (old_cells is not None and not (set(check.fields) - old_cells.keys())
+                        and matches(old_cells))
+    if matches(cells) and not baseline_matches:
+        return _result(day, template, status='반영됨', observed=observed)
+    if proposal.op == 'modify':
         if (old is not None and template.effective_from > old.effective_from
                 and old_cells is not None and not (set(check.fields) - old_cells.keys())
                 and all(_field_changed(old_cells, cells, key) for key in check.fields)):
+            return _result(day, template, status='반영됨', observed=observed)
+        if _unique_source_diff(proposal, kb, day):
             return _result(day, template, status='반영됨', observed=observed)
     if check.method == 'field_values':
         return _result(day, template, observed=observed)
@@ -170,14 +276,22 @@ def _new_check(proposal, kb, day, template):
     observed = _section_body(template, section)
     if observed is None:
         return _result(day, template, status='확인 필요', reason='대상 구역 없음')
-    added = [item for item in section_items(template, section) if item not in old.item_ids]
-    matches, unreadable = [], False
+    def row_ids(body):
+        return [match[1] for line in body.splitlines()
+                if (match := re.match(r'^\|\s*(ON-\d{2})\s*\|', line))]
+    old_ids = set(row_ids(old.body))
+    added = [item for item in row_ids(observed) if item not in old_ids]
+    matches, unreadable, best = [], False, 0
     for item in added:
         cells = row_cells(template, item)
         if cells is None or TITLE_FIELD not in cells:
             unreadable = True
             continue
-        if all(normalize_text(word) in normalize_text(cells[TITLE_FIELD]) for word in proposal.check.keywords):
+        score = sum(normalize_text(word) in normalize_text(cells[TITLE_FIELD])
+                    for word in proposal.check.keywords)
+        if score > best:
+            best, matches = score, [item]
+        elif score and score == best:
             matches.append(item)
     if len(matches) == 1:
         return _result(day, template, status='반영됨', observed=observed, item_id=matches[0])
@@ -185,6 +299,9 @@ def _new_check(proposal, kb, day, template):
         return _result(day, template, status='확인 필요', observed=observed, reason='새 항목 후보가 둘 이상')
     if unreadable:
         return _result(day, template, status='확인 필요', observed=observed, reason='대상 행 또는 항목 열 없음')
+    if (template.version != proposal.target.version and not added
+            and not set(row_ids(template.body)) - old_ids):
+        return _result(day, template, observed=observed)
     return _mismatch(proposal, kb, day, template, observed, lambda doc: _section_body(doc, section))
 
 
@@ -201,6 +318,8 @@ def _text_check(proposal, kb, day, template):
 
 
 def check_reflection(proposal, kb: KnowledgeBase, day: date) -> Reflection:
+    if _is_co_cited(proposal):
+        return _co_cited_check(proposal, kb, day)
     try:
         template = kb.effective(proposal.target.doc_id, day)
     except KnowledgeError:
@@ -236,6 +355,28 @@ def _retro(proposal, reflection, kb, cases, rules, as_of):
     return [RetroTarget(**vars(result)) for result in retro_targets(impact, cases, rules, kb, as_of)]
 
 
+def _rejudge(proposal, kb, as_of):
+    candidate = ImpactCandidate(
+        proposal.source.doc_id, proposal.source.version, proposal.target.doc_id,
+        proposal.target.item_id, proposal.target.section, proposal.op, 'candidate',
+        tuple(proposal.evidence_refs))
+    impacts = judge_impacts([candidate], kb, as_of)
+    if not impacts:
+        return '확인 필요', '영향 판정 근거 지식 판을 관측할 수 없음'
+    impact = impacts[0]
+    if impact.reason != ITEM_METADATA_MISSING_REASON:
+        return impact.judgement, impact.reason
+    try:
+        template = kb.version(proposal.target.doc_id, proposal.target.version,
+                              as_of.astimezone(KST).date())
+    except KnowledgeError:
+        return impact.judgement, impact.reason
+    if precommit_confirmed(proposal.op, proposal.target.item_id, proposal.quote,
+                           impact.knowledge, template):
+        return '확정', None
+    return impact.judgement, impact.reason
+
+
 def _rebuild(proposal, reflection, kb, cases, rules, as_of):
     data = proposal.model_dump()
     try:
@@ -247,18 +388,19 @@ def _rebuild(proposal, reflection, kb, cases, rules, as_of):
             'new_item_id': None, 'decision': None})
         retro = proposal.retro
     data.update(reflection=reflection, retro=retro)
-    if reflection.status == '반영됨':
+    if _is_co_cited(proposal):
+        return ChangeProposal.model_validate(data)
+    if (proposal.target.version is None and proposal.target.item_id is None
+            and f'rules:derived_docs.yaml#{proposal.target.doc_id}' in proposal.evidence_refs):
+        # 계보는 내용 대조 근거가 아니다. 관측 결과와 영향 판단은 분리한다.
+        data.update(judgement='확인 필요',
+                    reason=f'원본 본문이 없어 내용 대조 불가 — {proposal.target.owner} 확인')
+        return ChangeProposal.model_validate(data)
+    if reflection.status == '반영됨' and proposal.reason != DIFF_AMBIGUOUS_REASON:
         data.update(judgement='확정', reason=None)
     elif proposal.judgement == '확정':
-        candidate = ImpactCandidate(
-            proposal.source.doc_id, proposal.source.version, proposal.target.doc_id,
-            proposal.target.item_id, proposal.target.section, proposal.op, 'candidate',
-            tuple(proposal.evidence_refs))
-        impacts = judge_impacts([candidate], kb, as_of)
-        if impacts:
-            data.update(judgement=impacts[0].judgement, reason=impacts[0].reason)
-        else:
-            data.update(judgement='확인 필요', reason='영향 판정 근거 지식 판을 관측할 수 없음')
+        judgement, reason = _rejudge(proposal, kb, as_of)
+        data.update(judgement=judgement, reason=reason)
     return ChangeProposal.model_validate(data)
 
 

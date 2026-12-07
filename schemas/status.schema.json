@@ -7,6 +7,18 @@
           "title": "Case Id",
           "type": "string"
         },
+        "department": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Department"
+        },
         "items": {
           "items": {
             "$ref": "#/$defs/ItemStatus"

@@ -35,16 +35,16 @@ REFLECTION_BADGES: dict[str, str] = {"반영됨": "green", "남음": "orange", "
 # 사람이 먼저 봐야 할 것부터: 확인 필요 → 남음 → 반영하지 않음 → 반영됨 (정렬만, 값은 그대로)
 REFLECTION_ORDER: tuple[str, ...] = ("확인 필요", "남음", "반영하지 않음", "반영됨")
 WEEKDAYS = "월화수목금토일"
-DAY_BUTTONS_MAX = 7     # 날짜가 이보다 적으면 본문 위 버튼으로, 많으면 사이드바 막대로 고른다 (시연 · 영상용)
 FLOW_STEPS: tuple[str, ...] = ("바뀐 규칙", "고칠 곳 초안", "담당자가 원본 수정", "다음 실행에서 반영 확인")
 
 
 @dataclass(frozen=True)
 class FreshnessSource:
-    """날짜별 리플레이 · 샘플 또는 실행 시각별 실조회. 기존 days · dates 속성을 유지한다."""
-    path: Path
+    """API, 날짜별 리플레이 · 샘플 또는 실행 시각별 실조회."""
+    path: Path | None
     days: dict[date | datetime, FreshnessFile]
-    kind: Literal["live", "replay", "sample"]
+    kind: Literal["live", "replay", "sample", "api"]
+    status_days: dict[date, StatusFile] | None = None
 
     @property
     def dates(self) -> list[date | datetime]:
@@ -60,7 +60,7 @@ class FreshnessSource:
             return LIVE_LABEL
         if self.kind == "sample":
             return "샘플"
-        return {"pipeline": "리플레이 엔진", "baseline": "기준선"}[self.runner]
+        return {"pipeline": "리플레이 엔진", "baseline": "기준선", "sample": "샘플"}[self.runner]
 
 
 def _is_live(path: Path) -> bool:
@@ -71,6 +71,11 @@ def _live_runs(path: Path) -> list[Path]:
     if not path.is_dir():
         return []
     return sorted(p for p in path.iterdir() if p.is_dir() and RUN_NAME.fullmatch(p.name))
+
+
+def api_source(doc: FreshnessFile, status: StatusFile | None = None) -> FreshnessSource:
+    return FreshnessSource(None, {kst_date(doc.as_of): doc}, "api",
+                           {kst_date(status.as_of): status} if status is not None else {})
 
 
 def available_sources() -> list[Path]:
@@ -131,8 +136,6 @@ def load_source(path: str | Path, allowed: tuple[Path, ...] = ALLOWED_DIRS) -> F
     days: dict[date, FreshnessFile] = {}
     for f in files:
         doc = _read(f, allowed)
-        if doc.knowledge_version.startswith(LIVE_PREFIX):
-            raise ValueError(f"리플레이 · 샘플 폴더에 notion 실조회 결과가 있습니다: {f}")
         day = kst_date(doc.as_of)          # 폴더 이름은 KST 날짜 (recon.clock)
         if path.is_dir() and freshness_path(day, path) != f:
             raise ValueError(f"폴더 날짜와 as_of 가 다릅니다: {f}")
@@ -240,11 +243,17 @@ def sort_proposals(proposals: list[ChangeProposal]) -> list[ChangeProposal]:
 
 
 def filter_proposals(proposals: list[ChangeProposal], *, reflection: list[str] | None = None,
-                     judgement: list[str] | None = None) -> list[ChangeProposal]:
+                     judgement: list[str] | None = None,
+                     owners: list[str] | None = None, sources: list[str] | None = None,
+                     ops: list[str] | None = None, only_retro: bool = False) -> list[ChangeProposal]:
     """걸러 보기. 빈 목록 · None 은 '전부'."""
     return [p for p in proposals
             if (not reflection or p.reflection.status in reflection)
-            and (not judgement or p.judgement in judgement)]
+            and (not judgement or p.judgement in judgement)
+            and (not owners or p.target.owner in owners)
+            and (not sources or p.source.doc_id in sources)
+            and (not ops or p.op in ops)
+            and (not only_retro or bool(p.retro))]
 
 
 def proposal_rows(proposals: list[ChangeProposal]) -> list[dict]:
@@ -253,6 +262,7 @@ def proposal_rows(proposals: list[ChangeProposal]) -> list[dict]:
         "위치": where(p),
         "변경": OP_LABELS[p.op],
         "고칠 사람": p.target.owner,
+        "바뀐 규칙": p.source.doc_id,
         "바꿀 내용": change_text(p),
         "판정": p.judgement,
         "반영 확인": p.reflection.status,
@@ -289,12 +299,17 @@ def case_progress(src: "FreshnessSource", day: date | datetime,
 
     status.json 의 as_of · runner 가 그날 freshness.json 과 다르면 ValueError (잇지 않는다).
     판정하지 않는다: status.json 에 적힌 status · due 를 그대로 옮긴다."""
-    if src.kind == "live" or not src.path.is_dir():
-        return {}
-    path = status_path(day, src.path)
-    if not path.exists():
-        return {}
-    status = StatusFile.model_validate_json(safe_input_path(path, allowed).read_text(encoding="utf-8"))
+    if src.path is None:
+        status = (src.status_days or {}).get(day)
+        if status is None:
+            return {}
+    else:
+        if src.kind == "live" or not src.path.is_dir():
+            return {}
+        path = status_path(day, src.path)
+        if not path.exists():
+            return {}
+        status = StatusFile.model_validate_json(safe_input_path(path, allowed).read_text(encoding="utf-8"))
     doc = src.days[day]
     # 같은 폴더 · 같은 날 이름이어도 내용이 다른 실행일 수 있다: 기준 시각 · 판정기가 같을 때만 잇는다 (#57 리뷰)
     if kst_date(status.as_of) != day or status.as_of != doc.as_of or status.runner != doc.runner:

@@ -348,17 +348,15 @@ def test_live_rejects_whole_source(live_root, tmp_path, problem):
 
 
 @pytest.mark.parametrize("runner,label", [("pipeline", "리플레이 엔진"), ("baseline", "기준선"), ("sample", "샘플")])
-def test_nonlive_labels_and_notion_prefix_rejection(tmp_path, runner, label):
+def test_nonlive_labels_and_notion_prefix(tmp_path, runner, label):
     path = _live_file(tmp_path, prefix="synthetic")
     raw = json.loads(path.read_text(encoding="utf-8")) | {"runner": runner}
     path.write_text(json.dumps(raw), encoding="utf-8")
     assert load_source(path.parent.parent, allowed=(tmp_path,)).source_label == label
     raw["knowledge_version"] = "notion · synthetic"
     path.write_text(json.dumps(raw), encoding="utf-8")
-    with pytest.raises(ValueError, match="notion"):
-        load_source(path.parent.parent, allowed=(tmp_path,))
-    with pytest.raises(ValueError, match="notion"):
-        load_source(path, allowed=(tmp_path,))
+    assert load_source(path.parent.parent, allowed=(tmp_path,)).source_label == label
+    assert load_source(path, allowed=(tmp_path,)).source_label == label
 
 
 def test_live_signature_tracks_runs_and_replacements(live_root):

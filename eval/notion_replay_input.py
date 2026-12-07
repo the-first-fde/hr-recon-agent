@@ -157,7 +157,7 @@ def _exchange(left, right):
         raise OSError(ctypes.get_errno(), 'atomic_directory_exchange_failed')
 
 
-def _stage(prepared, target):
+def _stage(prepared, target, *, case_fields=None):
     source, files, events, summary, _, _ = prepared
     work = Path(tempfile.mkdtemp(prefix='.e829-', dir=target.parent))
     try:
@@ -168,6 +168,12 @@ def _stage(prepared, target):
                 destination.mkdir(exist_ok=True)
             elif path == source / 'events.jsonl':
                 destination.write_bytes(events)
+            elif path == source / 'cases.json' and case_fields is not None:
+                cases = json.loads(path.read_text(encoding='utf-8'))
+                cases[0].pop('department', None)
+                cases[0].update(case_fields)
+                destination.write_text(json.dumps(cases, ensure_ascii=False, indent=2) + '\n',
+                                       encoding='utf-8', newline='\n')
             else:
                 shutil.copyfile(path, destination)
         return work, target, summary
@@ -252,6 +258,7 @@ def main(argv=None):
         observation = asyncio.run(probe_live(allow))
         # 두 케이스의 관측과 입력을 모두 검증한 뒤 첫 폴더를 만든다.
         prepared = {}
+        case_fields = {}
         for case in allow.cases:
             notion_empty_titles(observation, case, allow)
             source, _, _, _, name, mock = inputs[case.mock]
@@ -267,8 +274,12 @@ def main(argv=None):
                 values[key] = filtered if group == 'page' else {**values[key], case.name: filtered}
             empty = notion_empty_titles(replace(observation, values=values), case, allow)
             prepared[case.mock] = _prepare(source, empty, day)
+            department = observation.values['employees'][case.name].get('소속')
+            case_fields[case.mock] = ({'department': department.value}
+                                      if department is not None and department.code == 'ok'
+                                      and isinstance(department.value, str) and department.value.strip() else {})
         for slot, data in prepared.items():
-            staged.append(_stage(data, targets[slot]))
+            staged.append(_stage(data, targets[slot], case_fields=case_fields[slot]))
         # 요약 작성과 최종 경로 검증까지 끝낸 뒤 입력 폴더 게시를 시작한다.
         report_dir.mkdir(parents=True, exist_ok=True)
         report_work = Path(tempfile.mkdtemp(prefix='.e829-summary-', dir=report_dir))

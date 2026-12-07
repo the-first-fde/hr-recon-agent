@@ -129,7 +129,7 @@ def test_drafter_success_metadata(kb):
     outcome = Drafter(client, max_attempts=2).draft(
         kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0])
     assert len(outcome.drafts) == 1 and outcome.attempts == 1
-    assert outcome.model == client.model and outcome.prompt_version == "draft_change.v4"
+    assert outcome.model == client.model and outcome.prompt_version == "draft_change.v5"
 
 
 def test_cache_roundtrip_miss_and_model_isolation(tmp_path):
@@ -145,7 +145,7 @@ def test_cache_roundtrip_miss_and_model_isolation(tmp_path):
     with pytest.raises(LookupError):
         CachedClient(None, directory, model="other").complete("system", "user")
     metadata = json.loads(next(directory.glob("*.json")).read_text(encoding="utf-8"))
-    assert metadata["model"] == client.model and metadata["prompt_version"] == "draft_change.v4"
+    assert metadata["model"] == client.model and metadata["prompt_version"] == "draft_change.v5"
     assert "user" not in metadata and "system" not in metadata
 
 
@@ -414,7 +414,7 @@ def test_r3_prompt_v4_few_shots_are_in_s2_and_validate(kb):
     from pathlib import Path
     source, template = kb.get("sample-policy")[0], kb.get("onboarding-checklist")[0]
     system, user = build_draft_context(source, template)
-    assert module.PROMPT_VERSION == "draft_change.v4"
+    assert module.PROMPT_VERSION == "draft_change.v5"
     assert "코드 펜스 없이 JSON 객체 하나만" in system
     examples = json.loads(user.split("[S2: Few-shot Examples]\n", 1)[1].split("\n\n[S4:", 1)[0])
     assert len(examples) == 2
@@ -626,7 +626,7 @@ def test_v4_prompt_changes_only_approved_sentences():
     from pathlib import Path
     import recon.drafter as module
     prompt_dir = Path(module.__file__).resolve().parents[2] / "prompts"
-    assert module.PROMPT_VERSION == "draft_change.v4"
+    assert module.PROMPT_VERSION == "draft_change.v5"
     for version in (1, 2, 3, 4):
         assert (prompt_dir / f"draft_change.v{version}.md").is_file()
     previous = (prompt_dir / "draft_change.v3.md").read_text(encoding="utf-8")
@@ -675,7 +675,7 @@ def test_v4_cache_misses_v3_key_and_metadata(tmp_path, monkeypatch):
     cached.complete("system", "user")
     current_path, = set(directory.glob("*.json")) - {legacy_path}
     metadata = json.loads(current_path.read_text(encoding="utf-8"))
-    assert metadata["prompt_version"] == "draft_change.v4"
+    assert metadata["prompt_version"] == "draft_change.v5"
     assert offline.complete("system", "user") == inner.response
     metadata["prompt_version"] = "draft_change.v3"
     current_path.write_text(json.dumps(metadata), encoding="utf-8")
@@ -740,3 +740,50 @@ def test_row_cells_preserves_columns_and_reflection_import(kb):
     assert reflection_row_cells is row_cells
     hidden = template.model_copy(update={"item_ids": ()})
     assert row_cells(hidden, "ON-01") is None
+
+
+@pytest.mark.parametrize('response,status', [
+    ('{"drafts": []}', 'empty'),
+    ('{"drafts": [{"op": "invalid"}]}', 'rejected_only'),
+    (None, 'valid'),
+    ('invalid', 'schema_failed'),
+    (LookupError('missing'), 'cache_miss'),
+    (RuntimeError('failure'), 'client_failed'),
+])
+def test_attempt_status_and_marks(kb, response, status):
+    source = kb.get('sample-policy')[0]
+    template = kb.get('onboarding-checklist')[0]
+    drafter = Drafter(FakeClient(response))
+    mark = drafter.attempt_mark()
+    drafter.draft(source, template)
+    assert drafter.attempt_status(source.id, source.version, mark) == status
+    assert drafter.attempt_status(source.id, source.version, drafter.attempt_mark()) is None
+    assert drafter.attempt_status('missing', source.version, mark) is None
+    assert drafter.rejected_only == (1 if status == 'rejected_only' else 0)
+
+
+@pytest.mark.parametrize('failure,status', [('prompt', 'prompt_read_failed'), ('context', 'context_error')])
+def test_attempt_status_context_failures(kb, monkeypatch, failure, status):
+    import recon.drafter as module
+    source = kb.get('sample-policy')[0]
+    if failure == 'prompt':
+        monkeypatch.setattr(module, 'PROMPT_VERSION', 'draft_change.missing')
+    else:
+        source = source.model_copy(update={'access_scope': 'restricted'})
+    drafter = Drafter(FakeClient())
+    mark = drafter.attempt_mark()
+    drafter.draft(source, kb.get('onboarding-checklist')[0])
+    assert drafter.attempt_status(source.id, source.version, mark) == status
+
+
+def test_schema_failure_then_empty_records_empty(kb):
+    class Scripted(FakeClient):
+        def complete(self, system, user):
+            self.calls.append((system, user))
+            return 'invalid' if len(self.calls) == 1 else '{"drafts": []}'
+    drafter = Drafter(Scripted())
+    source = kb.get('sample-policy')[0]
+    mark = drafter.attempt_mark()
+    drafter.draft(source, kb.get('onboarding-checklist')[0])
+    assert drafter.attempt_status(source.id, source.version, mark) == 'empty'
+    assert drafter.rejected_only == 0

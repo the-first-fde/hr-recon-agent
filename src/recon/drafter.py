@@ -22,7 +22,7 @@ from recon.output import ReflectionCheck, normalize_text
 
 TITLE_FIELD = "항목"
 VERSION_SUMMARY_FIELD = "이 판 내용(변경기록 요약)"
-PROMPT_VERSION = "draft_change.v4"
+PROMPT_VERSION = "draft_change.v5"
 KEYWORD_MAX_CHARS = 12
 DRAFT_MODEL = "claude-sonnet-5-5"
 DRAFT_MAX_TOKENS = 4096
@@ -262,11 +262,29 @@ class Drafter:
         if max_attempts < 1:
             raise ValueError("max_attempts must be positive")
         self.client, self.max_attempts = client, max_attempts
+        self.attempt_results: dict[tuple[str, str], tuple[int, str]] = {}
+        self._attempt_sequence = 0
+        self.rejected_only = 0
         self.cache_misses = 0   # 저장된 초안이 없어 건너뛴 횟수. 리플레이가 run.json limits 에 남긴다 (E5-07)
         self.failures = 0       # 프롬프트 읽기 · 클라이언트 실패로 초안을 못 받은 횟수 (E5-08, draft_failed)
 
+    def attempt_mark(self) -> int:
+        """현재 시도 위치를 반환해 이후 원본별 결과를 조회한다."""
+        return self._attempt_sequence
+
+    def attempt_status(self, doc_id: str, version: str, since: int) -> str | None:
+        result = self.attempt_results.get((doc_id, version))
+        return result[1] if result is not None and result[0] > since else None
+
     def draft(self, source: KnowledgeDoc, template: KnowledgeDoc, *,
               as_of: date | None = None) -> DraftOutcome:
+        self._attempt_sequence += 1
+        sequence = self._attempt_sequence
+        key = (source.id, source.version)
+        def record(status: str) -> None:
+            self.attempt_results[key] = (sequence, status)
+
+        record("context_error")
         try:
             system, user = build_draft_context(source, template, as_of=as_of)
         except ContextError as error:
@@ -276,6 +294,7 @@ class Drafter:
         except OSError as error:
             _LOG.warning("draft_context_rejected code=prompt_read_failed exception=%s", type(error).__name__)
             self.failures += 1
+            record("prompt_read_failed")
             return DraftOutcome((), (), self.client.model, PROMPT_VERSION, 0)
         client_failed = False
         for attempt in range(1, self.max_attempts + 1):
@@ -284,6 +303,7 @@ class Drafter:
             except LookupError as error:
                 _LOG.warning("draft_cache_miss exception=%s", type(error).__name__)
                 self.cache_misses += 1
+                record("cache_miss")
                 return DraftOutcome((), (), self.client.model, PROMPT_VERSION, attempt)
             except ValidationError as error:
                 _LOG.warning("draft_schema_failed exception=%s", type(error).__name__)
@@ -298,9 +318,14 @@ class Drafter:
                 _LOG.warning("draft_rejected index=%d code=%s", index, reason)
             if not drafts:
                 _LOG.warning("draft_no_valid_candidates")
+            status = "valid" if drafts else "rejected_only" if rejected else "empty"
+            if status == "rejected_only":
+                self.rejected_only += 1
+            record(status)
             return DraftOutcome(drafts, rejected, self.client.model, PROMPT_VERSION, attempt)
         if client_failed:   # 형식 오류만으로 끝난 경우는 모델 응답 결과라 세지 않는다
             self.failures += 1
+        record("client_failed" if client_failed else "schema_failed")
         return DraftOutcome((), (), self.client.model, PROMPT_VERSION, self.max_attempts)
 
 

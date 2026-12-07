@@ -1,0 +1,7 @@
+# 본문을 읽을 수 없는 파생 문서의 체크리스트 연결 계보.
+docs:
+  - doc_id: onboarding-page-template
+    title: 온보딩 페이지 양식
+    owner: 인사 담당자
+    items: [ON-14, ON-31, ON-32, ON-44, ON-45, ON-46]
+    source: 02_온보딩/01_노션DB_구조.md 표 5

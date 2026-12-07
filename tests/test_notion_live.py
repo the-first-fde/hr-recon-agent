@@ -376,12 +376,19 @@ class NoEventCollector(SyntheticCollector):
         return []
 
 
-@pytest.mark.parametrize('mode', ['none', 'empty', 'cache_miss'])
+@pytest.mark.parametrize('mode', ['none', 'cache_miss', 'client_error', 'invalid'])
 @pytest.mark.parametrize('events', [True, False])
 def test_r1_incomplete_drafts_fail_and_can_retry(roots, mode, events):
     snapshot(roots[0], 'first', 11)
     collector = SyntheticCollector() if events else NoEventCollector()
     client = CachedClient(None, roots[0].parent / 'data/mock/llm_cache') if mode == 'cache_miss' else FakeClient('{"drafts": []}')
+    if mode == 'client_error':
+        class BrokenClient(FakeClient):
+            def complete(self, system, user):
+                raise RuntimeError('synthetic failure')
+        client = BrokenClient()
+    elif mode == 'invalid':
+        client = FakeClient('invalid')
     drafter = None if mode == 'none' else Drafter(client)
     with pytest.raises(live.LiveRunError, match='sample-policy: draft_incomplete'):
         live.run_live(*roots, collector, {'version': 'synthetic', 'template': 'v3.1'}, drafter, {}, rules_version='synthetic')
@@ -471,7 +478,7 @@ def test_r1_new_unlinked_version_failure_preserves_previous_and_retries(roots):
                       .replace('effective_from: \'2026-02-10\'', 'effective_from: \'2026-02-11\''),
                       encoding='utf-8')
     with pytest.raises(live.LiveRunError, match='sample-policy: draft_incomplete'):
-        run(roots, FakeClient('{"drafts": []}'))
+        run(roots, FakeClient('invalid'))
     assert previous.read_bytes() == original_bytes
     assert [path.name for path in roots[1].iterdir()] == ['20260210T180000']
     result = read(run(roots, FakeClient()))
@@ -487,3 +494,104 @@ def test_r1_cli_none_fails_without_success_output(roots, monkeypatch, capsys):
     captured = capsys.readouterr()
     assert captured.out == '' and captured.err == 'sample-policy: draft_incomplete\n'
     assert not roots[1].exists()
+
+
+@pytest.mark.parametrize('events', [True, False])
+def test_empty_response_is_success_and_retry_depends_on_saved_result(roots, events):
+    snapshot(roots[0], 'first', 11)
+    collector = SyntheticCollector() if events else NoEventCollector()
+    client = FakeClient('{"drafts": []}')
+    drafter = Drafter(client)
+    args = (*roots, collector, {'version': 'synthetic', 'template': 'v3.1'}, drafter, {})
+    path = live.run_live(*args, rules_version='synthetic')
+    if events:
+        assert path is not None and not read(path).proposals
+    else:
+        assert path is None and not roots[1].exists()
+    snapshot(roots[0], 'second', 12)
+    live.run_live(*args, rules_version='synthetic')
+    assert len(client.calls) == (1 if events else 2)
+
+
+def test_mixed_empty_and_valid_sources_are_saved(roots):
+    folder = snapshot(roots[0], 'first', 11)
+    policy = folder / 'sample-policy.md'
+    other = folder / 'second-policy.md'
+    other.write_text(policy.read_text(encoding='utf-8').replace('sample-policy', 'second-policy'),
+                     encoding='utf-8', newline='\n')
+    manifest_path = folder / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    manifest['documents']['second-policy'] = manifest['documents']['sample-policy']
+    manifest_path.write_text(json.dumps(manifest), encoding='utf-8', newline='\n')
+    class MixedClient(FakeClient):
+        def complete(self, system, user):
+            self.calls.append((system, user))
+            return '{"drafts": []}' if 'second-policy' in user else self.response
+    client = MixedClient()
+    path = live.run_live(*roots, NoEventCollector(), {'version': 'synthetic', 'template': 'v3.1'},
+                         Drafter(client), {}, rules_version='synthetic')
+    assert {p.source.doc_id for p in read(path).proposals} == {'sample-policy'}
+    assert len(client.calls) == 2
+
+
+def test_saved_mixed_results_do_not_retry_empty_source(roots):
+    folder = snapshot(roots[0], 'first', 11)
+    policy = folder / 'sample-policy.md'
+    (folder / 'second-policy.md').write_text(
+        policy.read_text(encoding='utf-8').replace('sample-policy', 'second-policy'),
+        encoding='utf-8', newline='\n')
+    manifest_path = folder / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    manifest['documents']['second-policy'] = manifest['documents']['sample-policy']
+    manifest_path.write_text(json.dumps(manifest), encoding='utf-8', newline='\n')
+    class MixedClient(FakeClient):
+        def complete(self, system, user):
+            self.calls.append((system, user))
+            return '{"drafts": []}' if 'second-policy' in user else self.response
+    client = MixedClient()
+    args = (*roots, NoEventCollector(), {'version': 'synthetic', 'template': 'v3.1'}, Drafter(client), {})
+    assert live.run_live(*args, rules_version='synthetic') is not None
+    snapshot(roots[0], 'second', 12)
+    assert live.run_live(*args, rules_version='synthetic') is not None
+    assert len(client.calls) == 2
+
+
+def test_old_empty_result_does_not_mask_new_failure(roots):
+    snapshot(roots[0], 'first', 11)
+    client = FakeClient('{"drafts": []}')
+    drafter = Drafter(client)
+    args = (*roots, NoEventCollector(), {'version': 'synthetic', 'template': 'v3.1'}, drafter, {})
+    assert live.run_live(*args, rules_version='synthetic') is None
+    client.response = 'invalid'
+    with pytest.raises(live.LiveRunError, match='sample-policy: draft_incomplete'):
+        live.run_live(*args, rules_version='synthetic')
+
+
+def test_valid_envelope_with_only_rejected_candidates_is_empty(roots):
+    snapshot(roots[0], 'first', 11)
+    client = FakeClient('{"drafts": [{"op": "invalid"}]}')
+    assert live.run_live(*roots, NoEventCollector(), {'version': 'synthetic', 'template': 'v3.1'},
+                         Drafter(client), {}, rules_version='synthetic') is None
+
+
+@pytest.mark.parametrize('failure', ['prompt', 'context'])
+def test_context_and_prompt_failures_are_incomplete(roots, monkeypatch, failure):
+    import recon.drafter as module
+    from recon.context import ContextError
+    snapshot(roots[0], 'first', 11)
+    def fail(*args, **kwargs):
+        raise OSError('synthetic') if failure == 'prompt' else ContextError('knowledge_access_denied')
+    monkeypatch.setattr(module, 'build_draft_context', fail)
+    with pytest.raises(live.LiveRunError, match='sample-policy: draft_incomplete'):
+        live.run_live(*roots, NoEventCollector(), {'version': 'synthetic', 'template': 'v3.1'},
+                      Drafter(FakeClient()), {}, rules_version='synthetic')
+    assert not roots[1].exists()
+
+
+def test_rejected_only_is_success_with_source_warning(roots, caplog):
+    snapshot(roots[0], 'first', 11)
+    drafter = Drafter(FakeClient('{"drafts": [{"op": "invalid"}]}'))
+    assert live.run_live(*roots, NoEventCollector(), {'version': 'synthetic', 'template': 'v3.1'},
+                         drafter, {}, rules_version='synthetic') is None
+    assert drafter.rejected_only == 1
+    assert 'draft_rejected_only source=sample-policy@v1' in caplog.text

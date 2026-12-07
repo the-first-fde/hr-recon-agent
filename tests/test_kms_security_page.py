@@ -44,8 +44,8 @@ def test_c1_field_states_and_unchanged_validator():
     assert result.fields['source'] == 'config'
     assert result.fields['item_ids'] == result.fields['body'] == 'not_checked'
     assert result.fields['id'] == result.fields['title'] == 'evidence'
-    assert result.unknown_properties == ('관리',)
-    assert result.validation_code == 'unknown_property'
+    assert result.unknown_properties == ()
+    assert result.validation_code == 'ok'
     assert result.confirm_with == ('관리',)
     assert result.kind_config == '허용 목록 설정값일 뿐'
 
@@ -247,7 +247,7 @@ def test_live_fake_query_only_and_no_raw_values(out, monkeypatch, person):
     assert events == ['fetch_pages', 'build_options', 'query']
     assert result.fetch_code == 'unknown_property'
     assert result.status == 'PASS'
-    assert result.contract.validation_code == ('person_property_present' if person else 'unknown_property')
+    assert result.contract.validation_code == ('person_property_present' if person else 'ok')
     assert result.page_hash == hashlib.sha256(allow.entries[0].page_id.encode('utf-8')).hexdigest()[:8]
     assert 'PRIVATE_OTHER_FIELD' not in result.property_names
     payload = json.dumps(asdict(result), ensure_ascii=False)
@@ -463,7 +463,7 @@ def test_real_e824_read_session_and_exposure_protocol(monkeypatch, attack):
     result = asyncio.run(s.probe_live(allow))
     if attack is None:
         assert result.status == 'PASS'
-        assert result.contract.validation_code == 'unknown_property'
+        assert result.contract.validation_code == 'ok'
     else:
         assert result.status == 'ERROR'
         assert result.query_code == 'tool_exposure_unverified'
