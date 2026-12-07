@@ -251,3 +251,227 @@ def test_draft_copy_label_by_reflection_status(src):
         q = p.model_copy(update={"reflection": p.reflection.model_copy(update={"status": status})})
         assert draft_copy_label(q).startswith(expect)
     assert draft_copy_label(p.model_copy(update={"proposed": None})) is None
+
+
+@pytest.fixture
+def live_root(tmp_path, monkeypatch):
+    from ui import freshness_data as fd
+    root = tmp_path / "runs"
+    root.mkdir()
+    monkeypatch.setattr(fd, "LIVE_ROOT", root, raising=False)
+    return root
+
+
+def _live_file(root, stamp="20261118T140300", *, as_of="2026-11-18T14:03:00+09:00",
+               day="2026-11-18", prefix="notion · synthetic", status="남음", observed="합성 원문"):
+    from recon.output import ChangeProposal, FreshnessFile
+    proposal = ChangeProposal.model_validate({
+        "proposal_id": "synthetic-target@synthetic-rule@v1/ON-24/modify", "signal_id": None,
+        "source": {"doc_id": "synthetic-rule", "version": "v1", "effective_from": "2026-11-01", "effective_to": None},
+        "target": {"doc_id": "synthetic-target", "title": "합성 문서", "version": "v0",
+                   "item_id": "ON-24", "section": None, "owner": "합성 담당"},
+        "op": "modify", "current": "이전 문장", "proposed": "새 문장",
+        "check": _EMPTY | {"method": "text", "text": "새 문장"},
+        "evidence_refs": ["synthetic:rule"], "quote": None, "judgement": "확정", "reason": None, "retro": [],
+        "reflection": {"status": status, "checked_on": "2026-11-18", "observed_version": "v0",
+                       "observed": observed, "new_item_id": None, "reason": None, "decision": None},
+    })
+    doc = FreshnessFile(schema_version="1.0", as_of=datetime.fromisoformat(as_of), runner="pipeline",
+                        rules_version="synthetic", knowledge_version=prefix, signals=[], proposals=[proposal],
+                        summary=FreshnessFile.summarize([], [proposal]))
+    path = root / stamp / day / "freshness.json"
+    write_json(doc, path)
+    return path
+
+
+def test_live_sources_order_and_empty_detection(live_root, tmp_path, monkeypatch):
+    from ui import freshness_data as fd
+    replay, sample = tmp_path / "replay", tmp_path / "sample"
+    monkeypatch.setattr(fd, "REPLAY_ROOT", replay)
+    monkeypatch.setattr(fd, "SAMPLE_DIR", sample)
+    for root in (replay / "pipeline", replay / "baseline", sample):
+        path = root / "2026-11-18" / "freshness.json"
+        path.parent.mkdir(parents=True)
+        path.write_text("{}", encoding="utf-8")
+    (live_root / ".notion-run-partial").mkdir()
+    assert fd.available_sources() == [replay / "pipeline", replay / "baseline", sample]
+    (live_root / "20261118T140300").mkdir()  # 깨진 실행도 목록에 넣어 로더가 이유를 표시한다
+    assert fd.available_sources() == [replay / "pipeline", replay / "baseline", live_root, sample]
+
+
+def test_live_runs_keep_same_day_and_kst_order(live_root, tmp_path):
+    from ui import freshness_data as fd
+    later = _live_file(live_root, "20261118T150300", as_of="2026-11-18T06:03:00+00:00", status="반영됨")
+    earlier = _live_file(live_root)
+    _live_file(live_root, "20261118T160300", as_of="2026-11-18T16:03:00+09:00", status="반영됨")
+    _live_file(live_root, ".notion-run-partial")
+    src = load_source(live_root, allowed=(tmp_path,))
+    assert src.kind == "live" and src.source_label == "Notion 스냅샷 실행"
+    assert [d.strftime("%H:%M") for d in src.dates] == ["14:03", "15:03", "16:03"]
+    assert fd.selection_label(src.dates[0]) == "11-18 (수) 14:03"
+    assert src.days[src.dates[-1]].summary.reflection["반영됨"] == 1
+    pid = src.days[src.dates[0]].proposals[0].proposal_id
+    assert [(r["날짜"], r["반영 확인"]) for r in timeline(src, pid)] == [
+        ("11-18 (수) 14:03", "남음"), ("11-18 (수) 15:03", "반영됨")]
+    assert earlier.exists() and later.exists()
+    (live_root / "2026-11-18").mkdir()
+    (live_root / "2026-11-18" / "status.json").write_text("broken", encoding="utf-8")
+    assert case_progress(src, src.dates[0], allowed=(tmp_path,)) == {}
+
+
+@pytest.mark.parametrize("problem", ["empty", "multiple", "stamp", "day", "prefix", "contract", "duplicate"])
+def test_live_rejects_whole_source(live_root, tmp_path, problem):
+    _live_file(live_root)  # 정상 실행이 있어도 전체를 거부한다
+    path = _live_file(live_root, "20261118T150300", as_of="2026-11-18T15:03:00+09:00")
+    if problem == "empty":
+        path.unlink()
+    elif problem == "multiple":
+        extra = path.parent.parent / "2026-11-19" / "freshness.json"
+        extra.parent.mkdir()
+        extra.write_bytes(path.read_bytes())
+    elif problem == "stamp":
+        path.parent.parent.rename(live_root / "20261118T160300")
+    elif problem == "day":
+        path.parent.rename(path.parent.with_name("2026-11-19"))
+    elif problem == "prefix":
+        raw = json.loads(path.read_text(encoding="utf-8")) | {"knowledge_version": "replay"}
+        path.write_text(json.dumps(raw), encoding="utf-8")
+    elif problem == "contract":
+        path.write_text("{}", encoding="utf-8")
+    else:
+        raw = json.loads(path.read_text(encoding="utf-8")) | {"as_of": "2026-11-18T14:03:00+09:00"}
+        path.write_text(json.dumps(raw), encoding="utf-8")
+    expected = {"empty": "정확히 하나", "multiple": "정확히 하나", "stamp": "as_of", "day": "as_of",
+                "prefix": "실조회 지식 판", "contract": "validation", "duplicate": "같은 as_of"}
+    with pytest.raises(ValueError, match=expected[problem]):
+        load_source(live_root, allowed=(tmp_path,))
+
+
+@pytest.mark.parametrize("runner,label", [("pipeline", "리플레이 엔진"), ("baseline", "기준선"), ("sample", "샘플")])
+def test_nonlive_labels_and_notion_prefix(tmp_path, runner, label):
+    path = _live_file(tmp_path, prefix="synthetic")
+    raw = json.loads(path.read_text(encoding="utf-8")) | {"runner": runner}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert load_source(path.parent.parent, allowed=(tmp_path,)).source_label == label
+    raw["knowledge_version"] = "notion · synthetic"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert load_source(path.parent.parent, allowed=(tmp_path,)).source_label == label
+    assert load_source(path, allowed=(tmp_path,)).source_label == label
+
+
+def test_live_signature_tracks_runs_and_replacements(live_root):
+    from ui import freshness_data as fd
+    path = _live_file(live_root)
+    first = fd.freshness_signature(live_root)
+    assert first
+    stat = path.stat()
+    path.write_bytes(path.read_bytes() + b" ")
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert fd.freshness_signature(live_root) != first
+    before = fd.freshness_signature(live_root)
+    (live_root / "20261118T150300").mkdir()
+    assert fd.freshness_signature(live_root) != before
+    before = fd.freshness_signature(live_root)
+    path.unlink()
+    assert fd.freshness_signature(live_root) != before
+
+
+def test_live_files_use_safe_input_path(live_root):
+    _live_file(live_root)
+    with pytest.raises(ValueError, match="허용된 폴더"):
+        load_source(live_root)
+
+
+def test_live_symlink_cannot_escape_allowed_root(live_root, tmp_path):
+    path = _live_file(live_root)
+    outside = tmp_path / "outside.json"
+    outside.write_bytes(path.read_bytes())
+    path.unlink()
+    try:
+        path.symlink_to(outside)
+    except OSError:     # Windows 는 권한 없이 링크를 못 만든다
+        pytest.skip("symlink creation unavailable")
+    with pytest.raises(ValueError, match="허용된 폴더"):
+        load_source(live_root, allowed=(live_root,))
+
+
+def test_live_kst_midnight_and_empty_root(live_root, tmp_path):
+    with pytest.raises(ValueError, match="실조회 실행이 없습니다"):
+        load_source(live_root, allowed=(tmp_path,))
+    _live_file(live_root, "20261119T000000", as_of="2026-11-18T15:00:00+00:00", day="2026-11-19")
+    src = load_source(live_root, allowed=(tmp_path,))
+    assert src.dates[0].date() == D19
+
+
+def test_sample_source_label_comes_from_folder(tmp_path, monkeypatch):
+    from ui import freshness_data as fd
+    path = _live_file(tmp_path, prefix="synthetic")
+    monkeypatch.setattr(fd, "SAMPLE_DIR", path.parent.parent)
+    src = load_source(path.parent.parent, allowed=(tmp_path,))
+    assert src.kind == "sample" and src.source_label == "샘플"
+
+
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize("count", [2, 8])
+def test_fix1_selection_key_tracks_latest_for_buttons_and_slider(tmp_path, live, count):
+    from dataclasses import replace
+    from datetime import timedelta
+    from ui import freshness_data as fd
+
+    path = _live_file(tmp_path, prefix="synthetic")
+    source = load_source(path, allowed=(tmp_path,))
+    first = datetime(2026, 11, 18, 14, 3, tzinfo=timezone.utc) if live else D18
+    values = [first + (timedelta(minutes=i) if live else timedelta(days=i)) for i in range(count + 1)]
+    doc = next(iter(source.days.values()))
+    source = replace(source, days=dict.fromkeys(values[:count], doc), kind="live" if live else "replay")
+    key = fd.selection_key(source)
+    assert fd.selection_key(source) == key  # 다시 그려도 선택을 유지한다.
+    assert values[count - 1].isoformat() in key
+    newer = replace(source, days=source.days | {values[count]: doc})
+    assert fd.selection_key(newer) != key  # 새 key의 위젯은 최신 기본값을 쓴다.
+    assert fd.selection_key(replace(source, path=tmp_path / "other")) != key
+    # 과거 실행 삭제는 최신을 바꾸지 않는다. 최신 삭제는 새 기본값으로 돌아간다.
+    assert fd.selection_key(replace(source, days={values[-2]: doc})) == key
+    assert fd.selection_key(replace(source, days={values[0]: doc})) != key
+
+
+def test_source_choice_stays_on_folder_when_live_run_appears(live_root, tmp_path):
+    """샘플을 고른 뒤 첫 Notion 실행 폴더가 생겨도 선택이 샘플에 남고, 최신 자동 선택은 그 소스 안에서만 바뀐다 (#128 리뷰)."""
+    from ui import freshness_data as fd
+    replay, sample = tmp_path / "replay" / "pipeline", tmp_path / "samples"
+    before = [replay, sample]
+    chosen = str(before[fd.source_index(before, str(sample))])
+    after = [replay, live_root, sample]                     # 순번 1 은 이제 실조회 폴더다
+    assert after[fd.source_index(after, chosen)] == sample
+    assert fd.source_list_key(after) != fd.source_list_key(before)  # 위젯을 새로 만들어 위 순번으로 시작한다
+    assert fd.source_index(after, None) == 0
+    assert fd.source_index([replay], chosen) == 0           # 고른 폴더가 없어지면 첫 항목
+
+    path = _live_file(tmp_path, prefix="synthetic")
+    sample_src = load_source(path, allowed=(tmp_path,))
+    key = fd.selection_key(sample_src)
+    _live_file(live_root, "20261118T150300", as_of="2026-11-18T06:03:00+00:00", status="반영됨")
+    _live_file(live_root)
+    live_src = load_source(live_root, allowed=(tmp_path,))
+    assert fd.selection_key(sample_src) == key              # 다른 소스에 실행이 늘어도 샘플 선택은 그대로
+    assert fd.selection_key(live_src) != key and live_src.dates[-1].isoformat() in fd.selection_key(live_src)
+
+
+def test_fix1_freshness_source_requires_explicit_kind(tmp_path):
+    from ui.freshness_data import FreshnessSource
+    with pytest.raises(TypeError, match="kind"):
+        FreshnessSource(tmp_path, {})
+
+
+def test_live_conventions_match_engine():
+    """화면의 실조회 규약(접두 · 실행 폴더 이름 · 위치)이 E8-21 엔진과 같다."""
+    import inspect
+
+    from recon import notion_live
+    from ui.freshness_data import LIVE_PREFIX, LIVE_ROOT, RUN_NAME
+    assert LIVE_PREFIX == notion_live.NOTION_PREFIX
+    at = datetime(2026, 12, 2, 19, 0, tzinfo=timezone.utc)
+    assert RUN_NAME.fullmatch(at.strftime("%Y%m%dT%H%M%S"))
+    assert "%Y%m%dT%H%M%S" in inspect.getsource(notion_live.run_live)
+    assert LIVE_ROOT == ROOT / "out" / "notion" / "runs"
+    assert "out/notion/runs" in (ROOT / "scripts" / "run_notion_freshness.py").read_text(encoding="utf-8")   # --runs 기본값

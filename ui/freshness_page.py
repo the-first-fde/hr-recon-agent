@@ -24,14 +24,12 @@ from pydantic import ValidationError  # noqa: E402
 from ui.calendar import choose_day  # noqa: E402
 from ui.freshness_data import (FLOW_STEPS, OP_LABELS, REFLECTION_BADGES,  # noqa: E402
                                REFLECTION_COLORS, REFLECTION_ORDER, FreshnessSource, available_sources, case_progress,
-                               check_text, day_headline, draft_copy_label, filter_proposals,
-                               knowledge_label, load_source, proposal_rows, retro_rows, retro_units, signal_label, sort_proposals,
+                               api_source, change_text, check_text, day_headline, draft_copy_label, filter_proposals,
+                               freshness_signature, knowledge_label, load_source, proposal_rows, retro_rows, retro_units,
+                               selection_key, selection_label, signal_label, sort_proposals, source_index, source_list_key,
                                timeline, where)
-from ui.viewer_data import RUNNER_LABELS, cell_css, dataframe_key, filter_select, kst, source_signature  # noqa: E402
-
-
-from ui.freshness_data import api_source
-from ui.api_client import ApiClientError, choose_request, get_status, get_freshness, source_label
+from ui.viewer_data import RUNNER_LABELS, cell_css, dataframe_key, filter_select, kst  # noqa: E402
+from ui.api_client import ApiClientError, choose_request, get_status, get_freshness, source_label  # noqa: E402
 
 
 @st.cache_data(show_spinner="파일 읽는 중…")
@@ -69,32 +67,40 @@ with st.sidebar:
         except ApiClientError as error:
             st.error(str(error))
             st.stop()
+        day = src.dates[0]
     else:
-        source_files = available_sources()      # 코드가 정한 폴더에서만 찾는다. 경로를 입력받지 않는다
+        source_files = available_sources()
         if not source_files:
-            st.info("최신화 결과가 아직 없습니다 (out/replay/<runner>/<날짜>/freshness.json · docs/samples/freshness).")
+            st.info("최신화 결과가 아직 없습니다 (out/replay/<runner> · out/notion/runs · docs/samples/freshness).")
             st.stop()
-        pick = st.selectbox("결과", range(len(source_files)), format_func=lambda k: _rel(source_files[k]))
+        pick = st.selectbox("결과", range(len(source_files)), format_func=lambda k: _rel(source_files[k]),
+                            index=source_index(source_files, st.session_state.get("freshness_source")),
+                            key=source_list_key(source_files))
         chosen = source_files[pick]
+        st.session_state["freshness_source"] = str(chosen)
         try:
-            src = _load_freshness(str(chosen), source_signature(chosen))
+            src = _load_freshness(str(chosen), freshness_signature(chosen))
         except (OSError, json.JSONDecodeError, ValidationError, ValueError) as e:
             st.error(f"열 수 없습니다: {_rel(chosen)}")
             st.caption(f"{type(e).__name__}: {str(e).splitlines()[0][:200]}")
             st.stop()
-    if src.runner != "pipeline":
+        st.caption(f"출처: {src.source_label}")
+        if src.kind == "live":
+            day = st.selectbox("실행 시각 (KST)", src.dates, index=len(src.dates) - 1,
+                               format_func=selection_label, key=selection_key(src))
+        else:
+            day = choose_day(st, src.dates, key="file_freshness_calendar", snapshots=src.dates)
+    if src.kind != "live" and src.runner != "pipeline":
         st.warning(f"{RUNNER_LABELS[src.runner]} — 엔진 결과가 아닙니다.")
-
-    if st.session_state.get("data_source", "API") == "API":
-        day = src.dates[0]  # API는 선택일까지의 최신 관측을 반환한다. 선택 날짜는 달력 세션에 유지.
-    else:
-        day = choose_day(st, src.dates, key="file_freshness_calendar", snapshots=src.dates)
 
 
 # ── 본문 ─────────────────────────────────────────────────────────────
 
 st.title("자료 최신화")
 versions = st.container()          # 날짜 선택 뒤 판 정보를 제목 아래에 채운다
+if src.kind == "live":
+    st.caption(f"출처: {src.source_label}")
+    st.caption("제출 성과는 리플레이 실측 기준, 이 화면은 시연용 Notion 스냅샷 실행 (실제 재조회 증거는 #111)")
 st.markdown("  →  ".join(f":blue-badge[{i}. {step}]" for i, step in enumerate(FLOW_STEPS, 1)))
 st.caption("이 화면과 에이전트는 원본(노션)에 쓰지 않습니다. 초안과 근거만 내고, 고치는 것은 담당자입니다.")
 
@@ -209,7 +215,8 @@ with tab_list:
 
         steps = timeline(src, pid)
         if len(src.dates) > 1 and steps:
-            st.markdown("**날짜별 반영 확인** (값이 바뀐 날만)")
+            st.markdown("**실행별 반영 확인** (값이 바뀐 실행만)" if src.kind == "live"
+                        else "**날짜별 반영 확인** (값이 바뀐 날만)")
             st.dataframe(_style(pd.DataFrame(steps), "반영 확인"), hide_index=True, width="stretch")
 
 with tab_retro:

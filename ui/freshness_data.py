@@ -6,16 +6,24 @@
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
+from typing import Literal
 
 from recon.clock import kst_date
 from recon.output import (ChangeProposal, ChangeSignal, FreshnessFile, KnowledgeRef, ReflectionCheck,
                           StatusFile, freshness_path, status_path)
-from ui.viewer_data import ALLOWED_DIRS, REPLAY_ROOT, ROOT, RUNNER_ORDER, fmt_date, kst, safe_input_path
+from ui.viewer_data import ALLOWED_DIRS, REPLAY_ROOT, ROOT, RUNNER_ORDER, fmt_date, kst, safe_input_path, source_signature
 
 SAMPLE_DIR = ROOT / "docs" / "samples" / "freshness"     # 리플레이 폴더와 같은 모양 (07 9절 샘플)
+# 실조회 결과(E8-21 recon.notion_live)와 같은 규약. 화면은 엔진 모듈을 가져오지 않고, 같음은 테스트가 지킨다
+LIVE_ROOT = ROOT / "out" / "notion" / "runs"
+LIVE_PREFIX = "notion · "                       # docs/07 knowledge_version
+# 시연은 데이터팩으로 만든 모의 Notion 스냅샷도 이 경로로 들어온다. 실제 재조회 증거는 #111 에 따로 남긴다 (#128 리뷰)
+LIVE_LABEL = "Notion 스냅샷 실행"
+RUN_NAME = re.compile(r"[0-9]{8}T[0-9]{6}")    # 실행 폴더 = as_of(KST) %Y%m%dT%H%M%S
 
 # 표시 전용 이름 · 색 · 순서
 OP_LABELS: dict[str, str] = {"add": "추가", "modify": "수정", "remove": "삭제"}
@@ -32,38 +40,93 @@ FLOW_STEPS: tuple[str, ...] = ("바뀐 규칙", "고칠 곳 초안", "담당자�
 
 @dataclass(frozen=True)
 class FreshnessSource:
-    """고른 것 하나: 판정기 폴더(날짜 여러 개) 또는 파일 하나(샘플)."""
+    """API, 날짜별 리플레이 · 샘플 또는 실행 시각별 실조회."""
     path: Path | None
-    days: dict[date, FreshnessFile]
+    days: dict[date | datetime, FreshnessFile]
+    kind: Literal["live", "replay", "sample", "api"]
     status_days: dict[date, StatusFile] | None = None
 
     @property
-    def dates(self) -> list[date]:
+    def dates(self) -> list[date | datetime]:
         return sorted(self.days)
 
     @property
     def runner(self) -> str:
         return self.days[self.dates[-1]].runner
 
+    @property
+    def source_label(self) -> str:
+        if self.kind == "live":
+            return LIVE_LABEL
+        if self.kind == "sample":
+            return "샘플"
+        return {"pipeline": "리플레이 엔진", "baseline": "기준선", "sample": "샘플"}[self.runner]
+
+
+def _is_live(path: Path) -> bool:
+    return path.resolve() == LIVE_ROOT.resolve()
+
+
+def _live_runs(path: Path) -> list[Path]:
+    if not path.is_dir():
+        return []
+    return sorted(p for p in path.iterdir() if p.is_dir() and RUN_NAME.fullmatch(p.name))
+
 
 def api_source(doc: FreshnessFile, status: StatusFile | None = None) -> FreshnessSource:
-    return FreshnessSource(None, {kst_date(doc.as_of): doc},
+    return FreshnessSource(None, {kst_date(doc.as_of): doc}, "api",
                            {kst_date(status.as_of): status} if status is not None else {})
 
 
 def available_sources() -> list[Path]:
-    """고를 수 있는 폴더: 판정기 폴더(엔진 → 기준선) 가운데 freshness.json 이 있는 곳 → 샘플 폴더."""
-    dirs = [REPLAY_ROOT / r for r in RUNNER_ORDER] + [SAMPLE_DIR]
-    return [d for d in dirs if d.is_dir() and any(d.glob("*/freshness.json"))]
+    """엔진 → 기준선 → 실조회 → 샘플. 깨진 실조회 실행도 로더에서 이유를 표시한다."""
+    dirs = [REPLAY_ROOT / r for r in RUNNER_ORDER] + [LIVE_ROOT, SAMPLE_DIR]
+    return [d for d in dirs if (_live_runs(d) if _is_live(d)
+                               else d.is_dir() and any(d.glob("*/freshness.json")))]
+
+
+def freshness_signature(path: Path) -> tuple:
+    """실조회는 실행 폴더 추가 · 삭제와 중첩 파일 변경도 캐시에 반영한다."""
+    if not _is_live(path):
+        return source_signature(path)
+    entries = []
+    for run in _live_runs(path):
+        entries.append((run.name, 0, 0))  # 빈 실행도 로더에서 오류로 표시해야 한다
+        for f in sorted(run.glob("*/freshness.json")):
+            stat = f.stat()
+            entries.append((f.relative_to(path).as_posix(), stat.st_mtime_ns, stat.st_size))
+    return tuple(entries)
 
 
 def _read(path: Path, allowed: tuple[Path, ...]) -> FreshnessFile:
     return FreshnessFile.model_validate_json(safe_input_path(path, allowed).read_text(encoding="utf-8"))
 
 
+def _load_live(path: Path, allowed: tuple[Path, ...]) -> FreshnessSource:
+    days: dict[datetime, FreshnessFile] = {}
+    for run in _live_runs(path):
+        files = sorted(run.glob("*/freshness.json"))
+        if len(files) != 1:
+            raise ValueError(f"실행마다 freshness.json 이 정확히 하나여야 합니다: {run}")
+        doc = _read(files[0], allowed)
+        at = kst(doc.as_of)
+        if at in days:
+            raise ValueError(f"같은 as_of 실행이 둘입니다: {run}")
+        if run.name != at.strftime("%Y%m%dT%H%M%S") or freshness_path(at.date(), run) != files[0]:
+            raise ValueError(f"실행 폴더 · 날짜와 as_of 가 다릅니다: {files[0]}")
+        if not doc.knowledge_version.startswith(LIVE_PREFIX):
+            raise ValueError(f"실조회 지식 판은 {LIVE_PREFIX!r} 로 시작해야 합니다: {files[0]}")
+        days[at] = doc
+    if not days:
+        raise ValueError(f"실조회 실행이 없습니다: {path}")
+    return FreshnessSource(path, days, "live")
+
+
 def load_source(path: str | Path, allowed: tuple[Path, ...] = ALLOWED_DIRS) -> FreshnessSource:
     """폴더면 그 아래 날짜별 freshness.json 전부, 파일이면 그 하나. 모두 계약 모델로 검증한다."""
     path = Path(path)
+    if _is_live(path):
+        return _load_live(path, allowed)
     if path.is_dir():
         files = sorted(path.glob("*/freshness.json"))
         if not files:
@@ -81,7 +144,8 @@ def load_source(path: str | Path, allowed: tuple[Path, ...] = ALLOWED_DIRS) -> F
     if len(runners) > 1:
         # 마지막 날 runner 만 보고 경고하면 앞 날짜의 샘플 · 기준선이 엔진 결과로 보인다 (#87 리뷰). 섞이면 열지 않는다
         raise ValueError(f"한 폴더에 판정기가 섞여 있습니다: {' · '.join(runners)}")
-    return FreshnessSource(path, days)
+    sample = path.resolve() == SAMPLE_DIR.resolve() or runners == ["sample"]
+    return FreshnessSource(path, days, "sample" if sample else "replay")
 
 
 # ── 표시용 문자열 ──────────────────────────────────────────────────────
@@ -98,6 +162,29 @@ def where(p: ChangeProposal) -> str:
 def day_label(d: date) -> str:
     """날짜 버튼 · 제목용: 11-18 (수)."""
     return f"{d:%m-%d} ({WEEKDAYS[d.weekday()]})"
+
+
+def source_index(sources: list[Path], previous: str | None) -> int:
+    """결과 목록에 폴더가 생기거나 없어져도 고른 폴더를 유지한다. 없어졌으면 첫 항목 (#128 리뷰)."""
+    keys = [str(p) for p in sources]
+    return keys.index(previous) if previous in keys else 0
+
+
+def source_list_key(sources: list[Path]) -> str:
+    """목록이 바뀌면 위젯을 새로 만들어 source_index 값으로 시작한다. 목록 순번이 다른 폴더를 가리키지 않게 한다."""
+    return "freshness_source:" + "|".join(str(p) for p in sources)
+
+
+def selection_key(source: FreshnessSource) -> str:
+    """목록 끝이 바뀌면 위젯을 최신 기본값으로 다시 시작한다."""
+    return f"freshness_day:{source.path}:{source.dates[-1].isoformat()}"
+
+
+def selection_label(value: date | datetime) -> str:
+    if isinstance(value, datetime):
+        at = kst(value)
+        return f"{day_label(at.date())} {at:%H:%M}"
+    return day_label(value)
 
 
 def day_headline(doc: FreshnessFile) -> str:
@@ -206,7 +293,8 @@ def retro_rows(proposals: list[ChangeProposal], progress: dict[tuple[str, str], 
     return sorted(rows, key=lambda x: (x["입사자"], x["항목"]))
 
 
-def case_progress(src: "FreshnessSource", day: date, allowed: tuple[Path, ...] = ALLOWED_DIRS) -> dict[tuple[str, str], str]:
+def case_progress(src: "FreshnessSource", day: date | datetime,
+                  allowed: tuple[Path, ...] = ALLOWED_DIRS) -> dict[tuple[str, str], str]:
     """같은 판정기 폴더 · 같은 날 status.json 의 항목 상태를 (case_id, item_id) 로. 없으면 빈 dict.
 
     status.json 의 as_of · runner 가 그날 freshness.json 과 다르면 ValueError (잇지 않는다).
@@ -216,7 +304,7 @@ def case_progress(src: "FreshnessSource", day: date, allowed: tuple[Path, ...] =
         if status is None:
             return {}
     else:
-        if not src.path.is_dir():
+        if src.kind == "live" or not src.path.is_dir():
             return {}
         path = status_path(day, src.path)
         if not path.exists():
@@ -232,13 +320,14 @@ def case_progress(src: "FreshnessSource", day: date, allowed: tuple[Path, ...] =
 
 
 def timeline(src: FreshnessSource, proposal_id: str) -> list[dict]:
-    """날짜마다 이 제안의 반영 확인 값. 값이 바뀐 날만 남긴다 (값은 파일 그대로)."""
+    """선택 단위마다 반영 확인 값. 실조회는 시각을 표시하고 값이 바뀐 실행만 남긴다."""
     rows: list[dict] = []
     for day in src.dates:
         p = next((x for x in src.days[day].proposals if x.proposal_id == proposal_id), None)
         if p is None:
             continue
-        row = {"날짜": fmt_date(day), "반영 확인": p.reflection.status, "판정": p.judgement,
+        row = {"날짜": selection_label(day) if src.kind == "live" else fmt_date(day),
+               "반영 확인": p.reflection.status, "판정": p.judgement,
                "원본에서 본 값": p.reflection.observed or ""}
         if not rows or (rows[-1]["반영 확인"], rows[-1]["판정"]) != (row["반영 확인"], row["판정"]):
             rows.append(row)
