@@ -37,7 +37,7 @@ v1 의 실행은 Python 파이프라인 하나(`pipeline.run`)와 따로 도는 
 | `find_impact` | 검색 후보(ADR-010) → 코드 필터 | `retriever` · `context` |
 | `judge_rules` | 코드 | `freshness.judge_impacts` · `freshness.retro_targets` · `proposals` · `deadlines` |
 | `draft` | LLM 문구 → 검증 | `drafter` |
-| `human_review` | interrupt | `decisions.jsonl` 과 같은 뜻 (07 9절) |
+| `human_review` | interrupt | 07 9절 결정을 넓힌 것 (반려 · 보류 등, ADR-010) |
 | `verify_reflection` | 코드 | `reflection` |
 
 ## 결과

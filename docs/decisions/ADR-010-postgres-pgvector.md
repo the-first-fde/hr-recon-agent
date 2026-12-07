@@ -23,7 +23,7 @@ v1 KMS 는 Markdown + YAML front matter 파일이고, 검색은 메타데이터 
    | 데이터 | 원본 | 다른 쪽 |
    |---|---|---|
    | 지식 본문 · 판 · 적용일 · 열람 범위 | 파일 KMS (`data/knowledge`, Knowledge-first) | DB 는 가져온 색인. 지우고 다시 가져오면 같다 |
-   | 문서 관계 · 등록한 판의 승인 상태 (REQ-14) | 파일 KMS. 등록 API 는 파일을 쓰고(검증 · 승인 뒤) 다시 가져온다 | DB 는 색인 |
+   | 문서 관계 · 등록한 판의 승인 상태 (REQ-14) | 파일 KMS 의 사람 관리 파일. 데이터팩 생성물(`scripts/build_knowledge.py` 출력)과 다른 파일에 두어 생성 스크립트가 덮어쓰지 않는다. 등록 API 는 서버가 정한 고정 위치에만 쓰고(경로 인자 없음, ADR-008 결정 5) 검증 · 승인 뒤 다시 가져온다. 파일 위치는 E11-05 에서 확정 | DB 는 색인 |
    | 임베딩 | DB (파일에서 다시 계산 가능) | — |
    | 검토 결정 · 실행 · 단계 상태 · 체크포인트 | DB | 검토 결정은 `decisions.jsonl` 형식으로 내보낸다 |
 
@@ -43,7 +43,7 @@ v1 KMS 는 Markdown + YAML front matter 파일이고, 검색은 메타데이터 
 | `knowledge_chunk` | doc 판 참조 · 위치(절 · 행) · 본문 · 임베딩 · 임베딩 모델/차원/버전 |
 | `doc_relation` | 원본 doc · 대상 doc · 관계 종류(governs · derived · co-cited) · 승인 상태 |
 | `run` · `run_step` | 실행 ID · 기준 시각 · 상태 · 실패 사유 (REQ-10) |
-| `review_decision` | 제안 ID · 결정(반영하지 않음 · 반려 · 보류 등) · 사람 · 시각 · 메모. 지금 `Decision.decision` 은 「반영하지 않음」 하나라, 값을 넓히는 계약 변경은 E13-04 · E13-06 에서 07 · schemas 와 함께 한다 |
+| `review_decision` | 제안 ID · 결정(반영하지 않음 · 반려 · 보류 등) · 사람 · 시각 · 메모. 지금 `Decision.decision` 은 「반영하지 않음」 하나다. 값과 저장 위치(07 9절 「결정 저장 위치」 · 02 4절 ①)를 바꾸는 계약 변경은 E13-04 · E13-06 에서 07 · schemas 와 함께 한다 |
 | LangGraph 체크포인트 | `langgraph-checkpoint-postgres` 가 만드는 테이블 (ADR-011) |
 
 ## 결과
