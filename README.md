@@ -63,7 +63,8 @@ flowchart LR
 | 폴더 · 파일 규칙 | [`conventions/directory_rules.md`](conventions/directory_rules.md) |
 | 증거 규칙 · 프롬프트 작성법 | [`conventions/agent_authoring.md`](conventions/agent_authoring.md) |
 | 브랜치 · 커밋 · PR | [`conventions/git_workflow.md`](conventions/git_workflow.md) |
-| 누가 무엇을 언제까지 | [`backlog/BACKLOG.md`](backlog/BACKLOG.md) |
+| 개발 원칙 · DoR/DoD · 독립 리뷰 · 작업 기준 | [`conventions/development_principles.md`](conventions/development_principles.md) |
+| 누가 무엇을 언제까지 | v2: GitHub Issues (v2.0 M0 ~ M3) · v1 이력: [`backlog/BACKLOG.md`](backlog/BACKLOG.md) |
 
 ## 빠른 시작
 

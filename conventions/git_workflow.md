@@ -11,9 +11,9 @@ git config core.hooksPath .githooks   # pre-commit: 개인정보 패턴 · data/
 ## 2. 브랜치
 
 - `main` 은 언제나 테스트가 통과하는 상태.
-- 작업 브랜치: `{이니셜}/{백로그ID}-{짧은-설명}`
+- 작업 브랜치: `{이니셜}/{이슈ID}-{짧은-설명}` (v1 은 백로그 ID)
   - 박정현 `jh/E2-01-auto-rules` · 이종은 `je/E3-01-deadlines`
-- 백로그 ID 없는 작업은 `backlog/BACKLOG.md` 에 먼저 추가한다.
+- 이슈 ID 없는 작업은 GitHub Issue 를 먼저 만든다 (v2 작업 기준, `development_principles.md` 8절). v1 `backlog/BACKLOG.md` 는 더 늘리지 않는다.
 
 ## 3. 커밋
 
@@ -24,13 +24,13 @@ git config core.hooksPath .githooks   # pre-commit: 개인정보 패턴 · data/
 - 채다온 56개 기한 테스트 통과
 ```
 
-- 첫 줄: `[백로그ID] 무엇을` (한국어 가능, 50자 안팎)
+- 첫 줄: `[이슈ID] 무엇을` (한국어 가능, 50자 안팎)
 - 문서만 고치면 `[docs]`, 레포 설정은 `[chore]`
 - Claude Code가 만든 커밋은 끝에 Co-Authored-By 줄을 남긴다.
 
 ## 4. PR
 
-- 작은 PR. 백로그 항목 하나 = PR 하나가 기본.
+- 작은 PR. 이슈 하나 = PR 하나가 기본. PR 본문에 `Refs #N`.
 - 리뷰어: 상대방 1명. 마감 전날(12-02)부터는 셀프 머지 허용.
 - PR 설명 틀:
 

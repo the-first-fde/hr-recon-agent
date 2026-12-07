@@ -14,7 +14,7 @@ hr-recon-agent/
 │  ├─ decisions/              ADR. 한 번 결정하면 고치지 않고 새 ADR로 뒤집는다
 │  └─ samples/                계약 예시 파일 (작은 JSON). 실행 결과는 넣지 않는다. freshness/<날짜>/ 는 scripts/build_freshness_samples.py 로 만든다
 ├─ conventions/               팀 작업 규칙 (이 문서 포함)
-├─ backlog/                   BACKLOG.md 하나
+├─ backlog/                   BACKLOG.md 하나 (v1 이력. v2 작업은 GitHub Issues)
 ├─ rules/                     판정 엔진의 입력 규칙 (YAML)
 ├─ prompts/                   LLM 프롬프트. 파일 하나 = 프롬프트 한 버전
 ├─ src/recon/                 에이전트 코드 (패키지)

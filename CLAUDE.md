@@ -18,7 +18,8 @@
 
 ## 작업 방식
 
-- 백로그 ID(`E3-02` 등)가 있는 작업만 한다. 없으면 `backlog/BACKLOG.md` 에 먼저 추가한다.
+- 이슈 ID(`E12-02` 등)가 있는 작업만 한다. v2(E9~) 작업 기준은 GitHub Issues 이고, 없으면 이슈를 먼저 만든다. `backlog/BACKLOG.md` 는 v1(E0~E8) 이력이다.
+- 작업 절차 · DoR · DoD · 독립 리뷰는 `conventions/development_principles.md`.
 - 브랜치 · 커밋 규칙은 `conventions/git_workflow.md`.
 - 새 폴더를 만들기 전에 `conventions/directory_rules.md` 를 고친다.
 - 문서는 한국어, 코드 · 식별자 · 커밋 접두어는 영어.
