@@ -31,7 +31,7 @@ git config core.hooksPath .githooks   # pre-commit: 개인정보 패턴 · data/
 ## 4. PR
 
 - 작은 PR. 이슈 하나 = PR 하나가 기본. PR 본문에 `Refs #N`.
-- 리뷰어: 상대방 1명. 마감 전날(12-02)부터는 셀프 머지 허용.
+- 리뷰어: 상대방 1명. v1 마감 전(12-02 ~ 12-03)에만 셀프 머지를 허용했다. v2 는 상대방 리뷰 뒤 사람이 머지한다.
 - PR 설명 틀:
 
 ```markdown
