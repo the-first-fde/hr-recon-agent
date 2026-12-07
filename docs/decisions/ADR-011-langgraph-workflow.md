@@ -2,7 +2,7 @@
 
 - 상태: **결정됨** · 2026-12-07 (사용자 승인, v2.0 M0 · #145)
 - 관련: ADR-002 (승인 후 반영) · ADR-004 (판정은 코드) · ADR-006 (원본에 쓰지 않음) · ADR-007 · ADR-010 · docs/09 REQ-01 · 03 · 05 · 10 · 13
-- 바꾸는 결정: 없음. 실행 진입점을 하나 더한다. 기존 `pipeline.run` 과 `eval.replay` 는 그대로 남는다
+- 바꾸는 결정: 없음. 실행 진입점을 하나 더한다. 기존 `pipeline.run` 과 `eval.replay` 는 그대로 남는다. ADR-008 결정 6 「API 는 LLM 을 새로 부르지 않는다」도 그대로 지킨다 (결정 9)
 - 이슈: E13 #138 (E13-01 #148 ~ E13-06 #164)
 
 ## 맥락
@@ -20,27 +20,30 @@ v1 의 실행은 Python 파이프라인 하나(`pipeline.run`)와 따로 도는 
 1. **LangGraph `StateGraph`** 로 실행 흐름을 묶는다. 버전은 `docs/10_technology_stack.md` 에 고정한다.
 2. **노드는 기존 함수의 얇은 어댑터다.** 판정 노드(기한 · 소급 · 확정 · 반영)는 기존 결정론 모듈(`freshness` · `proposals` · `reflection` · `deadlines` 등)을 그대로 부른다. 그래프 안에 업무 규칙을 새로 쓰지 않는다 (ADR-004).
 3. **LLM 노드는 후보 · 초안만 한다.** 출력은 Pydantic 모델로 검증하고, 실패하면 버리고 「확인 필요」로 간다 (CLAUDE.md 절대 규칙 3 · 4). 분기 조건은 코드 값으로만 정한다 — LLM 출력 문장으로 분기하지 않는다.
-4. **상태 계약은 Pydantic 모델이다.** 그래프 상태는 기존 계약 모델(`Event` · `KnowledgeDoc` · 제안 모델)을 담고, 최종 출력은 `output.py` 의 `FreshnessFile` · `StatusFile` 그대로다. 출력 계약을 바꾸지 않는다.
+4. **상태 계약은 Pydantic 모델이다.** 그래프 상태는 기존 계약 모델(`Event` · `KnowledgeDoc` · 제안 모델)을 담고, 최종 출력은 `output.py` 의 `FreshnessFile` · `StatusFile` 그대로다. 실행 상태 · 단계 실패 · 검토 요청/응답 모델은 새 계약이라 E13-01 · E13-06 에서 07 · `schemas/` · 샘플과 함께 더한다 (CLAUDE.md 절대 규칙 8).
 5. **사람 검토는 `interrupt` 로 멈춘다.** 검토 결정이 API 로 오면 `resume` 한다. 결정은 파파라치 전용 저장소(ADR-010)에만 기록하고 Notion 원본 · 체크리스트에 쓰지 않는다 (ADR-006).
-6. **체크포인트는 PostgreSQL 에 둔다** (`langgraph-checkpoint-postgres`, ADR-010). 같은 실행 ID 로 재시작하면 마지막 완료 단계부터 이어 간다. 노드는 같은 입력에 같은 결과를 내도록(멱등) 만든다.
+6. **체크포인트는 PostgreSQL 에 둔다** (`langgraph-checkpoint-postgres`, ADR-010). 같은 실행 ID 로 재시작하면 마지막 완료 단계부터 이어 간다. 노드는 같은 입력에 같은 결과를 내도록(멱등) 만든다. LLM 노드의 멱등은 응답 저장소(`CachedClient`)에 기댄다.
 7. **멀티 에이전트 · 자율 도구 선택을 하지 않는다.** 그래프는 고정된 단계와 코드 분기다. 에이전트가 다음 단계를 고르는 구조는 실험(docs/11)으로만 다룬다.
 8. **LangGraph 서버 · 플랫폼을 쓰지 않는다.** 라이브러리로만 쓰고, 실행은 기존 FastAPI(ADR-008) 프로세스와 로컬 워커(E13-05)가 한다.
+9. **API 로 건 실행은 저장 응답만 쓴다.** 화면 · API 의 실행 · 재실행 요청은 실호출 클라이언트 없이 돈다 (ADR-008 결정 6). 저장 응답이 없는 LLM 노드는 「확인 필요 · 저장 응답 없음」으로 끝난다. live 호출은 사람이 명령으로 명시해 돌리는 실행(호출 상한 `--max-calls` 와 함께)에서만 하고, 그 응답이 저장소에 남아 다음 API 실행에 쓰인다.
+10. **어댑터를 위한 분해는 동작 동일 리팩터링이다.** 지금 최신화 판정은 `proposals.build_freshness` 가 하루치 신호를 한 번에 돌린다. 노드로 나누려고 내부 단계를 꺼내는 변경은 결과를 바꾸지 않아야 하고, `pipeline.run` 경로와의 동등성 테스트(E15-04)와 docs/05 7절 기준선으로 고정한다. 하루 단위 리플레이와 공지 단위 그래프가 만나는 지점(검토 대기 중 다음 날 실행)은 E13-03 에서 정한다.
 
 ## 모양 (스켈레톤)
 
 | 노드 (안, E13-01 에서 확정) | 코드 / LLM | 재사용 |
 |---|---|---|
-| `classify_signal` | 코드 (+ LLM 보조 후보) | 변경 신호 판별 (`freshness`) |
-| `extract_change` | LLM 후보 → 스키마 검증 | E12-01 |
+| `classify_signal` | 코드 | `freshness.detect_signals` |
+| `extract_change` | 기본은 코드(규칙 추출). LLM 구조화 추출은 EXP-04 채택 뒤 | E12-01 |
 | `find_impact` | 검색 후보(ADR-010) → 코드 필터 | `retriever` · `context` |
-| `judge_rules` | 코드 | `proposals` · `deadlines` |
+| `judge_rules` | 코드 | `freshness.judge_impacts` · `freshness.retro_targets` · `proposals` · `deadlines` |
 | `draft` | LLM 문구 → 검증 | `drafter` |
 | `human_review` | interrupt | `decisions.jsonl` 과 같은 뜻 (07 9절) |
 | `verify_reflection` | 코드 | `reflection` |
 
 ## 결과
 
-- 실행 상태 · 중단 · 재개를 직접 만들지 않는다. 대신 LangGraph · 체크포인터 버전에 묶인다 — 버전을 고정하고 업그레이드는 회귀(docs/05 7절 기준선)로 확인한다.
+- 실행 상태 · 중단 · 재개를 직접 만들지 않는다. 대신 LangGraph · 체크포인터 버전에 묶인다 — 버전을 고정하고 업그레이드는 회귀(docs/05 7절 기준선, E15-01 #174 에서 추가)로 확인한다.
+- 새 LLM 노드의 출력 검증은 CLAUDE.md 절대 규칙 4(`MappingResult`)와 같은 원칙이다. 노드 출력 모델이 생기는 E12-01 에서 규칙 4 문구를 넓힐지 정한다.
 - 리플레이 평가는 그래프 진입점으로도 돌 수 있어야 한다. 같은 입력이면 `pipeline.run` 경로와 결과가 같아야 한다 (E15-04 회귀).
 - 추적(LangSmith, E15-03)은 선택형으로 붙이고 개인정보를 가린다 (REQ-19).
 
