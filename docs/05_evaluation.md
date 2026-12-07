@@ -240,7 +240,8 @@ v2 개선은 모두 이 기준선과 비교한다. v1 최종 측정(6절, main `
 | 데이터 | 데이터팩 `FF_HR과제_데이터팩_20261125` 파생 `data/mock` · `data/knowledge`(5개 문서, `scripts/build_knowledge.py` 재생성 결과와 같음) · 정답 `chae_daon_2026-11-23.csv` · `freshness_truth.json` (해시는 로컬 기록) |
 | 관측 시점 | 리플레이 08-10 ~ 11-23 매일 18:00 KST, 채점 기준 11-23 (Day-0 는 11-18 · 11-19 도) |
 | 규칙 | `evidence_rules v1 · template v3.2`, `rules/derived_docs.yaml` |
-| 모델 · 프롬프트 | 초안 `claude-sonnet-5-5` · `draft_change.v5`, 매퍼 `claude-haiku-5-5` · `map_message.v2`. 모두 저장 응답(`data/mock/llm_cache`, 19개) |
+| 모델 · 프롬프트 | 초안 `claude-sonnet-5-5` · `draft_change.v5`, 매퍼 `claude-haiku-5-5` · `map_message.v2`. 모두 저장 응답(`data/mock/llm_cache` 19개: 초안 15 · 매퍼 4, 이번 실행 적중은 매퍼 2). 6절은 13개 · `draft_change.v4` 였다 |
+| 정책 · 보안 | 승인 경로 · 허용 목록은 docs/02 4절 · docs/04 그대로 (판 번호 없음) |
 | 그래프 · 스키마 | 그래프 없음(Python 파이프라인). 출력 계약 `schema_version 1.0` |
 | 실행 환경 | macOS (Darwin 25.6, x86_64) · Python 3.12.4 · pydantic 2.14.4 · PyYAML 6.0.4 · anthropic 2.14.0 · langchain-anthropic 1.7.13 · langsmith 0.16.5 · fastapi 0.165.1 |
 | 실행 조건 | `run.json`: `full_range` · `limits` 없음 · `api_calls 0` · 캐시 적중 2 (매퍼) → **측정** |
@@ -285,13 +286,13 @@ python -m eval.freshness_score --run out/v2-baseline/pipeline --day 2026-11-23 -
 | v3.2 소급 (채다온 2항목) | 1 (ON-30, 기한 미확정) | 0 | 1 (ON-32) |
 
 - 공지 → 첫 후보: v3.2 는 공지 당일(0일).
-- 6절(v1 `8b30c2f`)과 비교하면 마지막 날은 3/10 · 0/3 · 3/10 → 9/10 · 3/3 · 9/10 으로 올랐고, 신호 당일 v3.2 후보 수는 2곳으로 같다(구성은 ON-24 · ON-47 → ON-30 · ON-24). 마지막 날 개선은 개정판과 대조하는 부분이 커서 Day-0 개선과 구분해 본다.
+- 6절(v1 `8b30c2f`)과 비교하면 마지막 날은 3/10 · 0/3 · 3/10 → 9/10 · 3/3 · 9/10 으로 올랐고, 신호 당일 v3.2 는 정답 안 후보가 2곳으로 같고(ON-24 · ON-47 → ON-30 · ON-24), 후보 전체는 4곳 → 2곳으로 줄었다(정답 밖 ON-03 · 번호 없는 새 항목이 빠짐. 6절의 새 항목 후보가 ON-30 이었는지는 번호가 없어 알 수 없다). 마지막 날 개선은 개정판과 대조하는 부분이 커서 Day-0 개선과 구분해 본다.
 
 ### 재현성
 
 - 같은 조건으로 두 번 돌린 결과 날짜별 `status.json` · `freshness.json` · `bundle.json` 이 `generated_at` 말고 모두 같다.
 - 매퍼를 끈 실행(`--mapper none`)의 최신화 채점도 같다 (매퍼는 최신화에 영향 없음).
-- 회귀: 같은 커밋에서 `pytest` 3548 통과 · 2 건너뜀.
+- 회귀: 같은 커밋에서 `pytest -q -p no:cacheprovider` 3548 통과 · 2 건너뜀 (80초). 패키지 목록은 로컬 `out/v2-baseline/pip_freeze.txt`.
 
 ### 캐시와 live 를 나눈다
 
